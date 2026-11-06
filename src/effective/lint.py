@@ -1088,6 +1088,10 @@ LAZY_IMPORT_ALLOWED: dict[tuple[str, str], str] = {
         "effective/ops.py",
         "effective",
     ): "is_engine_internal: checkpoints imports handlers.base, which imports ops",
+    (
+        "effective/keys/registry.py",
+        "effective",
+    ): "KeyMap.including: the lint imports the registry, and the scan needs the coding extra",
     # 2. Optional / dev-group-only SDKs — not in the runtime's lean dependency set.
     (
         "effective/interpreters/openai.py",

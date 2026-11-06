@@ -392,6 +392,45 @@ class RunGraph:
         return sum(node.count for node in self.nodes)
 
 
+DEPTH_TAG = "d"
+"""The tag of the frame `effective.combinators.depth_frame` mints around each descent level."""
+
+
+class FoldedLevel(ValueError):
+    """A folded node's level frame stands for many levels, so it reads as no one level."""
+
+    def __init__(self, key: str, frame: str) -> None:
+        super().__init__(key, frame)
+        self.key = key
+        self.frame = frame
+
+    def __str__(self) -> str:
+        return f"{self.key!r} was folded and holds no one level ({self.frame!r}); read its members"
+
+
+def levels_of(node: Node) -> tuple[int, ...]:
+    """The descent levels `node` runs inside, outermost first: a `fixpoint` round is its level.
+
+    | the node                              | levels                        |
+    |---------------------------------------|-------------------------------|
+    | outside any descent                   | `()`                          |
+    | in one `fixpoint`, at round `k`       | `(k,)`                        |
+    | an op of a loop round `k` runs        | `(k, j)`: outer, then its own |
+    | folded, its levels dropped as `d:*`   | `FoldedLevel`: read `members` |
+
+    A per-round check joins round `k` to the nodes with `levels_of(node)[0] == k`, so it reads
+    the round from the frames `from_keys` already split rather than from the key's spelling."""
+    levels: list[int] = []
+    for frame in node.frames:
+        tag, _, level = frame.partition(TAG_SEPARATOR)
+        if tag != DEPTH_TAG:
+            continue
+        if atom_kind(level) is not Kind.INTEGER:
+            raise FoldedLevel(node.key, frame)
+        levels.append(int(level))
+    return tuple(levels)
+
+
 def from_keys(
     run_id: str,
     keys: Sequence[str],
@@ -500,7 +539,7 @@ def fold_cycles(
 
     **`keymap=` is where a CONSUMER supplies its own tags.** `build/key-registry.json` is built
     from `src/` and `examples/`, so a fixture minting `talk:{ident}` declares `Index` at its own
-    mint and hands the fold a map built from its own file (`tests/_keymap.including`).
+    mint and hands the fold a map built from its own file (`KeyMap.including`).
 
     **What makes a coordinate an `Index`**: its values index repetitions of the SAME code.
     `sub:planner` and `sub:critic` run different prompts and tools, so they are two program
@@ -1218,11 +1257,13 @@ def summarize(graphs: Iterable[RunGraph]) -> str:
 
 __all__ = [
     "COMMITTED",
+    "DEPTH_TAG",
     "LEDGER_TAG",
     "PARKED",
     "STATE_PRIORITY",
     "Collision",
     "Edge",
+    "FoldedLevel",
     "Node",
     "RunGraph",
     "axes",
@@ -1233,6 +1274,7 @@ __all__ = [
     "has_cycle",
     "kind_of",
     "ledger_collisions",
+    "levels_of",
     "project",
     "regroup",
     "restrict",

@@ -16,13 +16,13 @@ a talk changes no expectation here.
 
 import _funnel as funnel
 import pytest
-from _keymap import including
 from _steps import placed_step
 
 from effective.api import GatherBranch, qualified_event_name
 from effective.graph.view import fold_cycles, from_keys
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.keys import Run, Segment, compose_key
+from effective.keys.registry import KeyMap
 from effective.skills import activation_key
 
 # Journey role: one realistic path end to end, over the deepest composition the suite drives.
@@ -50,7 +50,7 @@ def _run() -> tuple[RecordingHandler, object, list[str]]:
 def _program(tape: list[str]):
     """The tape folded onto the program. `talk:` is this workflow's own unrolling scope (three
     lanes running identical code), so the CALLER declares it."""
-    return fold_cycles(from_keys("cfp-2026", tape), keymap=including("tests/_funnel.py"))
+    return fold_cycles(from_keys("cfp-2026", tape), keymap=KeyMap.including("tests/_funnel.py"))
 
 
 def test_scripted_spine_runs_clean():

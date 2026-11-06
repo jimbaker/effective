@@ -14,12 +14,11 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
-from _keymap import including
 from _steps import placed_step
 
-from effective.api import append_ledger, ask_llm, await_event, call_tool, gather
+from effective.api import append_ledger, ask_llm, await_event, call_tool, gather, scoped
 from effective.checkpoints import keys, read_sqlite_conn
-from effective.combinators import Answered, Deeper, descend, recurse
+from effective.combinators import Answered, Deeper, descend, fixpoint, recurse
 from effective.cost import MeteredInterpreter, Usage, marked
 from effective.domain import CallTool
 from effective.engines.sqlite import SqliteApp, SqliteLedger
@@ -27,6 +26,7 @@ from effective.graph.view import (
     PARKED,
     STATE_PRIORITY,
     Edge,
+    FoldedLevel,
     Node,
     RunGraph,
     bare_name,
@@ -36,6 +36,7 @@ from effective.graph.view import (
     from_keys,
     identity,
     kind_of,
+    levels_of,
     project,
     strip_branches,
     summarize,
@@ -45,7 +46,8 @@ from effective.graph.view import (
 from effective.handlers.base import op_key
 from effective.handlers.durable import DurableHandler
 from effective.handlers.recording import RecordingHandler, Suspended
-from effective.keys import Index, Key, Segment, Subject, compose_key
+from effective.keys import Index, Key, Name, Segment, Subject, compose_key
+from effective.keys.registry import KeyMap
 from effective.ops import AwaitEvent, CompositionRefused, LedgerRow, Step
 from effective.parked import ParkedTask, pending_key, read_sqlite_parked_conn
 
@@ -286,7 +288,7 @@ def test_the_published_example_folds(capsys):
     tape = [entry.key.stored() for entry in handler.trace]
 
     unrolled = from_keys("cfp", tape)
-    folded = fold_cycles(unrolled, drop=(Index,), keymap=including("tests/_funnel.py"))
+    folded = fold_cycles(unrolled, drop=(Index,), keymap=KeyMap.including("tests/_funnel.py"))
     assert len(folded.nodes) < len(unrolled.nodes), [n.key for n in folded.nodes]
     assert folded.executions == len(tape)  # fewer NODES, never fewer FACTS
     # The `recurse` under `rank` collapses on the substrate's own coordinates alone.
@@ -1788,3 +1790,59 @@ def test_the_leaf_label_keeps_the_occurrence_that_tells_repeats_apart():
 
     # `identity` is the shared seam; this is the assembled label, where a future strip could land.
     assert "step;tool:ask#3" in to_text(graph)
+
+
+def _counting_down(tool: str):
+    """A `fixpoint` step that asks `tool` once and moves one closer to 0, where it settles."""
+
+    def step(n: int):
+        yield from call_tool(tool, {"n": n}, int)
+        return max(n - 1, 0)
+
+    return step
+
+
+def _round_runs_a_loop(n: int):
+    """An outer round that runs its own `fixpoint` from `n`, under a scope of its own."""
+    yield from scoped(
+        compose_key(t"inner:{Name('loop')}"),
+        lambda: fixpoint(n, _counting_down("inner"), budget=10),
+    )
+    yield from call_tool("outer", {"n": n}, int)
+    return max(n - 1, 0)
+
+
+@pytest.mark.spine
+def test_a_node_reports_each_fixpoint_round_it_runs_inside():
+    """Each `fixpoint` round is a level: an outer round's own op reads `(k,)`, and the op of a
+    loop that round runs reads the outer round, then its own."""
+    handler = RecordingHandler(responses={"outer": 1, "inner": 1})
+    handler.run(lambda: fixpoint(2, _round_runs_a_loop, budget=10))
+    graph = from_keys("r", [entry.key.stored() for entry in handler.trace])
+    levels = {(bare_name(node.key), levels_of(node)) for node in graph.nodes}
+    assert levels == {
+        ("step;tool:outer", (0,)),
+        ("step;tool:outer", (1,)),
+        ("step;tool:outer", (2,)),
+        ("step;tool:inner", (0, 0)),
+        ("step;tool:inner", (0, 1)),
+        ("step;tool:inner", (0, 2)),
+        ("step;tool:inner", (1, 0)),
+        ("step;tool:inner", (1, 1)),
+        ("step;tool:inner", (2, 0)),
+    }
+
+
+@pytest.mark.parametrize(
+    ("key", "levels"),
+    [("step;tool:a", ()), ("gather:0,1;d:3;step;tool:a", (3,))],
+)
+def test_only_a_depth_frame_is_a_level(key, levels):
+    (node,) = from_keys("r", [key]).nodes
+    assert levels_of(node) == levels
+
+
+def test_a_folded_node_holds_no_one_level():
+    (folded,) = fold_cycles(from_keys("r", ["d:0;step;tool:a", "d:1;step;tool:a"])).nodes
+    with pytest.raises(FoldedLevel, match="read its members"):
+        levels_of(folded)

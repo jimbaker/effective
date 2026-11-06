@@ -505,6 +505,28 @@ class KeyMap:
             grouped.setdefault(shape.tag, []).append(shape)
         return cls(variants={tag: tuple(vs) for tag, vs in grouped.items()})
 
+    @classmethod
+    def including(cls, *paths: str | Path) -> KeyMap:
+        """The shipped map plus the variants minted in the source files at `paths`, so a fold
+        reads the roles an application declares where it mints its keys. A test passes its own
+        file this way, since the shipped map is built from `src/` and `examples/` only.
+
+        | a tag minted in `paths` is | the map holds                                            |
+        |----------------------------|----------------------------------------------------------|
+        | in the shipped map         | the shipped variants alone; the minted ones are dropped  |
+        | new                        | every variant `paths` mint, grouped by its tag           |
+        | anywhere, with no map      | nothing: `load` raises `FileNotFoundError`               |
+
+        A shipped tag belongs to the shipped code, so an application minting under it folds by
+        the shipped variants, and a key they don't claim is reported in `RunGraph.unclaimed`. The
+        scan is the lint's, so it needs the `coding` extra."""
+        from effective.lint import registry_of
+
+        shapes, _ = registry_of({str(p): Path(p).read_text() for p in paths})
+        shipped = cls.load().variants
+        minted = cls.from_shapes([s for s in shapes if s.tag]).variants
+        return cls(variants=shipped | {t: v for t, v in minted.items() if t not in shipped})
+
     def _decode_one(self, key: str) -> tuple[str, dict[str, str]] | None:
         """`(site, bindings)` for the first variant whose language contains `key`, else `None`.
 

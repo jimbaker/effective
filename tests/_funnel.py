@@ -48,7 +48,6 @@ paying it per branch would be pure waste.
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from _keymap import including
 from _steps import placed_step
 
 from effective.api import (
@@ -68,6 +67,7 @@ from effective.graph.view import RunGraph, bare_name, fold_cycles, from_keys
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.keys import Index, Name, Run, compose_key
 from effective.keys.grammar import KeySyntaxError, ParsedKey, parse
+from effective.keys.registry import KeyMap
 from effective.skills import Pin
 
 # --- the drift reference: last pass's adjudicated tiers -----------------------
@@ -440,7 +440,7 @@ def scripted_run() -> Triage:
     # tape back onto the program and the node counts are the funnel — one op per lane per talk,
     # the route's split across two rubrics, one park.
     tape = [entry.key.stored() for entry in handler.trace]
-    program = fold_cycles(from_keys("cfp-2026", tape), keymap=including("tests/_funnel.py"))
+    program = fold_cycles(from_keys("cfp-2026", tape), keymap=KeyMap.including("tests/_funnel.py"))
     counts = {node.key: node.count for node in program.nodes}
     assert counts[in_lanes("enrich")] == len(SUBMISSIONS)
     assert counts[in_lanes("audit")] == len(SUBMISSIONS)

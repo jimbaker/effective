@@ -32,37 +32,29 @@ pytestmark = pytest.mark.adversarial
 GRAMMAR = "src/effective/keys/grammar.py"
 
 
-def test_a_computed_all_is_not_readable_from_source() -> None:
-    """`_declared_all` reads the tree, so a module that COMPUTES its `__all__` declares nothing it
-    can see — and that is the honest answer rather than a zero.
+def _module_name(path: Path) -> str:
+    parts = path.relative_to("src").with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
-    It is also why the export census reconciles the way it does. 417 of the 440 entries under
-    `src/` are spelled; the other 23 come from two modules whose `__all__` is
-    `[n for n in dir() if not n.startswith("_")]`, evaluated at import, and both of them leak
-    `StrEnum` into the public surface (the dynamic `__all__` is not yet spelled out).
 
-    **The integer moves when the public surface does, which is the pin working**, so a diff that
-    moves it says which name and why. What the count covers: the coordinate roles are spelled
-    by `keys/__init__` and again by `effective` itself, because a call site names one instead of
-    `Segment` and an example imports from the package;
-    `Role`, the protocol a drop set is typed over, is spelled beside them, and `Ordinal` twice
-    over, since the fold keeps what it numbers. `coding.tier` exports `UnsafeTreePath`, which its
-    exported `run_tree_command` raises, and the two checks that raise it. `PROJECTION_SIGIL` is
-    NOT among them, and that is the shape to expect from a name that belongs to the grammar:
-    `grammar.py` computes no `__all__` and spells none, so a constant living there is invisible
-    to this census however public it is. `coding.specs` exports `coding_bind` beside `coding_read`,
-    the two halves of what a worker over the coding table is handed and hands back. `keys` exports
-    `QUALIFYING_TAGS` beside `RESERVED_AUTHORITY_TAGS`, the reserved tags that frame a name, and
-    `RECORDED`, the context under which a key field parses recorded text. `govern` exports
-    `ruler_of`, `rulers_for` and `run_rulers_for` beside the answers they rule."""
-    spelled = {
-        module: de._declared_all(module)
-        for module in sorted(Path("src").rglob("*.py"))
-        if de._declared_all(module)
-    }
-    assert sum(len(v) for v in spelled.values()) == 417, "the AST-readable half of the surface"
-    for computed in ("src/effective/coding/states.py", "src/effective/prose/states.py"):
-        assert de._declared_all(Path(computed)) == [], "computed at import, invisible to the tree"
+COMPUTED = ("src/effective/coding/states.py", "src/effective/prose/states.py")
+"""The modules whose `__all__` is computed at import, invisible to the tree."""
+
+
+def test_a_spelled_all_reads_as_the_module_exports_it() -> None:
+    """`_declared_all` reads `__all__` off the tree, so every module whose source assigns it, and
+    does not compute it, reads as the list the imported module holds."""
+    for path in sorted(Path("src").rglob("*.py")):
+        if "__all__ =" in path.read_text() and str(path) not in COMPUTED:
+            module = importlib.import_module(_module_name(path))
+            assert de._declared_all(path) == list(module.__all__), path
+
+
+@pytest.mark.parametrize("path", COMPUTED)
+def test_a_computed_all_is_not_readable_from_source(path: str) -> None:
+    """A module that computes its `__all__` at import declares nothing the tree shows."""
+    assert de._declared_all(Path(path)) == []
+    assert importlib.import_module(_module_name(Path(path))).__all__
 
 
 def test_the_export_sweep_finds_a_name_with_no_outside_consumer() -> None:

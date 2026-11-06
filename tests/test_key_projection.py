@@ -485,3 +485,43 @@ def test_the_innermost_term_decides_whether_the_map_read_a_key(keymap, key, disp
     the identity behind it goes unread, so `claimed=False` never means nothing moved."""
     projected = keymap.project(key, drop=(Index,))
     assert (projected.display(), projected.claimed) == (display, claimed)
+
+
+_APPLICATION = """
+from effective.keys import Index, Subject, compose_key
+
+
+def proposal(round_, target):
+    return compose_key(t"round:{Index(round_)};propose-match:{Subject(target)}")
+
+
+def review(n):
+    return compose_key(t"govern:{Index(n)}")
+"""
+
+
+@pytest.fixture
+def application(tmp_path) -> str:
+    """An application's module, minting keys the shipped map has never seen."""
+    path = tmp_path / "application.py"
+    path.write_text(_APPLICATION)
+    return str(path)
+
+
+@pytest.mark.parametrize("targets", [3, 30])
+def test_an_applications_keys_fold_to_its_rounds_whatever_the_targets(application, targets):
+    """An application mints its keys outside the scanned source, so they declare no roles and a
+    fold keeps one node per target. With its module included, the fold reads the roles from the
+    application's own mint."""
+    tape = [f"round:{k};propose-match:t{i}" for k in range(2) for i in range(targets)]
+    folded = fold_cycles(
+        from_keys("r", tape), drop=(Index, Subject), keymap=KeyMap.including(application)
+    )
+    assert folded.unclaimed == ()
+    assert [node.key for node in folded.nodes] == ["round:*;propose-match:*"]
+
+
+def test_a_shipped_tag_keeps_its_shipped_variants(application, keymap):
+    """A shipped tag belongs to the shipped code: a variant an application mints under it is
+    dropped, even one `separated` would admit, so the map holds the shipped variants alone."""
+    assert KeyMap.including(application).variants["govern"] == keymap.variants["govern"]

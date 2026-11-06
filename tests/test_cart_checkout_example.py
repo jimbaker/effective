@@ -11,7 +11,7 @@ address, replay. Everything is computed from `_cart.CART`, so adding a line chan
 
 import _cart as cart
 import pytest
-from _keymap import by_op, including
+from _keymap import by_op
 from _steps import placed_step
 
 from effective.api import GatherBranch, qualified_event_name
@@ -19,6 +19,7 @@ from effective.graph.view import fold_cycles, from_keys
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.handlers.replay import ReplayHandler
 from effective.keys import Segment, Subject, compose_key
+from effective.keys.registry import KeyMap
 
 pytestmark = pytest.mark.journey
 
@@ -26,7 +27,7 @@ pytestmark = pytest.mark.journey
 def _program(tape: list[str]):
     """The tape folded onto the program. `item:` is this workflow's own unrolling scope (one lane
     per SKU running identical code), so the CALLER declares it."""
-    return fold_cycles(from_keys(cart.ORDER_ID, tape), keymap=including("tests/_cart.py"))
+    return fold_cycles(from_keys(cart.ORDER_ID, tape), keymap=KeyMap.including("tests/_cart.py"))
 
 
 def test_the_checkout_runs_and_the_totals_are_the_cart():

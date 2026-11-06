@@ -30,13 +30,14 @@ from functools import cache
 import _funnel as funnel
 import pytest
 from _funnel import Submission, Triage
-from _keymap import by_op, including
+from _keymap import by_op
 from _steps import placed_step
 
 from effective.graph.view import fold_cycles, from_keys
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.handlers.replay import ReplayHandler
 from effective.keys import Key
+from effective.keys.registry import KeyMap
 
 pytestmark = pytest.mark.journey
 
@@ -68,7 +69,9 @@ class Outcome:
     def program(self):
         """The tape folded onto the program. `talk:` is this workflow's own unrolling scope, so
         the caller declares it."""
-        return fold_cycles(from_keys(RUN_ID, self.tape), keymap=including("tests/_funnel.py"))
+        return fold_cycles(
+            from_keys(RUN_ID, self.tape), keymap=KeyMap.including("tests/_funnel.py")
+        )
 
     @property
     def counts(self) -> dict[str, int]:

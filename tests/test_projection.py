@@ -15,7 +15,6 @@ import _coding as coding
 import _funnel as funnel
 import _mcts as mcts
 import pytest
-from _keymap import including
 from _steps import placed_step
 
 from effective.graph.view import (
@@ -31,6 +30,7 @@ from effective.graph.view import (
 )
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.keys import Index, compose_key, scope_prefix
+from effective.keys.registry import KeyMap
 
 pytestmark = pytest.mark.spine
 
@@ -101,7 +101,7 @@ def test_the_discovered_projection_agrees_with_the_declared_one_on_the_funnel():
 
     Reddens when: the two quotients disagree on a case the declared one already handles."""
     graph = from_keys("cfp-2026", funnel_tape())
-    declared = fold_cycles(graph, keymap=including("tests/_funnel.py"))
+    declared = fold_cycles(graph, keymap=KeyMap.including("tests/_funnel.py"))
     discovered = project(graph)
     assert len(discovered.nodes) == len(declared.nodes)
     assert len(discovered.edges) == len(declared.edges)
@@ -116,7 +116,7 @@ def test_the_cart_collapses_its_ledger_axis_and_keeps_the_order_row():
 
     Reddens when: the ledger id stops being read as a column, or `placed:` folds in with it."""
     graph = from_keys(cart.ORDER_ID, cart_tape())
-    declared = fold_cycles(graph, keymap=including("tests/_cart.py"))
+    declared = fold_cycles(graph, keymap=KeyMap.including("tests/_cart.py"))
     discovered = project(graph)
 
     reserved = [n for n in discovered.nodes if n.key.endswith("reserved")]
