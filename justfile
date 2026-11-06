@@ -338,7 +338,7 @@ evidence:
 # core, the `judge` extra and the `race` group, whole, so the import census runs against what a
 # consumer installs.
 race-free-threaded runs="3":
-    UV_PROJECT_ENVIRONMENT=build/venv-ft uv sync --quiet --frozen --python cpython-3.14.7+freethreaded --no-default-groups --group race --extra judge
+    UV_PROJECT_ENVIRONMENT=build/venv-ft uv sync --quiet --frozen --python cpython-3.14.10+freethreaded --no-default-groups --group race --extra judge
     PYTHON_GIL=0 build/venv-ft/bin/python scripts/gil_free_pytest.py tests/test_core_install.py -q --no-cov -p no:cacheprovider
     for n in $(seq 1 {{runs}}); do PYTHON_GIL=0 PSYCOPG_IMPL=python EFFECTIVE_REQUIRE_PG=1 DATABASE_URL="{{PG_URL}}" build/venv-ft/bin/python scripts/gil_free_pytest.py tests/test_race_admission.py tests/test_race_durable.py tests/test_race.py tests/test_race_deadline.py tests/test_race_shapes.py tests/test_watched_descent.py tests/test_hedge.py tests/test_settle.py tests/test_choice.py tests/test_race_publish_seal.py -q --no-cov -p no:cacheprovider || exit 1; done
 

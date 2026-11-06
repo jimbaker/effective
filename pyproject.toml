@@ -163,6 +163,10 @@ exclude-newer = "7 days ago"
 # bundled libpq where a machine has none. The override replaces every requirement on psycopg, an
 # extra included, so a psycopg extra is named here as its own package, as `binary` is.
 override-dependencies = ["psycopg>=3.3"]
+# A floor in the lock only; the package metadata is unchanged. certifi 2026.10.19 removes
+# the "emSign ECC Root CA - G3" root, after eMudhra's CA keys were compromised. A lock
+# resolved earlier keeps that root until something moves certifi.
+constraint-dependencies = ["certifi>=2026.10.19"]
 
 [tool.uv.sources]
 # Vendored: infra/tdom is tdom 0.1.17's sdist plus one patch (infra/tdom/patches). Upstream's
