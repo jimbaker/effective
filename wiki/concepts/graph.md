@@ -1,6 +1,6 @@
 # Three projections, two relational operations
 
-[`src/effective/graphview.py`](../../src/effective/graphview.py).
+[`src/effective/graph/view.py`](../../src/effective/graph/view.py).
 
 It is a **pure function of recorded op keys**: no DB, no engine, no `agent` import. A caller hands
 it the key sequence a reader produced and gets nodes and edges back, so **nothing here can describe

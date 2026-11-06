@@ -90,7 +90,7 @@ from effective.cost import FORMAT_PARAM, NEWEST_FORMAT, Usage, serve
 from effective.domain import CallTool, DomainOp
 from effective.engines import REPARK_MARGIN
 from effective.govern import GateState, Proceed, govern
-from effective.graphview import PARKED, from_keys, to_mermaid
+from effective.graph.view import PARKED, from_keys, to_mermaid
 from effective.handlers.base import op_key, step_key
 from effective.handlers.durable import DurableHandler, SeedingCtx, fork_event_name
 from effective.handlers.recording import RecordingHandler
@@ -269,9 +269,9 @@ def test_parked_reader_finds_the_park_and_drops_it_on_resume(backend):
     parked task, reports the wake registration **verbatim** (so a caller can emit on the name
     the run registered rather than one it reconstructed), carries the spawn params, and stops
     listing the task once it resumes. `state` belongs here because the readers NORMALIZE it to
-    `graphview.PARKED`: the engines' own words differ (`'waiting'` vs `'sleeping'`) and carrying
-    either would make the field's meaning depend on which engine answered. `parked_since` stays
-    out: only one engine records a park time, which is per-engine fact pinned in
+    `effective.graph.view.PARKED`: the engines' own words differ (`'waiting'` vs `'sleeping'`) and
+    carrying either would make the field's meaning depend on which engine answered. `parked_since`
+    stays out: only one engine records a park time, which is per-engine fact pinned in
     `test_parked_reader.py`, not a parity to force."""
     run_id = f"r-{uuid4().hex[:8]}"
     name = f"gated-{run_id}"

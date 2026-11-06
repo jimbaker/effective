@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from _steps import placed_step
 
-from effective.graphview import from_keys, to_sequence
+from effective.graph.view import from_keys, to_sequence
 from effective.keys import Key
 
 _ROOT = Path(__file__).parent.parent

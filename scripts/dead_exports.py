@@ -1,6 +1,6 @@
 """A module's declared surface, bucketed by how many files outside it resolve to each name.
 
-    uv run python scripts/dead_exports.py src/effective/graphview.py [roots...]
+    uv run python scripts/dead_exports.py src/effective/graph/view.py [roots...]
 
 Roots default to `src tests`, because an export with one consumer under `src` may have twenty
 under `tests`. A REPORT, never a gate: an exported return type, a protocol letter and a constant a

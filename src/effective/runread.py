@@ -1,6 +1,6 @@
 """What a run view reads from a SQLite store, composed from the substrate's readers.
 
-The shaping lives in `effective.runview` (the joins) and `effective.graphview` (the projections);
+The shaping lives in `effective.runview` (the joins) and `effective.graph.view` (the projections);
 this module says which readers a surface calls and in what order, so a surface holds no database
 code. A consumer renders a run with `to_markdown(view(db, task_id))` and no UI installed.
 
@@ -15,7 +15,7 @@ from uuid import UUID
 
 from effective.checkpoints import Checkpoint, read_sqlite_task
 from effective.engines.sqlite import connect
-from effective.graphview import RunGraph, from_keys
+from effective.graph.view import RunGraph, from_keys
 from effective.ledgerread import sqlite_payloads
 from effective.parked import ParkedTask, pending_key, read_sqlite_parked
 from effective.runs import RunStatus, read_sqlite_runs

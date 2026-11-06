@@ -461,9 +461,9 @@ def test_a_foreign_name_the_ENGINE_writes_parses_and_round_trips(text, tags, wra
 def test_the_occurrence_belongs_to_the_CHECKPOINT_not_the_wrapped_event():
     """`$awaitEvent:review:m1#2` is the second checkpoint of a park on `review:m1`.
 
-    Keeping the two together is what made `graphview` draw `$awaitEvent:q#2` and `$awaitEvent:q`
-    as two nodes, each reporting occurrence 1 — the identity and its use-index have to separate
-    for a repeat to fold onto the node it repeats.
+    Keeping the two together is what made `effective.graph.view` draw `$awaitEvent:q#2` and
+    `$awaitEvent:q` as two nodes, each reporting occurrence 1 — the identity and its use-index have
+    to separate for a repeat to fold onto the node it repeats.
     """
     parsed = parse("$awaitEvent:review:m1#2")
     assert parsed.occurrence == 2

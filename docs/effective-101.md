@@ -450,7 +450,7 @@ PEP 750 `t"..."` is used at four boundaries, and they share one rule.
 | **SQL** | [`src/effective/sql.py`](../src/effective/sql.py) | query parameters: Bobby Tables proper |
 | **prompts** | [`src/effective/channels.py`](../src/effective/channels.py) | typed I/O channels; `Gated` runs a constraint and returns `Repair` |
 | **keys** | `compose_key` in `effective.keys` | identity segments, injective by construction |
-| **markup** | [`src/effective/graphlayout/svg.py`](../src/effective/graphlayout/svg.py) | escaped text nodes, on tdom |
+| **markup** | [`src/effective/graph/layout/svg.py`](../src/effective/graph/layout/svg.py) | escaped text nodes, on tdom |
 
 **The shared rule: the static spans are delimiters, the interpolations are data, and
 a processor that can still tell which is which does not need escaping as a patch.**
@@ -470,11 +470,11 @@ A run graph is a **projection** of recorded op keys, never a declared structure.
 
 | piece | module | contract |
 |---|---|---|
-| the graph | [`src/effective/graphview.py`](../src/effective/graphview.py) | folded from op keys; acyclic *because keys are injective* |
-| cycle projection | `graphview.fold_cycles` | drop occurrence + branch + scope → the program's own shape |
+| the graph | [`src/effective/graph/view.py`](../src/effective/graph/view.py) | folded from op keys; acyclic *because keys are injective* |
+| cycle projection | `effective.graph.view.fold_cycles` | drop occurrence + branch + scope → the program's own shape |
 | parks | [`src/effective/parked.py`](../src/effective/parked.py) | a generic park reader, on both engines |
 | checkpoints | [`src/effective/checkpoints.py`](../src/effective/checkpoints.py) | disposable execution state |
-| layout | `src/effective/graphlayout/` | **Python decides meaning, ELK decides placement** |
+| layout | `src/effective/graph/layout/` | **Python decides meaning, ELK decides placement** |
 
 **Projections are derived.** Admin and UI over a projection are *inspect-only*; an
 authoritative change is a new ledger event, never an edit.

@@ -8,7 +8,7 @@ would have happened otherwise? Each of those shapes has an implementation here. 
 it records every effect, survives a crash, enforces budgets and permissions, and draws what ran.
 
 The Python workflow is the program, and the graph is a projection of its recorded execution
-(`effective/graphview.py`): a run view can hold only an edge that executed.
+(`effective/graph/view.py`): a run view can hold only an edge that executed.
 
 ## Start with the shape
 
@@ -45,7 +45,7 @@ The shapes compose, and a useful application is usually several of them in one g
 | judgment | a model answers a typed question over a state, and the policy reading that answer is code | `effective.api` (`judge`, `select`), [concepts/judgment](judgment.md) |
 | governance | a gate around an op proceeds, refuses, or parks durably for a person, outside the workflow's own code | `effective.govern`, `effective.permission` |
 | cost | model use is metered, a measured budget trips on replay-derived spend, and `improve` keeps a Pareto frontier over several objectives | `effective.cost`, `effective.budget`, `effective.improve` |
-| inspection | the tape projects to a graph, cards, a dashboard, and a terminal viewer | `effective.graphview`, `effective.dashboard`, `src/tui` |
+| inspection | the tape projects to a graph, cards, a dashboard, and a terminal viewer | `effective.graph.view`, `effective.dashboard`, `src/tui` |
 
 ## Deep research
 
@@ -151,7 +151,7 @@ the run, since a skipped page would be counted wrong.
 ## What the runs record
 
 The flowcharts above are the design. What follows is drawn from runs: [`scripts/project_startup_runs.py`](../../scripts/project_startup_runs.py)
-runs each scenario once and projects its keys with `effective.graphview`, and `--check` fails
+runs each scenario once and projects its keys with `effective.graph.view`, and `--check` fails
 when a block draws a structure a fresh run does not. The embedded store holds no checkpoint for an
 await, so each run's timeline places its await where the park reader found the run waiting.
 

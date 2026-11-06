@@ -26,7 +26,7 @@ from _conformance import (
     ruling_machine_wf,
 )
 
-from effective.graphview import fold_cycles, from_keys
+from effective.graph.view import fold_cycles, from_keys
 from effective.keys import Index
 from effective.layers import compose_domain
 from effective.telemetry import Span, measurements, traced

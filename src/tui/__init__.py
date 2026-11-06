@@ -2,9 +2,9 @@
 
 **Thin on purpose, and the thinness is the design.** A tape is durable, so it supports many UIs,
 and what each one adds should be presentation and nothing else. Everything with a decision in it
-already lives in `effective`: the projections (`graphview.project` / `fold_cycles`), the
-containment split (`grammar.split_frames`), the tree renderer (`graphview.to_text`), the joins
-(`runview.run_view`), the markdown floor (`runview.to_markdown`) and the read guard
+already lives in `effective`: the projections (`effective.graph.view.project` / `fold_cycles`), the
+containment split (`grammar.split_frames`), the tree renderer (`effective.graph.view.to_text`), the
+joins (`runview.run_view`), the markdown floor (`runview.to_markdown`) and the read guard
 (`viewing.ViewingCtx`). This package holds widgets, key bindings and workers.
 
 The test of whether that line is drawn in the right place is simple: nothing here should be worth

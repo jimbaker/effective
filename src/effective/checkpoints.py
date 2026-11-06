@@ -3,7 +3,7 @@
 Sibling to `effective.parked`, which answers *where the fleet is waiting right now*; this module
 answers *where a run has been*. Both are read-only projections over engine tables, and an
 interactive surface composes both: a fleet list from `parked`, a run graph from
-`keys(read_sqlite_task(...))` fed to `effective.graphview.from_keys`.
+`keys(read_sqlite_task(...))` fed to `effective.graph.view.from_keys`.
 
 Sibling also to `effective.ledger`, the sharper pairing. Of the two durable bookkeepers,
 *checkpoints* are disposable execution state, one row per committed op, and the *ledger* is the
@@ -58,8 +58,8 @@ def keys(checkpoints: Iterable[Checkpoint]) -> tuple[str, ...]:
     """The op-key sequence — the alphabet both projections align over.
 
     **This is the PROJECTION exit, and it is deliberately the only one on this path.**
-    `Checkpoint.key` is a `Key`; a projection (`graphview`, the SVG, a Mermaid label) works in
-    text and does real string work on it — stripping branch prefixes, folding occurrence
+    `Checkpoint.key` is a `Key`; a projection (`effective.graph.view`, the SVG, a Mermaid label)
+    works in text and does real string work on it — stripping branch prefixes, folding occurrence
     suffixes. Flattening once, here, in a function whose whole job is 'give me the alphabet',
     keeps that from becoming a `.display()` sprinkled through the projection layer. Every
     consumer downstream of this call is a projection by construction."""

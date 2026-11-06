@@ -215,7 +215,7 @@ elk-test:
     uv run pytest tests/test_graphlayout.py tests/test_graphlayout_elkjs.py -q --no-cov
 
 elk-demo:
-    uv run python -m effective.graphlayout.demo
+    uv run python -m effective.graph.layout.demo
 
 # --- formal models (Lean + Quint, pinned per machine) ---
 

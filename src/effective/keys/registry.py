@@ -589,8 +589,8 @@ class KeyMap:
         **Not `_unframe`, and the difference is what each reads.** `_unframe` parses first, so a
         key outside the language comes back whole and no frame is reached. This splits TEXT, which
         is the totality `fold_cycles` is held to: a caller scrubs run ids to `{run}` before
-        comparing two runs (`effective.lineage.canonical`), and a scrubbed key must still fold.
-        **Most names in a banked corpus do not parse.**
+        comparing two runs (`effective.graph.lineage.canonical`), and a scrubbed key must still
+        fold. **Most names in a banked corpus do not parse.**
 
             gather:0,0;{run}:m   ->  gather:*,*;{run}:m
 
@@ -657,8 +657,8 @@ class KeyMap:
 
         **Two readers, because a scrubbed key has no terms to read.** `wrapped` answers from the
         parse and is the authority. A caller comparing two runs rewrites run ids to `{run}` first
-        (`effective.lineage.canonical`), which puts the key outside the language, and a park behind
-        a wrapper would then keep the branch coordinate its unwrapped sibling drops. So
+        (`effective.graph.lineage.canonical`), which puts the key outside the language, and a park
+        behind a wrapper would then keep the branch coordinate its unwrapped sibling drops. So
         off-language text peels by tag. It needs no guard beyond that: only a term some variant
         claims is ever substituted, so a payload in another vocabulary comes back byte for byte
         with `claimed` False, which is the answer `wrapped` gives on the parseable side."""

@@ -3,8 +3,11 @@
 ROLE: adversarial. The enumerator's own pins live in `tests/test_whouses.py`.
 """
 
+import importlib
+import inspect
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -13,6 +16,16 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 from scripts import dead_exports as de  # noqa: E402
 from scripts import whouses as wh  # noqa: E402
+
+graphview = importlib.import_module("effective.graph.view")
+elkjs = importlib.import_module("effective.graph.layout.elkjs")
+prepare_module = importlib.import_module("effective.graph.layout.prepare")
+
+
+def _defining_file(module: ModuleType) -> str:
+    """The repo path of the file that defines `module`, so a pin follows the module if it moves."""
+    return Path(inspect.getfile(module)).resolve().relative_to(Path.cwd().resolve()).as_posix()
+
 
 pytestmark = pytest.mark.adversarial
 
@@ -53,14 +66,15 @@ def test_a_computed_all_is_not_readable_from_source() -> None:
 
 
 def test_the_export_sweep_finds_a_name_with_no_outside_consumer() -> None:
-    """`graphview.has_cycle` is exported and used only inside its own file.
+    """`effective.graph.view.has_cycle` is exported and used only inside its own file.
 
     It is a good pin because it is known independently of the tool: two hand sweeps agree on it,
     so a disagreement here is about the tool, not the code."""
     index = wh._name_index(["src", "tests"])
-    home = Path("src/effective/graphview.py").resolve()
-    assert "has_cycle" in de._declared_all(Path("src/effective/graphview.py"))
-    assert de._defined_at(Path("src/effective/graphview.py"), "has_cycle") is not None
+    view = Path(_defining_file(graphview))
+    home = view.resolve()
+    assert "has_cycle" in de._declared_all(view)
+    assert de._defined_at(view, "has_cycle") is not None
     outside = {site[0].resolve() for site in index.get("has_cycle", [])} - {home}
     assert not outside, f"syntactically reachable only from its own file; saw {outside}"
 
@@ -72,7 +86,7 @@ def test_a_module_qualified_use_is_a_consumer() -> None:
     `ast.Attribute` and not an `ast.Name`, so an index built from `Name` alone reported it unused.
     Nine of the thirty-nine published zeros were this."""
     index = wh._name_index(["src", "tests"])
-    module = Path("src/effective/graphlayout/elkjs.py")
+    module = Path(_defining_file(elkjs))
     line = de._defined_at(module, "available")
     assert line is not None, "elkjs declares it and defines it"
     server = wh.Server(Path.cwd())
@@ -102,10 +116,10 @@ def test_an_import_alias_is_not_consumption_but_a_renamed_import_is() -> None:
         server.close()
     assert Path("tests/test_govern.py") in consumers, "renamed on import, used under the new name"
 
-    # The other half, and it is the one a mutation survived: `graphlayout/__init__.py:36` imports
-    # `classify` and re-exports it at `:64`, doing nothing else with it. Counting that line made
-    # six pure re-exports look consumed.
-    prepare = Path("src/effective/graphlayout/prepare.py")
+    # The other half, and it is the one a mutation survived: the `effective.graph.layout` package
+    # imports `classify` from `prepare` and does nothing with it but list it in `__all__`. Counting
+    # that import line made six pure re-exports look consumed.
+    prepare = Path(_defining_file(prepare_module))
     line = de._defined_at(prepare, "classify")
     assert line is not None
     server = wh.Server(Path.cwd())
@@ -113,7 +127,7 @@ def test_an_import_alias_is_not_consumption_but_a_renamed_import_is() -> None:
         assert not de._consumers("classify", prepare.resolve(), line, index, server)
     finally:
         server.close()
-    facade = wh._name_index(["src/effective/graphlayout"])["classify"]
+    facade = wh._name_index([prepare.parent.as_posix()])["classify"]
     assert {site.kind for site in facade if site.path.name == "__init__.py"} == {"alias"}
 
 
@@ -172,9 +186,9 @@ def test_the_documented_command_uses_the_documented_roots(
     """The usage documents `--exports <module>`, and the tool answers over `src` and `tests`.
 
     A `roots` declared `nargs="*", default=["src"]` is never empty, so an `or ["src", "tests"]`
-    beside it never fires, and `graphview.py` gives 11 zeros the documented way against 4 with
+    beside it never fires, and `graph/view.py` gives 11 zeros the documented way against 4 with
     explicit roots. Only running `main` can show it, so this runs `main`."""
-    assert de.main(["src/effective/graphview.py"]) == 0
+    assert de.main([_defining_file(graphview)]) == 0
     assert "over src tests" in capsys.readouterr().out
 
 

@@ -1,9 +1,10 @@
 """`RunView`: one run, shaped once, rendered many ways.
 
 The **shaping** layer between a reader and a renderer. The readers (`checkpoints`, `parked`,
-`graphview`, `telemetry`) are reusable and every surface imports the same ones. What happens next
-is the child join, the cost sum, the parked-to-state mapping and the frame split: each is a small
-decision that belongs to no reader, and without this layer each pane makes it independently.
+`effective.graph.view`, `telemetry`) are reusable and every surface imports the same ones. What
+happens next is the child join, the cost sum, the parked-to-state mapping and the frame split: each
+is a small decision that belongs to no reader, and without this layer each pane makes it
+independently.
 
 **That gap is where drift lives**, and the repo has instances of the shape:
 
@@ -23,7 +24,7 @@ filter. Both shapes represent an interleaved tape (with `order` on every node a 
 exactly); a tree groups by containment, so showing interleaving is a pane's choice.
 
 **A pure function of values a caller already read.** Nothing here opens a database, so the whole
-shaping layer is testable with a list of strings, the way `graphview` is.
+shaping layer is testable with a list of strings, the way `effective.graph.view` is.
 """
 
 from collections.abc import Iterable, Mapping
@@ -32,7 +33,7 @@ from typing import Any, Literal
 
 from effective.cards.spec import Action
 from effective.domain import SPAWN_TOOL
-from effective.graphview import Node, RunGraph, format_cost, to_text
+from effective.graph.view import Node, RunGraph, format_cost, to_text
 from effective.keys.grammar import KeySyntaxError, parse, split_occurrence
 from effective.parked import ParkedTask
 

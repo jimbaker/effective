@@ -29,7 +29,7 @@ import sys
 from functools import cache
 from pathlib import Path
 
-from effective.graphview import (
+from effective.graph.view import (
     RunGraph,
     fold_cycles,
     from_keys,

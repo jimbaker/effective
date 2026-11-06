@@ -178,10 +178,10 @@ def past_frames(key: str, *, drop: tuple[str, ...] = FRAME_ARMS) -> str:
     mint (`keys.marker.Index`).
 
     **Total over STRINGS, not just over the language.** A caller legitimately hands it text that
-    is deliberately not a key: `effective.lineage.canonical` rewrites a scope token to the hole
-    `{run}`, and `gather:0,2;ledger;{run}:m-fan` must still fold. Such text falls back to a walk
-    over the term separator alone, where a frame boundary needs no more than that — a term ends
-    at `;`, and there are no terms to read a wrapper from."""
+    is deliberately not a key: `effective.graph.lineage.canonical` rewrites a scope token to the
+    hole `{run}`, and `gather:0,2;ledger;{run}:m-fan` must still fold. Such text falls back to a
+    walk over the term separator alone, where a frame boundary needs no more than that — a term
+    ends at `;`, and there are no terms to read a wrapper from."""
     try:
         parsed = parse(key)
     except KeySyntaxError:
@@ -219,8 +219,8 @@ def split_frames(key: str) -> tuple[tuple[str, ...], str]:
 
     The containment relation, which `past_frames` computes and then throws away: it walks the same
     leading run and returns only what survived a `drop`, so every consumer that wanted the frames
-    themselves re-derived them by parsing the key again. `graphview.Node.frames` is the first
-    reader that needs them as data rather than as a filter.
+    themselves re-derived them by parsing the key again. `effective.graph.view.Node.frames` is the
+    first reader that needs them as data rather than as a filter.
 
     **The partition loses no TERM**, and where nothing wraps it is positional too::
 

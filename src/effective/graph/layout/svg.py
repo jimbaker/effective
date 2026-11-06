@@ -1,0 +1,368 @@
+"""`Geometry` + `LayoutGraph` → SVG, composed as PEP 750 `Template`s over tdom.
+
+| use                         | what it gives                                                  |
+|-----------------------------|----------------------------------------------------------------|
+| the **static export**       | a run graph in a report, a snapshot test, a FastAPI page with  |
+|                             | no JavaScript: it shows where a run is with no bundler, Web    |
+|                             | Worker or npm asset in the request path                        |
+| the **browser's contract**  | the shape the browser renderer produces too, so the classes    |
+|                             | here are the contract                                          |
+
+A node is a `<g>` carrying `data-node-id`, the *semantic* id: a click reports it, and it survives
+a live update. Downstream code keys on `data-node-id`, since position changes with every layout.
+
+**Markup is the fourth t-string grammar**, after SQL (`effective.sql`), prompts
+(`effective.channels`) and keys (`compose_key`). The same rule holds in all four: the static spans
+are the *delimiters* and the interpolations are *data*, and a processor that can still see which
+is which escapes each value for where it sits. An `escape(...)` spelled at each call site is
+correct by convention, and one omission is an injection. `svg(t"…")` is correct by construction,
+because it reads the structure an f-string has already flattened by the time a hand-rolled
+`escape` runs:
+
+| the processor knows | so                                                                   |
+|---------------------|----------------------------------------------------------------------|
+| **position**        | a value in `class="{…}"` is attribute data and the same value in     |
+|                     | `<text>{…}</text>` is text data, each with its own escape; the       |
+|                     | static span around the value says which, where `escape(value)` has   |
+|                     | to be told by a human every time                                     |
+| **content model**   | `<style>` is a raw-text element, so CSS passes through unescaped and |
+|                     | a `>` in a selector survives                                         |
+| **composition**     | a list of *`Template`s* splices and a list of *strings* is escaped   |
+|                     | as text, so markup built by concatenating strings (the Bobby Tables  |
+|                     | shape in a third grammar) comes out escaped, as text                 |
+
+Every markup fragment below returns a `Template`, or `""` where the fragment is absent, so the
+composition guarantee reaches the whole document.
+
+Measured cost of the seam: ~25 µs per node versus ~0.8 µs for the f-string it replaces, so a
+40-node folded run renders in ~1 ms, three orders below the layout round trip that precedes it.
+The cost would show on the unrolled 10,000-node stress case, which is drawn folded.
+
+Following `effective.cards.render_html`: the fragment carries semantic classes and the host page
+owns the CSS (`GRAPH_CSS` is a default a host page may replace).
+"""
+
+from itertools import pairwise
+from math import hypot
+from string.templatelib import Template
+
+from tdom import Markup
+from tdom import svg as render_svg
+
+from effective.graph.layout.model import EdgeSection, Geometry, LayoutGraph, LayoutNode, Rect
+from effective.graph.view import format_cost
+
+GRAPH_CSS = """
+.ev-g {
+  --ev-ink: #1e2a2e;
+  --ev-ink-muted: #4b5a5f;
+  --ev-ink-badge: #3d4c51;
+  --ev-line: #7e9095;
+  --ev-fill: #f7f9f9;
+  --ev-fill-sunken: #e9eeee;
+  --ev-green: #5f8a44;
+  --ev-parked: #c07408;
+  --ev-failed: #96261c;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  .ev-g {
+    --ev-ink: #b9c6c2;
+    --ev-ink-muted: #9fb0b2;
+    --ev-ink-badge: #aebdbd;
+    --ev-line: #5d7075;
+    --ev-fill: #1e2a2e;
+    --ev-fill-sunken: #182226;
+    --ev-green: #94b56e;
+    --ev-parked: #bf8a22;
+    --ev-failed: #d95a6e;
+  }
+}
+.ev-g-node rect, .ev-g-node polygon, .ev-g-node path, .ev-g-node ellipse {
+  fill: var(--ev-fill); stroke: var(--ev-line); stroke-width: 1.5;
+}
+.ev-g-node text { fill: var(--ev-ink); font-size: 13px; }
+.ev-g-node .ev-g-detail { fill: var(--ev-ink-muted); font-size: 11px; }
+.ev-g-node .ev-g-badge { fill: var(--ev-ink-badge); font-size: 11px; font-weight: 600; }
+.ev-g-node--ledger rect { fill: var(--ev-fill-sunken); stroke: var(--ev-ink-muted); }
+.ev-g-node--sleep rect { stroke-dasharray: 3 3; }
+.ev-g-node--parked :is(rect, polygon, path) { stroke: var(--ev-parked); stroke-width: 3; }
+.ev-g-node--parked text { fill: var(--ev-ink); }
+.ev-g-node--failed :is(rect, polygon, path) { stroke: var(--ev-failed); stroke-width: 3; }
+.ev-g-node--refused :is(rect, polygon, path) {
+  stroke: var(--ev-failed); stroke-width: 3; stroke-dasharray: 4 3;
+}
+.ev-g-node--hypothetical :is(rect, polygon, path) { stroke-dasharray: 5 4; opacity: 0.75; }
+.ev-g-edge path { fill: none; stroke: var(--ev-line); stroke-width: 1.5; }
+.ev-g-edge--feedback path { stroke: var(--ev-ink-muted); stroke-dasharray: 6 4; }
+.ev-g-edge--commit-order path { stroke-dasharray: 2 4; }
+.ev-g-edge text { fill: var(--ev-ink-muted); font-size: 10px; }
+.ev-g-arrowhead { fill: var(--ev-line); stroke: none; }
+.ev-g-arrowhead--feedback { fill: var(--ev-ink-muted); }
+""".strip()
+"""The default palette: **graphite carries structure, and hue marks state.**
+
+Tokens come from the Effective mark itself: the cool charcoal `#24333a`/`#1e2a2e` and the muted
+green `#5f8a44` (`#94b56e` on dark). The palette lives here and imports no other brand's values.
+
+**Green is chrome**: it belongs to the page frame and the run-level status chip, so `--ev-green`
+is declared and no rule below uses it. The constraint is measured: the brand green against a
+parked amber scores OKLab ΔE 4.3 under deuteranopia and 12.7 under *normal* vision (dataviz
+`validate_palette.js`), two marks a full-color reader already struggles to separate. A green
+"committed" node would also paint ~90% of any Effective graph, since retry, budget, permission
+and refusal are handler interpretations and draw no node of their own, and an accent covering the
+whole drawing stops marking anything.
+
+The state pair that DOES co-occur was chosen against the validator: `#c07408` parked vs `#96261c`
+failed clears ΔE 18.4 deutan / 20.1 normal on light, and `#bf8a22` vs `#d95a6e` clears 8.5 / 16.2
+on dark. The dark values are *selected* against the dark surface; they are a ramp of their own.
+Every ink step also clears WCAG for its size: the 11px detail line is small text, so it is held to
+4.5:1.
+
+**State shows in color and in at least one other signal.** `_detail` writes the state word on the
+detail line of every node whose state is other than `committed`, and red/amber is the pair that
+collapses for the commonest color-vision deficiency, so the word is the signal every reader gets.
+The kind's stroke is `--ev-line`, and `--ev-ink-muted` for a `ledger`:
+
+| state          | stroke hue    | stroke weight | dash, opacity | detail line starts with |
+|----------------|---------------|---------------|---------------|-------------------------|
+| `committed`    | the kind's    | 1.5           | the kind's    | the cost or duration,   |
+|                |               |               |               | whichever is measured   |
+| `parked`       | `--ev-parked` | 3             | solid         | `parked`                |
+| `failed`       | `--ev-failed` | 3             | solid         | `failed`                |
+| `refused`      | `--ev-failed` | 3             | `4 3`         | `refused`               |
+| `hypothetical` | the kind's    | 1.5           | `5 4`, 0.75   | `hypothetical`          |
+
+Dark mode overrides **values, and keeps the rules**: the custom properties are redeclared on
+`.ev-g` and every selector below is written once. A host page can rebrand the same rendered SVG by
+setting those properties, which matters because a standalone SVG artifact cannot see a host's
+theme toggle. The palette is a default: every decision stays reachable through `ev-g-*`."""
+
+HEXAGONAL = frozenset({"await"})
+"""Kinds drawn as a hexagon, the shape `effective.graph.view.to_mermaid` gives them too. A hexagon
+means *the run can stop here*, the node a viewer looks for to find where a run waits."""
+
+ARROWS: tuple[tuple[str, str], ...] = (
+    ("ev-g-arrow", "ev-g-arrowhead"),
+    ("ev-g-arrow-fb", "ev-g-arrowhead ev-g-arrowhead--feedback"),
+)
+"""`(marker id, class)`, one arrowhead per edge color. An SVG marker is its own painting context
+and inherits nothing from the path's stroke, so an edge color is restated for its head. Each
+marker carries a CLASS, so the palette owns its fill: a presentation attribute reads no custom
+property (`fill="var(--ev-line)"` is invalid SVG), and a literal fill here would be the one color
+a host page could not restyle."""
+
+
+def _detail(node: LayoutNode) -> str:
+    """The node's second line: the state when it is other than `committed`, then cost and
+    duration."""
+    parts = [node.state] if node.state != "committed" else []
+    # `is not None`: a measured-and-free `0.0` renders as `$0.0000`; an unmeasured `None`
+    # renders nothing. `to_mermaid` carries the argument and draws the same way.
+    if node.cost is not None:
+        parts.append(format_cost(node.cost))
+    if node.duration_ns is not None:
+        parts.append(f"{node.duration_ns / 1e6:.0f}ms")
+    return " · ".join(parts)
+
+
+def _hexagon(box: Rect) -> str:
+    """A polygon's `points` attribute: a number list, so an f-string formats it.
+
+    The rule this file follows is a LAYERING rule. The templates below decide what is delimiter
+    and what is data, and once that is decided, formatting numbers is what an f-string is for.
+    This value reaches the document through an interpolation, so it is escaped as attribute data
+    like any other."""
+    notch = min(12.0, box.height / 4)
+    points = (
+        (box.x + notch, box.y),
+        (box.x + box.width - notch, box.y),
+        (box.x + box.width, box.y + box.height / 2),
+        (box.x + box.width - notch, box.y + box.height),
+        (box.x + notch, box.y + box.height),
+        (box.x, box.y + box.height / 2),
+    )
+    return " ".join(f"{x:g},{y:g}" for x, y in points)
+
+
+def _path(section: EdgeSection) -> str:
+    """An SVG path `d`: a number list too, so an f-string formats it (see `_hexagon`)."""
+    return " ".join(
+        f"{'M' if index == 0 else 'L'} {point.x:g} {point.y:g}"
+        for index, point in enumerate(section.points)
+    )
+
+
+def _midpoint(section: EdgeSection) -> tuple[float, float]:
+    """Halfway ALONG the polyline, measured by length.
+
+    An orthogonal route's vertices are unevenly spaced, so the middle vertex `points[len // 2]`
+    can land on the arrowhead, where the traversal count would cover it."""
+    segments = list(pairwise(section.points))
+    spans = [hypot(end.x - start.x, end.y - start.y) for start, end in segments]
+    target = sum(spans) / 2
+    for (start, end), span in zip(segments, spans, strict=True):
+        if span >= target:
+            ratio = target / span if span else 0.0
+            return start.x + (end.x - start.x) * ratio, start.y + (end.y - start.y) * ratio
+        target -= span
+    return section.points[-1].x, section.points[-1].y
+
+
+def _parallelogram(box: Rect) -> str:
+    """An artifact's `points`: `to_mermaid`'s `[/ /]`, drawn. A number list, so an f-string
+    formats it (see `_hexagon`)."""
+    slant = min(14.0, box.width / 6)
+    points = (
+        (box.x + slant, box.y),
+        (box.x + box.width, box.y),
+        (box.x + box.width - slant, box.y + box.height),
+        (box.x, box.y + box.height),
+    )
+    return " ".join(f"{x:g},{y:g}" for x, y in points)
+
+
+def _shape(node: LayoutNode, box: Rect) -> Template:
+    """The node's outline, keyed by KIND, so color is left to state.
+
+    Shape is the kind axis and hue is the state axis, kept disjoint so the whole color budget
+    goes to the state an operator acts on (`GRAPH_CSS`). Beside
+    `effective.graph.view.to_mermaid`'s `_SHAPES`:
+
+    | kind       | here                                  | `to_mermaid`                |
+    |------------|---------------------------------------|-----------------------------|
+    | `await`    | hexagon (`HEXAGONAL`): the run can    | hexagon `{{ }}`             |
+    |            | stop here                             |                             |
+    | `artifact` | parallelogram                         | parallelogram `[/ /]`       |
+    | `sleep`    | stadium, dashed (`GRAPH_CSS`)         | rounded box `( )`           |
+    | `ledger`   | rect, graphite tint                   | cylinder `[( )]`            |
+    |            | (`--ev-fill-sunken`)                  |                             |
+    | `read`     | rect                                  | stadium `([ ])`             |
+    | `step`     | rect                                  | rect `[ ]`                  |
+
+    The ledger's tint is graphite, so the kind and state axes stay disjoint for it too."""
+    match node.kind:
+        case kind if kind in HEXAGONAL:
+            return t'<polygon points="{_hexagon(box)}"></polygon>'
+        case "artifact":
+            return t'<polygon points="{_parallelogram(box)}"></polygon>'
+        case "sleep":
+            radius = box.height / 2
+            return (
+                t'<rect x="{box.x:g}" y="{box.y:g}" width="{box.width:g}" '
+                t'height="{box.height:g}" rx="{radius:g}"></rect>'
+            )
+        case _:
+            return (
+                t'<rect x="{box.x:g}" y="{box.y:g}" width="{box.width:g}" '
+                t'height="{box.height:g}" rx="6"></rect>'
+            )
+
+
+def _detail_line(node: LayoutNode, box: Rect) -> Template | str:
+    """The state / cost / duration line, or nothing.
+
+    An empty `str` is "no element here": it interpolates as empty text, where `None` would render
+    as the word None. Every optional fragment in this file returns one."""
+    if not (detail := _detail(node)):
+        return ""
+    baseline = box.y + box.height / 2 + 14
+    return t'<text class="ev-g-detail" x="{box.x + 14:g}" y="{baseline:g}">{detail}</text>'
+
+
+def _badge(node: LayoutNode, box: Rect) -> Template | str:
+    if node.count <= 1:
+        return ""
+    baseline = box.y + box.height / 2 + 4
+    return (
+        t'<text class="ev-g-badge" text-anchor="end" '
+        t'x="{box.x + box.width - 12:g}" y="{baseline:g}">x{node.count}</text>'
+    )
+
+
+def _node(node: LayoutNode, box: Rect) -> Template:
+    """One box, as a `Template`.
+
+    A `str` interpolated into a `Template` is escaped as text (the splice rule), so a `_node`
+    returning `str` would render as literal `<g …>` text, and a caller could assemble the
+    document only by concatenation, outside the processor."""
+    classes = f"ev-g-node ev-g-node--{node.kind} ev-g-node--{node.state}"
+    label_y = box.y + box.height / 2 + (-2 if _detail(node) else 5)
+    return t"""<g class="{classes}" data-node-id="{node.id}">
+      {t"<title>{node.id}</title>"}
+      {_shape(node, box)}
+      <text x="{box.x + 14:g}" y="{label_y:g}">{node.label}</text>
+      {_detail_line(node, box)}
+      {_badge(node, box)}
+    </g>"""
+
+
+def _count_label(sections: tuple[EdgeSection, ...], count: int) -> Template | str:
+    if count <= 1 or not sections:
+        return ""
+    # Offset in BOTH axes from the midpoint: a centered label sits on a vertical edge's own line,
+    # and most edges are vertical once the direction is DOWN.
+    x, y = _midpoint(sections[0])
+    return t'<text x="{x + 6:g}" y="{y - 4:g}">x{count}</text>'
+
+
+def _edge(kind: str, edge_id: str, sections: tuple[EdgeSection, ...], count: int) -> Template:
+    marker = "ev-g-arrow-fb" if kind == "feedback" else "ev-g-arrow"
+    paths = [
+        t'<path d="{_path(section)}" marker-end="url(#{marker})"></path>' for section in sections
+    ]
+    return t"""<g class="ev-g-edge ev-g-edge--{kind}" data-edge-id="{edge_id}">
+      {paths}{_count_label(sections, count)}
+    </g>"""
+
+
+def _defs() -> Template:
+    markers = [
+        t'<marker id="{name}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" '
+        t'markerHeight="6" orient="auto-start-reverse">'
+        t'<path class="{css_class}" d="M 0 0 L 10 5 L 0 10 z"></path></marker>'
+        for name, css_class in ARROWS
+    ]
+    return t"<defs>{markers}</defs>"
+
+
+def to_svg(
+    graph: LayoutGraph,
+    geometry: Geometry,
+    *,
+    inline_css: bool = False,
+    title: str | None = None,
+) -> str:
+    """Render a laid-out graph.
+
+    `inline_css=True` produces a standalone file (a report, a snapshot); the default emits a bare
+    fragment for a page that already carries `GRAPH_CSS`.
+
+    The CSS rides through `Markup`, the one place this file asserts "these bytes are already
+    markup". The assertion is safe for a module constant and unsafe for anything a caller
+    supplied, so it is spelled once, here, where a reader sees what it covers."""
+    placed = {node.id: node.bounds for node in geometry.nodes}
+    routes = {edge.id: edge.sections for edge in geometry.edges}
+    frame = geometry.bounds
+    width = max(frame.width, 1)
+    height = max(frame.height, 1)
+
+    edges = [
+        _edge(edge.kind, edge.id, routes[edge.id], edge.count)
+        for edge in graph.edges
+        if edge.id in routes
+    ]
+    nodes = [_node(node, placed[node.id]) for node in graph.nodes if node.id in placed]
+
+    return render_svg(t"""<svg class="ev-g" xmlns="http://www.w3.org/2000/svg"
+      viewBox="{frame.x:g} {frame.y:g} {width:g} {height:g}"
+      width="{width:g}" height="{height:g}" data-graph-id="{graph.id}">
+      {t"<title>{title}</title>" if title else ""}
+      {t"<style>{Markup(GRAPH_CSS)}</style>" if inline_css else ""}
+      {_defs()}
+      <g class="ev-g-edges">{edges}</g>
+      <g class="ev-g-nodes">{nodes}</g>
+    </svg>""")
+
+
+__all__ = ["ARROWS", "GRAPH_CSS", "HEXAGONAL", "to_svg"]

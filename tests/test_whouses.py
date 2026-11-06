@@ -12,11 +12,13 @@ rather than skip when it is absent.
 """
 
 import ast
+import importlib
 import inspect
 import subprocess
 import sys
 from importlib.metadata import version
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -37,9 +39,18 @@ def _sites(name: str, roots: list[str], *, member: bool) -> list[tuple]:
     return reads + keywords
 
 
+graphview = importlib.import_module("effective.graph.view")
+elk = importlib.import_module("effective.graph.layout.elk")
+
+
+def _defining_file(module: ModuleType) -> str:
+    """The repo path of the file that defines `module`, so a pin follows the module if it moves."""
+    return Path(inspect.getfile(module)).resolve().relative_to(Path.cwd().resolve()).as_posix()
+
+
 GRAMMAR = "src/effective/keys/grammar.py"
 FORK = "src/effective/fork.py"
-ELK = "src/effective/graphlayout/elk.py"
+ELK = _defining_file(elk)
 API = "src/effective/api.py"
 BUDGET = "src/effective/budget.py"
 
@@ -77,9 +88,9 @@ def test_a_module_level_def_is_not_swept_as_an_attribute() -> None:
     was searched as `$X.kind_of`, a shape no call site has. 819 module-level defs under
     `src/effective` and `src/agent` answered that way, and the answer was `USES (0)`.
 
-    The name is a good one to pin because it is ambiguous: `graphview.py:178` declares a second
-    `kind_of`, and four of the eleven candidates belong to it. The resolver separates them, which
-    is the whole reason the enumerator is allowed to over-generate."""
+    The name is a good one to pin because it is ambiguous: `effective.graph.view` declares a
+    second `kind_of`, and four of the eleven candidates belong to it. The resolver separates them,
+    which is the whole reason the enumerator is allowed to over-generate."""
     name, _source, member = wh._named_at(Path(GRAMMAR), _line_of(GRAMMAR, KIND_OF))
     assert name == "kind_of"
     assert not member, "a module-level def is reached by name, never through a dot"
@@ -100,8 +111,8 @@ def test_a_module_level_def_is_not_swept_as_an_attribute() -> None:
         assert call in at, f"{call} calls it"
     # Located, not numbered, for the same reason as the three above: a literal went stale the
     # first time anything was added to the file's imports.
-    graphview = "src/effective/graphview.py"
-    homonym = (graphview, _line_of(graphview, "kind=kind_of(key),"))
+    view = _defining_file(graphview)
+    homonym = (view, _line_of(view, "kind=kind_of(key),"))
     assert homonym in at, "the homonym is enumerated, for ty to reject"
 
 
@@ -200,7 +211,7 @@ def test_every_keyword_pattern_is_reachable() -> None:
     # `cache.op_digest` reads each op's content and schema, `_encoded` a message's role and
     # content, and `Cache.chooses` a tool's name.
     # `react._guarded` reads a refusal's reason and an ask's question.
-    # `graphview._statement` reads a sequence statement's hole.
+    # `effective.graph.view._statement` reads a sequence statement's hole.
     # `markdown._render` reads a hole's value to compose a nested template.
     # `Fetched.transient` reads an unreadable answer's code, `research._readable` a page's text.
     # `telemetry._guarded` reads a hole's value, expression, conversion and spec to rebuild it.
@@ -409,8 +420,9 @@ def test_a_renamed_import_is_swept_under_its_local_name() -> None:
     `budget.as_policy` reported `USES (0)` directly beneath three `IMPORTED` lines, because every
     call site spells `budget_policy`. The export sweep answered 3 consumers for the same name in
     the same run — the tool contradicting itself, which is the tell that a rule landed in one place
-    and not the other. `kind_of` was the same: 4 uses, with a fifth at `graphview.py:652` spelled
-    `atom_kind`. 41 names under `src` and `tests` are imported under a different local name."""
+    and not the other. `kind_of` was the same: 4 uses, with a fifth in `effective.graph.view`
+    spelled `atom_kind`. 41 names under `src` and `tests` are imported under a different local
+    name."""
     assert wh._aliases_of("as_policy", ["src", "tests"]) == {"budget_policy"}
 
     reads, _keywords = wh.member_sites("as_policy", ["src", "tests"], member=False)

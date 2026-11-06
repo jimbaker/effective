@@ -64,7 +64,7 @@ bridge goes dead. A spelling the substrate translates at a seam is a seam that r
 
 **A suffix, not a term, because it qualifies the WHOLE key**, which is how every reader treats
 it: `registry.explain` peels it before dispatching, `Explanation.occurrence` is its
-own field "because it is not a template field", and `graphview` folds on it. One slot on
+own field "because it is not a template field", and `effective.graph.view` folds on it. One slot on
 `ParsedKey`, so `#N#M` cannot be represented and `#1` has no wire form.
 
 The other property a term cannot give: `#` is in NO atom charset, so an author cannot write
@@ -461,7 +461,7 @@ class ParsedKey:
 
     @property
     def wrapped(self) -> ParsedKey | None:
-        """The key a FOREIGN term wraps — what `graphview` and `parked` should ask.
+        """The key a FOREIGN term wraps — what `effective.graph.view` and `parked` should ask.
 
         `None` when this key is not foreign-headed, or when the foreign payload is in the other
         runtime's own vocabulary rather than ours (`$awaitTaskResult:{uuid}`, whose payload rides
@@ -470,19 +470,19 @@ class ParsedKey:
 
         **`registry._wrapped_payload` is the one consumer**, reached through
         `_peel`. Everywhere else the prefix is spelled
-        as text: `graphview.KINDS`, `checkpoints.ENGINE_INTERNAL` and `checkpoints.NON_STEP` hold
-        it in three tables, and `engines/absurd.py` reproduces it a fourth time as a LOOKUP key,
-        which is the consequential one: that site re-creates the SDK's own mint, so a drift there
-        is a checkpoint miss rather than a mislabel. `bridge_absurd` reaches the tables through
-        `is_engine_internal`, and `parked` works on the raw name. One referent spelled once per
-        reader, which is the shape this package warns about elsewhere; retyping those readers onto
-        terms is what would collapse them here.
+        as text: `effective.graph.view.KINDS`, `checkpoints.ENGINE_INTERNAL` and
+        `checkpoints.NON_STEP` hold it in three tables, and `engines/absurd.py` reproduces it a
+        fourth time as a LOOKUP key, which is the consequential one: that site re-creates the SDK's
+        own mint, so a drift there is a checkpoint miss rather than a mislabel. `bridge_absurd`
+        reaches the tables through `is_engine_internal`, and `parked` works on the raw name. One
+        referent spelled once per reader, which is the shape this package warns about elsewhere;
+        retyping those readers onto terms is what would collapse them here.
 
         **The occurrence does NOT come along, and that is the useful part.**
         `$awaitEvent:review:m1#2` is the SECOND checkpoint of a park on the event `review:m1` —
         the event's name is `review:m1`, and `#2` counts the checkpoint. Handing both back
-        together is what made `graphview` draw `$awaitEvent:q#2` and `$awaitEvent:q` as two
-        distinct nodes, each reporting occurrence 1: the identity and its use-index have to
+        together is what made `effective.graph.view` draw `$awaitEvent:q#2` and `$awaitEvent:q` as
+        two distinct nodes, each reporting occurrence 1: the identity and its use-index have to
         separate for a repeat to fold onto the node it repeats."""
         match self.terms:
             case (Term(foreign=True, wraps_payload=True), *rest) if rest:
@@ -908,11 +908,12 @@ def _coordinate_name(argument: list[Part]) -> tuple[str | None, list[Part]]:
 def split_occurrence(text: str) -> tuple[str, int | None]:
     """`("ns:a,b", 2)` for `"ns:a,b#2"`; `(text, None)` when it names a first occurrence.
 
-    **One reader for every caller.** `registry` asks this to decode a key and `graphview` asks it
-    to fold a repeat back onto its node. A per-caller `#(\\d+)$` regex is a second grammar for the
-    one part of a key that is not a term: when the spelling changes, a caller left unmigrated
-    raises nothing, reads a second occurrence as the first, and stops folding a cycle. This reads
-    the suffix off the PARSE, so there is one reader whatever the spelling becomes.
+    **One reader for every caller.** `registry` asks this to decode a key and
+    `effective.graph.view` asks it to fold a repeat back onto its node. A per-caller `#(\\d+)$`
+    regex is a second grammar for the one part of a key that is not a term: when the spelling
+    changes, a caller left unmigrated raises nothing, reads a second occurrence as the first, and
+    stops folding a cycle. This reads the suffix off the PARSE, so there is one reader whatever the
+    spelling becomes.
 
     Total, like every reader here: text that is not in the language carries no occurrence."""
     try:

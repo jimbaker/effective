@@ -32,8 +32,8 @@ from effective.api import append_ledger, await_event, call_tool, gather
 from effective.dashboard import dashboard
 from effective.domain import CallTool, DomainOp
 from effective.engines.sqlite import SqliteApp, SqliteLedger
-from effective.graphlayout import elkjs
-from effective.graphlayout import elkjs as elk_engine
+from effective.graph.layout import elkjs
+from effective.graph.layout import elkjs as elk_engine
 from effective.handlers.durable import DurableHandler
 from effective.keys import Index, Key, Name, Run, compose_key
 from effective.layers import compose_domain
@@ -245,7 +245,7 @@ def test_the_run_page_reports_when_the_tape_and_the_record_disagree():
     detector that finds them is pinned over real keys in `test_graphview.py`."""
     from effective.dashboard import run_page
     from effective.engines import TaskSnapshot, TaskState
-    from effective.graphview import Collision
+    from effective.graph.view import Collision
 
     page = run_page(
         uuid7(),

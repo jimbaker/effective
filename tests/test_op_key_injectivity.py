@@ -898,7 +898,7 @@ def test_unframed_finds_a_boundary_by_the_TAG_that_follows_it():
 def test_kind_of_reads_through_frames():
     """A `startswith(tag)` consumer is wrong once a scope frame can appear. This is the
     projection half; the measured bridge is the other."""
-    from effective.graphview import kind_of
+    from effective.graph.view import kind_of
 
     assert kind_of("rec:0;ledger;x") == "ledger"  # a prefix test answers "step"
     assert kind_of("rec:1;fold:2;ledger;x") == "ledger"
@@ -1833,7 +1833,8 @@ def test_the_COMPOSER_cannot_mint_a_key_its_own_PARSER_refuses():
     """One grammar, or it is not a grammar.
 
     A spelling the composer admits and `parse` rejects puts text in `Key.stored()`, the DURABLE
-    form, that `Key.terms()`, `keymap.explain`, `graphview` and `split_occurrence` all choke on.
+    form, that `Key.terms()`, `keymap.explain`, `effective.graph.view` and `split_occurrence` all
+    choke on.
 
     Both paths are closed where every call passes: `Term.__post_init__` validates the tag (the
     splice path), and `Tag.__new__` validates against `grammar.TAG` (the marker path).

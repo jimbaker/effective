@@ -1,4 +1,4 @@
-"""The run-graph projection and its cycle fold (`effective.graphview`).
+"""The run-graph projection and its cycle fold (`effective.graph.view`).
 
 Pure examples throughout: synthetic workflows on the embedded engine. The projection is a fold
 over recorded op KEYS, so a synthetic workflow exercises it exactly as any other would.
@@ -23,7 +23,7 @@ from effective.combinators import Answered, Deeper, descend, recurse
 from effective.cost import MeteredInterpreter, Usage, marked
 from effective.domain import CallTool
 from effective.engines.sqlite import SqliteApp, SqliteLedger
-from effective.graphview import (
+from effective.graph.view import (
     PARKED,
     STATE_PRIORITY,
     Edge,
@@ -320,7 +320,7 @@ def test_the_kind_of_a_scoped_ledger_node_survives_the_frames_recurse_actually_m
     The pin that existed used `rec:0;gather:0,0;…`. `_recurse_keys()` in this file shows the real
     order is the other one, which is the wrong-target shape: the instrument measured a key the
     combinator does not mint."""
-    from effective.graphview import ledger_collisions
+    from effective.graph.view import ledger_collisions
 
     minted = ["gather:0,0;rec:0;ledger;x:1", "gather:0,1;rec:1;ledger;x:1"]
     assert bare_name(minted[0]) == "ledger;x:1"
@@ -347,7 +347,7 @@ def test_the_normalizer_stops_at_the_STEP_arm_so_an_authored_name_is_not_read_as
     `ledger;dup:m1`: kind `ledger`, and two ordinary runs of one step reported as a LOST LEDGER
     ROW. A false positive on the two-bookkeepers detector is worse than a miss — it sends a reader
     hunting a data-loss bug that did not happen."""
-    from effective.graphview import ledger_collisions
+    from effective.graph.view import ledger_collisions
 
     named = Key.parse("ledger;dup:m1")
     authored = placed_step(named, "tool")
@@ -433,11 +433,11 @@ def test_the_fold_is_TOTAL_over_what_callers_hand_it_not_only_over_the_language(
     """The regression that decided how the drop is implemented, and it is not hypothetical: it
     reddened `test_experiment_legibility_at_three_scales` before it was a pin of its own.
 
-    `effective.lineage.canonical` rewrites a scope token to the hole `{run}`, deliberately not in
-    the key language, because it marks the place a token was scrubbed. A drop that requires a valid
-    `parse` returns such a key unchanged, silently keeping the gather coordinate the fold has just
-    reported as `dropped`. Nothing about a frame boundary needs the atoms to validate."""
-    from effective.lineage import canonical
+    `effective.graph.lineage.canonical` rewrites a scope token to the hole `{run}`, deliberately
+    not in the key language, because it marks the place a token was scrubbed. A drop that requires
+    a valid `parse` returns such a key unchanged, silently keeping the gather coordinate the fold
+    has just reported as `dropped`. Nothing about a frame boundary needs the atoms to validate."""
+    from effective.graph.lineage import canonical
 
     scrubbed = canonical(
         ["gather:0,1;ledger;r-fan:m", "gather:0,2;ledger;r-fan:m"], scrub=["r-fan"]
@@ -650,12 +650,11 @@ def test_mermaid_shapes_and_counts_render():
 
 
 def test_the_projection_is_pure_and_engine_free():
-    """No DB, no engine, no `agent` import — `effective.graphview` is a fold over strings, which
+    """No DB, no engine, no `agent` import — `effective.graph.view` is a fold over strings, which
     is what lets the same code serve both engines and a recorded in-process trace."""
-    import effective.graphview as gv
+    import effective.graph.view as gv
 
-    source = (gv.__file__ or "").replace("graphview.py", "")
-    assert source  # sanity
+    assert gv.__file__
     module_text = open(gv.__file__).read()  # noqa: SIM115 - a one-shot read in a test
     assert "import agent" not in module_text
     assert "sqlite3" not in module_text
@@ -864,9 +863,9 @@ def test_experiment_legibility_at_three_scales(tmp_path, capsys, sqlite_app):
     assert next(n.count for n in fan_folded.nodes if n.key == "gather:*,*;step;tool:fetch") == 4
 
     # The remedy already exists and is the same one cross-run alignment uses: canonicalize the
-    # varying tokens first (`effective.lineage.canonical`), then fold. That is a CALLER's choice:
-    # only the caller knows which tokens are scope and which are content.
-    from effective.lineage import canonical
+    # varying tokens first (`effective.graph.lineage.canonical`), then fold. That is a CALLER's
+    # choice: only the caller knows which tokens are scope and which are content.
+    from effective.graph.lineage import canonical
 
     scrubbed = fold_cycles(
         from_keys(
@@ -1271,7 +1270,7 @@ def test_a_LOOPING_program_folds_back_into_a_loop_across_the_ENGINE_WRAPPER():
     once. It either folds into a loop or one of those is subtly wrong. A parser total over
     foreign tags is what makes it fold.
     """
-    from effective.graphview import fold_cycles, from_keys
+    from effective.graph.view import fold_cycles, from_keys
 
     # what a recursive, parking program leaves behind: one name reached twice on BOTH axes
     keys = ["$awaitEvent:ask:q", "$awaitEvent:ask:q#2", "step;tool:work", "step;tool:work#2"]
@@ -1310,7 +1309,7 @@ def test_each_demo_pair_still_demonstrates_the_fold_it_is_named_for(unrolled, fo
     Both pairs, because they fold on different coordinates: the loop on the occurrence suffix,
     which no role covers, and the gather on a branch coordinate declaring `Index`. Dropping the
     occurrence strip leaves the gather pair passing and turns the loop into a nine-node fan."""
-    from effective.graphlayout.demo import corpus
+    from effective.graph.layout.demo import corpus
 
     shipped = corpus()
     before, after = shipped[unrolled], shipped[folded]
@@ -1327,7 +1326,7 @@ def test_every_demo_key_is_in_the_language():
     under a tag the REGISTRY OWNS, so a broken `gather:` here reddens `just lint`. What it does
     not read, by the ownership rule its own docstring states, is a literal under a tag production
     does not own, which is most of this corpus (`start`, `plan`, `ask`, `fetch`, `summarize`)."""
-    from effective.graphlayout.demo import GATHER, LONG, LOOP, PARKED
+    from effective.graph.layout.demo import GATHER, LONG, LOOP, PARKED
     from effective.keys.grammar import KeySyntaxError, parse
 
     for corpus in (GATHER, PARKED, LONG, LOOP):
@@ -1343,7 +1342,7 @@ def test_every_demo_key_is_in_the_language():
 
 def test_ledger_collisions_names_the_writers_of_one_event_id():
     """The detector's positive case, on the keys the phase-0 repros actually produced."""
-    from effective.graphview import from_keys, ledger_collisions
+    from effective.graph.view import from_keys, ledger_collisions
 
     gather_keys = [
         "gather:0,0;step;tool:a",
@@ -1366,7 +1365,7 @@ def test_hand_disambiguated_branches_are_not_a_collision():
     """The discrimination that makes the positive case mean something: identical program position,
     identical frames, DIFFERENT authored ids — which is what every in-branch append in this tree
     already does."""
-    from effective.graphview import from_keys, ledger_collisions
+    from effective.graph.view import from_keys, ledger_collisions
 
     clean = ["gather:0,0;ledger;ka:m1", "gather:0,1;ledger;kb:m1"]
     assert ledger_collisions(from_keys("r", clean)) == ()
@@ -1380,7 +1379,7 @@ def test_a_collision_under_a_combinator_scope_is_still_detected():
     the same identity as that one*, so it looks past EVERY frame down to the op tag, while the fold
     asks *what program position is this* and drops only the frames whose coordinate is an unrolling
     index. A `sub:`-scoped pair is one node to `bare_name` and two to the fold, deliberately."""
-    from effective.graphview import from_keys, ledger_collisions
+    from effective.graph.view import from_keys, ledger_collisions
 
     under_recurse = ["rec:0;gather:0,0;ledger;x:1", "rec:0;gather:0,1;ledger;x:1"]
     under_descend = ["d:0;ledger;x:1", "d:1;ledger;x:1"]
@@ -1398,7 +1397,7 @@ def test_only_ledger_nodes_collide():
     """A repeated STEP is a loop and a repeated ARTIFACT is content-addressed dedup — neither is a
     lost row. Row 3 of the crux report's totality table is the case that proves the rule is not
     'the frame must always be there'."""
-    from effective.graphview import from_keys, ledger_collisions
+    from effective.graph.view import from_keys, ledger_collisions
 
     assert ledger_collisions(from_keys("r", ["step;tool:work", "step;tool:work#2"])) == ()
     assert (
@@ -1410,7 +1409,7 @@ def test_only_ledger_nodes_collide():
 def test_the_parked_node_is_never_a_collision():
     """`pending=` synthesizes a node no bookkeeper wrote. It is an await, which writes no ledger
     row, so it must not be counted as a writer of anything."""
-    from effective.graphview import from_keys, ledger_collisions
+    from effective.graph.view import from_keys, ledger_collisions
 
     graph = from_keys("r", ["ledger;a:1"], pending=Key.parse("event;review:m1"))
     assert ledger_collisions(graph) == ()
@@ -1586,7 +1585,7 @@ def test_a_race_edge_reads_as_forward_once_the_branch_is_folded_away():
     says so; a node reporting a branch there would be the false claim instead. A consumer that
     needs the race reads the unrolled graph, which still reports it.
     """
-    from effective.graphlayout.prepare import prepare
+    from effective.graph.layout.prepare import prepare
 
     graph = from_keys(
         "r1",

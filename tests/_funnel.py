@@ -64,7 +64,7 @@ from effective.api import (
 )
 from effective.combinators import hoisted, recurse, route
 from effective.domain import CallTool
-from effective.graphview import RunGraph, bare_name, fold_cycles, from_keys
+from effective.graph.view import RunGraph, bare_name, fold_cycles, from_keys
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.keys import Index, Name, Run, compose_key
 from effective.keys.grammar import KeySyntaxError, ParsedKey, parse

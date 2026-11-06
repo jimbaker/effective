@@ -1,4 +1,4 @@
-"""The layout seam (`effective.graphlayout`).
+"""The layout seam (`effective.graph.layout`).
 
 Two halves, deliberately separated by what they need:
 
@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 
 import pytest
 
-from effective.graphlayout import (
+from effective.graph.layout import (
     LayoutError,
     canonical_json,
     check_geometry,
@@ -33,7 +33,7 @@ from effective.graphlayout import (
     to_elk,
     to_svg,
 )
-from effective.graphlayout.model import (
+from effective.graph.layout.model import (
     EdgeGeometry,
     EdgeSection,
     Geometry,
@@ -45,8 +45,8 @@ from effective.graphlayout.model import (
     Rect,
     Size,
 )
-from effective.graphlayout.svg import GRAPH_CSS
-from effective.graphview import fold_cycles, from_keys
+from effective.graph.layout.svg import GRAPH_CSS
+from effective.graph.view import fold_cycles, from_keys
 from effective.keys import Index, Key
 
 LINEAR = ["extract", "ask", "ledger;r1:request_processed"]
@@ -443,7 +443,7 @@ def test_fragments_stay_templates_so_they_can_only_compose_structurally():
 
     from tdom import svg as render_svg
 
-    from effective.graphlayout.svg import _node
+    from effective.graph.layout.svg import _node
 
     graph = prepare(from_keys("r1", ["a"]))
     fragment = _node(graph.nodes[0], Rect(0, 0, 100, 40))

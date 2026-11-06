@@ -20,7 +20,7 @@ from _keymap import including
 from _steps import placed_step
 
 from effective.api import GatherBranch, qualified_event_name
-from effective.graphview import fold_cycles, from_keys
+from effective.graph.view import fold_cycles, from_keys
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.keys import Run, Segment, compose_key
 from effective.skills import activation_key

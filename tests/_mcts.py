@@ -11,7 +11,8 @@ itself walks. Two shapes, one question: what does a projection do with a row per
 **As an adversary**, it is the case folding cannot serve: folding collapses siblings, which is the
 one thing a tree search cannot tolerate. A search's whole content is that it tried several
 children and preferred one, so a view that merges them has thrown away the answer. Whether
-`graphview.project` does that is measured in `test_projection.py` rather than argued here.
+`effective.graph.view.project` does that is measured in `test_projection.py` rather than argued
+here.
 
 **The domain is route dispatch**, because a rollout has to mean something. A dispatcher has stops
 to cover and picks them one at a time; for each choice it runs a bounded search, estimating each

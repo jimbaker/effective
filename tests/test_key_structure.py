@@ -14,7 +14,7 @@ import pytest
 from test_grammar_induction import ATOMS, CELLS, _compose
 
 from effective.govern import GOVERN
-from effective.graphview import from_keys, project
+from effective.graph.view import from_keys, project
 from effective.keys import Key, Segment, Tag, compose_key
 from effective.keys.frame import (
     admits,

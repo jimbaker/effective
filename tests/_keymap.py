@@ -13,7 +13,7 @@ at the FOLD and could say nothing about what the coordinate meant.
 
 from pathlib import Path
 
-from effective.graphview import RunGraph, bare_name, regroup
+from effective.graph.view import RunGraph, bare_name, regroup
 from effective.keys.registry import KeyMap
 from effective.lint import registry_of
 

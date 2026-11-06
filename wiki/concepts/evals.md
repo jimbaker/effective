@@ -39,7 +39,7 @@ do not.
 | `fork_at` | what if this one decision had gone differently? It replays the trace up to op `at`, substitutes one result there, and runs the tail live under a metered domain | [`src/effective/fork.py`](../../src/effective/fork.py) |
 | `run_fork`, `marginal_sweep` | the same on a durable engine; a sweep forks one base N ways as child tasks and returns their outcomes in the order asked | [`src/effective/fork.py`](../../src/effective/fork.py) |
 | `Forked`, `ForkSealed` | the fork's provenance: a genesis row in the child's run naming the parent run, the fork point and the substitution, with every row of the child marked hypothetical | [`src/effective/counterfactual.py`](../../src/effective/counterfactual.py) |
-| `compare`, `fork_marginal` | the difference between the two lineages, aligned on canonicalized keys | [`src/effective/lineage.py`](../../src/effective/lineage.py) |
+| `compare`, `fork_marginal` | the difference between the two lineages, aligned on canonicalized keys | [`src/effective/graph/lineage.py`](../../src/effective/graph/lineage.py) |
 
 `fork_at` substitutes only at a decision, a `Step` or an `AwaitEvent`, and refuses a sleep, a write
 or a concurrent op as the fork point. A forked tail runs live, so a fork costs what its tail costs

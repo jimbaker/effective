@@ -12,9 +12,10 @@ than the event loop. Each refresh is numbered on the UI thread, and a picture fr
 number is dropped, so a newer read supersedes an in-flight one; `exclusive` only cancels a worker
 whose result nothing awaits.
 
-**Nothing here shapes data.** The tree comes from `graphview.to_text`, the decisions pane from
-`runview.to_markdown`, and both are values a Shiny board or an MCP host takes unchanged. If a
-future pane needs a shape this package has to compute, that computation belongs in `effective`.
+**Nothing here shapes data.** The tree comes from `effective.graph.view.to_text`, the decisions
+pane from `runview.to_markdown`, and both are values a Shiny board or an MCP host takes unchanged.
+If a future pane needs a shape this package has to compute, that computation belongs in
+`effective`.
 """
 
 import json
@@ -34,7 +35,7 @@ from textual.widgets.tree import TreeNode
 
 from effective import runread
 from effective.engines.sqlite import SqliteApp
-from effective.graphview import (
+from effective.graph.view import (
     Node,
     RunGraph,
     fold_cycles,

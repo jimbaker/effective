@@ -7,7 +7,7 @@ this file was written after were both invisible to reading — a key binding swa
 in a second.
 
 **What is NOT tested here is shaping**, because none of it lives here. The tree's text comes from
-`graphview.to_text`, the joins from `runview.run_view`, the containment from
+`effective.graph.view.to_text`, the joins from `runview.run_view`, the containment from
 `grammar.split_frames`; each has its own tests over pure values. If a case here starts asserting a
 projection's arithmetic, that is the signal that logic has leaked out of `effective` and into a UI
 package that is supposed to hold widgets.
@@ -451,7 +451,7 @@ def test_the_projection_is_applied_before_the_join_not_after(store):
     A caller that projected afterwards would join against the unrolled graph and throw the result
     away — the same class of quiet wrongness as joining on the task id.
     """
-    from effective.graphview import project
+    from effective.graph.view import project
 
     task_id = runread.runs(store)[0].task_id
     unrolled = runread.view(store, task_id)
@@ -494,7 +494,7 @@ def test_a_node_with_no_single_producer_says_so_rather_than_showing_nothing(stor
     a lookup MISSES structurally rather than accidentally. Saying "not recorded" is the difference
     between "this op returned nothing" and "this label does not address one op".
     """
-    from effective.graphview import Node
+    from effective.graph.view import Node
 
     async def drive():
         app = RunViewApp(store)
@@ -510,7 +510,7 @@ def test_a_node_with_no_single_producer_says_so_rather_than_showing_nothing(stor
 def test_the_results_join_is_narrowed_to_the_nodes_actually_drawn(store):
     """A pane holds one run's results, not the whole tape — and a projected view carries no rows
     nothing on screen can address."""
-    from effective.graphview import project
+    from effective.graph.view import project
 
     task_id = runread.runs(store)[0].task_id
     unrolled = runread.view(store, task_id)

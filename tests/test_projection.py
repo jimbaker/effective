@@ -18,7 +18,7 @@ import pytest
 from _keymap import including
 from _steps import placed_step
 
-from effective.graphview import (
+from effective.graph.view import (
     Edge,
     Node,
     RunGraph,

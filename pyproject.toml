@@ -17,7 +17,7 @@ dependencies = [
     # Exact pin: the code engine's entry path and its clock policy follow this API, so a bump
     # re-runs the engine's suites and the coverage probe.
     "pydantic-monty==1.1.0",
-    # The markup t-string seam (`effective.graphlayout.svg`). Exact pin: the 0.1.x API is in
+    # The markup t-string seam (`effective.graph.layout.svg`). Exact pin: the 0.1.x API is in
     # flux, and the vendored copy at infra/tdom carries one patch.
     "tdom==0.1.17",
     "sqlmodel>=0.0.47",

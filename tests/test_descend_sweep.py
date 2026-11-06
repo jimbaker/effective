@@ -25,7 +25,7 @@ from effective.api import GatherBranch, gather, qualified_event_name, step
 from effective.budget import Grant, depth_grant_name
 from effective.combinators import Answered, Deeper, descend
 from effective.domain import CallTool
-from effective.graphview import bare_name, fold_cycles, from_keys
+from effective.graph.view import bare_name, fold_cycles, from_keys
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.handlers.replay import ReplayHandler
 from effective.keys import Key
@@ -286,9 +286,10 @@ def check_the_fold_collapses_the_drill(run: Outcome) -> None:
     too: a drill in a branch and a drill at the top project onto one program point, which is what
     makes two runs of differing width comparable at all.
 
-    Reddens when: the fold stops summing counts into the group it collapses (`graphview`'s
-    `executions[folded[node.key]] += node.count`), and now also when `d:{depth}` stops declaring
-    `Index` at its mint, which is where the fold reads what the coordinate means."""
+    Reddens when: the fold stops summing counts into the group it collapses
+    (`effective.graph.view`'s `executions[folded[node.key]] += node.count`), and now also when
+    `d:{depth}` stops declaring `Index` at its mint, which is where the fold reads what the
+    coordinate means."""
     # Summed by the OP rather than by a folded label: the sweep generates widths, so whether a
     # `gather:` frame wraps the drill is a property of the case, not of the invariant.
     assessed = sum(

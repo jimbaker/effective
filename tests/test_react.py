@@ -224,8 +224,8 @@ def test_compaction_run_replays_without_the_model():
 def test_one_tool_called_on_two_turns_composes_TWO_keys():
     """One tool called on two turns lands two keys, told apart by the `d:{i}` frame of each turn.
 
-    A reader deriving identity from the placed key (`graphview`, the key registry, the paths sweep)
-    keeps both calls."""
+    A reader deriving identity from the placed key (`effective.graph.view`, the key registry, the
+    paths sweep) keeps both calls."""
     responses = {
         "d:0;react:turn": AssistantTurn(
             thought="once", tool=ToolRequest(name="search", args={"q": "a"})

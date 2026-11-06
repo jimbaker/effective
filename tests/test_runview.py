@@ -1,8 +1,9 @@
 """The shaping layer (`effective.runview`) — the joins between a reader and a renderer.
 
 Pure values throughout: `run_view` opens nothing, so every case here is a list of key strings plus
-the two records that sit beside a tape. That is deliberate and is the same property `graphview`
-has — if the shaping needed a database, it could not be the thing four surfaces share.
+the two records that sit beside a tape. That is deliberate and is the same property
+`effective.graph.view` has — if the shaping needed a database, it could not be the thing four
+surfaces share.
 
 What these assert is mostly *drift resistance* rather than behaviour. The module exists because
 the readers are reusable and the shaping between reader and render is not, and the repo has three
@@ -15,7 +16,7 @@ import pytest
 from _steps import placed_step
 
 from effective.cards.spec import Action
-from effective.graphview import from_keys
+from effective.graph.view import from_keys
 from effective.keys import Index, Key
 from effective.parked import ParkedTask
 from effective.runview import ANSWER_CMD, RunView, file_summary, run_view, to_markdown
@@ -181,7 +182,7 @@ def test_the_view_is_neutral_about_which_projection_it_was_handed():
     A dashboard wants `project` (axes discovered from the tape); cross-run alignment wants
     `fold_cycles` (axes declared, so two runs are comparable). Shaping must not pick for them.
     """
-    from effective.graphview import fold_cycles, project
+    from effective.graph.view import fold_cycles, project
 
     graph = from_keys("r-9", MACHINE_TAPE)
     for projection in (graph, project(graph), fold_cycles(graph, drop=(Index,))):

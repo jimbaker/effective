@@ -860,12 +860,12 @@ def event(
 
 # --- the join: measurements keyed by the PLACED key ---------------------------
 
-# What `graphview.from_keys(telemetry=…)` takes, so a projection can report what a node COST and
-# how long it took. It lives here, beside the sink and its validator, because both forms below
-# read the span file's names (`effective.key`, `effective.cost.usd`, the span's start and end),
-# and knowledge of a format belongs with the format. Putting it in `graphview` would make that
-# module import this one and learn what a `Span` is, against its own header ("a pure function of
-# recorded op keys"); here it adds no import edge at all.
+# What `effective.graph.view.from_keys(telemetry=…)` takes, so a projection can report what a node
+# COST and how long it took. It lives here, beside the sink and its validator, because both forms
+# below read the span file's names (`effective.key`, `effective.cost.usd`, the span's start and
+# end), and knowledge of a format belongs with the format. Putting it in `effective.graph.view`
+# would make that module import this one and learn what a `Span` is, against its own header ("a
+# pure function of recorded op keys"); here it adds no import edge at all.
 
 type Measurements = dict[str, tuple[float | None, int]]
 """`{placed key: (cost_usd_or_None, duration_ns)}` — the left side of the tape's outer join."""
@@ -878,8 +878,8 @@ def _fold_measurements(rows: Iterable[tuple[str, float | None, int]]) -> Measure
     each retry attempt spans separately — so a node's figure is what that POSITION cost, retries
     included. **`None` surviving** is right because a TOOL span carries no `effective.cost.usd` at
     all, and a `0.0` there would read as "this node was free", which is exactly the lie
-    `Node.cost` stopped telling when it stopped being a `float`. `graphview.regroup` takes the
-    same care at the fold; this is the same arithmetic one level down."""
+    `Node.cost` stopped telling when it stopped being a `float`. `effective.graph.view.regroup`
+    takes the same care at the fold; this is the same arithmetic one level down."""
     cost: dict[str, float] = {}
     duration: dict[str, int] = {}
     for key, usd, ns in rows:

@@ -58,11 +58,11 @@ from effective.govern import (
     park,
     refuse,
 )
+from effective.graph.lineage import canonical, compare
 from effective.handlers.base import step_key
 from effective.keys import Index, Key, Name, Segment, Tag, compose_key
 from effective.keys.frame import past_frames
 from effective.layers import current_placement
-from effective.lineage import canonical, compare
 from effective.ops import AppendLedgerRow, LedgerRow, ReadLedgerRow, Step, WorkflowOp
 from effective.parked import answer
 from examples.agent_firm.ar import (

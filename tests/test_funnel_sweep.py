@@ -33,7 +33,7 @@ from _funnel import Submission, Triage
 from _keymap import by_op, including
 from _steps import placed_step
 
-from effective.graphview import fold_cycles, from_keys
+from effective.graph.view import fold_cycles, from_keys
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.handlers.replay import ReplayHandler
 from effective.keys import Key

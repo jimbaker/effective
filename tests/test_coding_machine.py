@@ -218,10 +218,10 @@ def test_a_revisited_state_mints_DISTINCT_keys():
     """The measured hazard, pinned at the TAPE, which is the only half this test can see.
 
     A repeated `scoped` frame gets no occurrence suffix, so under `state:` alone the two TEST
-    visits mint one key and every position-keyed reader (`graphview`, the key registry) loses the
-    second. The DURABLE path does not replay the first visit's answer into the second: SQLite and
-    Absurd both apply the SDK's `name#N` duplicate-step rule, so a run completes correctly even
-    with a frozen counter, and this test says nothing about durable replay."""
+    visits mint one key and every position-keyed reader (`effective.graph.view`, the key registry)
+    loses the second. The DURABLE path does not replay the first visit's answer into the second:
+    SQLite and Absurd both apply the SDK's `name#N` duplicate-step rule, so a run completes
+    correctly even with a frozen counter, and this test says nothing about durable replay."""
     handler = RecordingHandler(responses=answers())
     drive(handler, **happy_scripts())
     keys = [entry.key.stored() for entry in handler.trace]

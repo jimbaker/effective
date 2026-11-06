@@ -29,7 +29,7 @@ from enum import StrEnum
 from typing import Any, assert_never
 
 from effective.domain import AskLLM, CallTool
-from effective.graphview import kind_of
+from effective.graph.view import kind_of
 from effective.handlers.base import TraceEntry
 from effective.keys.grammar import KeySyntaxError, parse
 from effective.layers import current_placement, op_layer
@@ -366,10 +366,10 @@ def unmeasured_steps(tape_keys: Iterable[str], measured_keys: Iterable[str]) -> 
     leak, invisible to every cost report — or minted two different addresses for one op, which is
     the join breaking.
 
-    Kind comes from `graphview.kind_of`, which strips scope frames and gather coordinates first,
-    so a step inside `d:1;state:draft;` or `gather:0,0;` classifies as a step rather than as
-    its frame. That normalization already exists precisely so a second spelling cannot drift from
-    it.
+    Kind comes from `effective.graph.view.kind_of`, which strips scope frames and gather
+    coordinates first, so a step inside `d:1;state:draft;` or `gather:0,0;` classifies as a step
+    rather than as its frame. That normalization already exists precisely so a second spelling
+    cannot drift from it.
 
     **Only meaningful on a LIVE run's pair.** Replay calls no model and emits no telemetry, so
     running this over a replayed trace would report every step as unmeasured. `witnessed` is the

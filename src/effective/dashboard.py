@@ -8,7 +8,7 @@ resumes it in the same breath. `SqliteApp._claim` also refuses to claim a name i
 register, so the engine closes the same hole; this app never opens a second drain path.
 
 **Everything here is a composition of existing read functions**: `effective.parked`,
-`effective.checkpoints`, `effective.graphview` and `effective.graphlayout`. The whole run view
+`effective.checkpoints`, `effective.graph.view` and `effective.graph.layout`. The whole run view
 is two lines:
 
     graph = prepare(from_keys(task_id, keys, pending=pending_key(park)))
@@ -47,8 +47,8 @@ from tdom import Markup, html
 
 from effective.checkpoints import keys, read_sqlite_conn
 from effective.engines.sqlite import SqliteApp, TaskSnapshot
-from effective.graphlayout import GRAPH_CSS, elkjs, prepare, to_svg
-from effective.graphview import Collision, branch_path, from_keys, ledger_collisions
+from effective.graph.layout import GRAPH_CSS, elkjs, prepare, to_svg
+from effective.graph.view import Collision, branch_path, from_keys, ledger_collisions
 from effective.keys import Segment
 from effective.parked import ParkedTask, pending_key, read_sqlite_parked_conn
 from effective.parked import answer as answer_park
@@ -80,7 +80,7 @@ button { margin-top: .6rem; padding: .45rem 1.1rem; font-size: .95rem; cursor: p
 figure { margin: 1rem 0; overflow-x: auto; }
 """
 """Page chrome only. The graph's own styling is `GRAPH_CSS`, which the fragment expects the host
-page to carry — the contract `effective.graphlayout.svg` states, honoured here rather than
+page to carry — the contract `effective.graph.layout.svg` states, honoured here rather than
 re-implemented."""
 
 DEFAULT_PAYLOAD = "{}"
@@ -97,7 +97,7 @@ DASHBOARD = Segment("dashboard")
 def _page(title: str, body: Template) -> str:
     """The shell. `body` is a `Template` (or a list of them) so it SPLICES; a `str` would be
     escaped as text, which is the property that keeps markup from being built by concatenation
-    (`effective.graphlayout.svg`'s third rule, one grammar up)."""
+    (`effective.graph.layout.svg`'s third rule, one grammar up)."""
     return html(t"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

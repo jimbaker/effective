@@ -1,4 +1,4 @@
-"""The real engine: `effective.graphlayout.elkjs` against the pinned, sandboxed elkjs.
+"""The real engine: `effective.graph.layout.elkjs` against the pinned, sandboxed elkjs.
 
 Skips without the image — `just elk-image` builds it (rootless Podman, digest-pinned node base,
 `npm ci --ignore-scripts`, bundle hashes verified at build). Same posture as the Podman-Postgres
@@ -14,15 +14,15 @@ container's `--read-only` behavior alike.
 
 import pytest
 
-from effective.graphlayout import (
+from effective.graph.layout import (
     check_geometry,
     check_graph,
     overlaps,
     prepare,
     to_svg,
 )
-from effective.graphlayout import elkjs as engine_module
-from effective.graphview import fold_cycles, from_keys
+from effective.graph.layout import elkjs as engine_module
+from effective.graph.view import fold_cycles, from_keys
 from effective.keys import Index, Key
 
 pytestmark = pytest.mark.skipif(
@@ -131,8 +131,8 @@ def test_a_malformed_graph_fails_as_a_layout_error_not_a_hang(elk):
 
 
 def test_a_hundred_iteration_loop_folds_to_a_drawing_a_human_can_read(elk):
-    """The legibility experiment, carried one stage further than `graphview` could take it: a
-    drawing whose area shrinks with its node count."""
+    """The legibility experiment, carried one stage further than `effective.graph.view` could take
+    it: a drawing whose area shrinks with its node count."""
     # `Key.occurrence`, not `f"{op}#{i + 1}"`: a FIRST occurrence has no wire form — `#1` is a
     # parse error, not a synonym for the bare name — so the hand-spelled form emitted `ask#1`,
     # which `fold_cycles` could not parse and therefore could not fold (4 nodes, not 2). Deriving

@@ -1,4 +1,4 @@
-# elkjs pin — the layout engine behind `effective.graphlayout` (ADR-0022 §11.6).
+# elkjs pin — the layout engine behind `effective.graph.layout` (ADR-0022 §11.6).
 # Install via `just elk-setup`; never `npm install -g`, never a floating version.
 # Sibling precedents: infra/formal/PIN.txt (quint), infra/absurd/PIN.txt.
 

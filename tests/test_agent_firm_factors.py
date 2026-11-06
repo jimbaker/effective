@@ -16,7 +16,7 @@ from _conformance import Fault, FaultPosition
 from _firm import CONTROLLER, FOUNDING, PROPOSER, briefed, manifest, resolved
 from _odoo import fresh_round
 
-from effective.graphview import bare_name
+from effective.graph.view import bare_name
 from examples.agent_firm.ar import Superseded
 from examples.agent_firm.cases import SLA_CAP
 from examples.agent_firm.factors import MODEL_STEPS, factors

@@ -40,7 +40,7 @@ from uuid import UUID
 
 from effective.engines import wall_clock
 from effective.engines.sqlite import SqliteApp, connect
-from effective.graphview import PARKED
+from effective.graph.view import PARKED
 from effective.keys import Key, Segment, compose_key
 from effective.ruling import ruled_answer
 from effective.sql import bind
@@ -74,9 +74,9 @@ class ParkedTask:
     - `wake_event`: the wake registration, RAW (see the module docstring). Never `None`, because a
       task in this list is parked on an *event*, which is the actionable park.
     - `params`: the immutable spawn params, decoded to a Python dict on both.
-    - `state`: **normalized to the substrate's own vocabulary** (`graphview.PARKED`), not each
-      engine's. SQLite spells an event park `'waiting'` and keeps `'sleeping'` for a timed one;
-      Absurd spells both `'sleeping'`. Carrying either word would ship a field whose meaning
+    - `state`: **normalized to the substrate's own vocabulary** (`effective.graph.view.PARKED`),
+      not each engine's. SQLite spells an event park `'waiting'` and keeps `'sleeping'` for a timed
+      one; Absurd spells both `'sleeping'`. Carrying either word would ship a field whose meaning
       depends on which engine answered, into a record whose job is to be engine-neutral: a
       consumer would have to branch on the engine to read it. The tell was that the field could
       not go in the conformance suite.
@@ -116,8 +116,9 @@ def pending_key(park: ParkedTask) -> Key:
     node keyed as the op it is waiting on, so nothing new enters the key grammar. Three properties
     carry it:
 
-    - **`kind_of` reads it as an `await`**, so `graphview` draws the hexagon. A node keyed on the
-      raw registration (`review:m1`) is a `step`: a rectangle, rendered fine and wrong.
+    - **`kind_of` reads it as an `await`**, so `effective.graph.view` draws the hexagon. A node
+      keyed on the raw registration (`review:m1`) is a `step`: a rectangle, rendered fine and
+      wrong.
     - **`event` is an ARM TAG**, and a Step's key opens with its own arm, so `op_key` cannot author
       a `Step` named `event:…`. What a synthesized key CAN meet is the slot a bounded wait settles
       its outcome in, which both engines write under the op's placement — and meeting it is right:
@@ -130,8 +131,9 @@ def pending_key(park: ParkedTask) -> Key:
     **`wake_event` goes in as the terminal hole, verbatim**, including a gather branch's
     `gather:{g},{i};` prefix, which the engines carry *inside the awaited name* rather than around
     the key (`_PrefixedCtx.await_event`). A parked branch composes `event;gather:0,0;ev:r1` with
-    the branch coordinate INSIDE the `event` arm, where `graphview.strip_branches` (anchored
-    `^gather:`) cannot see it. It is the one place a branch coordinate is not outermost, pinned by
+    the branch coordinate INSIDE the `event` arm, where `effective.graph.view.strip_branches`
+    (anchored `^gather:`) cannot see it. It is the one place a branch coordinate is not
+    outermost, pinned by
     `tests/test_graphview.py::test_a_parked_gather_branch_keeps_its_branch_coordinate_inside_the_tag`."""
     # An ADDRESS, and it can say so because `grammar.admits` looks PAST a frame: the engines carry
     # the branch coordinate INSIDE the awaited name (the paragraph above), so this arrives as

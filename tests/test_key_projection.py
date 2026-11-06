@@ -14,7 +14,7 @@ import pytest
 from _steps import placed_step
 
 from effective.code import _action_key
-from effective.graphview import fold_cycles, from_keys, project, regroup
+from effective.graph.view import fold_cycles, from_keys, project, regroup
 from effective.handlers.base import step_key
 from effective.keys import Index, Name, Ordinal, Run, Subject
 from effective.keys.grammar import (
@@ -172,7 +172,7 @@ def test_a_projection_composes_with_itself_by_union(keymap):
 def test_the_map_is_found_from_the_module_not_from_the_shell():
     """A library whose answer depends on where python was started is not a library. `fold_cycles`
     raised `FileNotFoundError` from any working directory but the repo root, which no caller can
-    see from the call, and every `src/` consumer inherited it (`tui/app.py`, `graphlayout/demo`).
+    see from the call, and every `src/` consumer inherited it (`tui/app.py`, `graph/layout/demo`).
 
     An INSTALLED copy still has no map, because the wheel ships no derived `build/` tree; that is
     packaging the key registry, and this pins only the checkout half."""
@@ -288,8 +288,8 @@ def test_an_unclaimed_term_does_not_hide_the_terms_behind_it(keymap):
 def test_a_key_the_grammar_refuses_still_projects_its_claimed_frames(keymap):
     """The property that earns a second walk beside `_unframe`, which parses before it reads.
 
-    `effective.lineage.canonical` rewrites a run id to `{run}` so two runs compare, and `{` is in
-    no atom charset. Most banked names do not parse, so a projection that required one would
+    `effective.graph.lineage.canonical` rewrites a run id to `{run}` so two runs compare, and `{`
+    is in no atom charset. Most banked names do not parse, so a projection that required one would
     shut half the corpus out of the comparison it exists for."""
     with pytest.raises(KeySyntaxError):
         parse("gather:0,0;{run}:m")
@@ -425,7 +425,7 @@ def test_the_two_peel_readers_cannot_disagree_about_what_projects(keymap):
     from the parse, and text the grammar refuses peels by tag. They part on exactly one shape, a
     foreign term whose payload is a single ATOM, and an atom carries no tag for either to
     substitute. Both of these are shapes something mints: Absurd writes the first, and
-    `effective.lineage.canonical` rewrites a run id to `{run}` to make the second."""
+    `effective.graph.lineage.canonical` rewrites a run id to `{run}` to make the second."""
     absurd = "$awaitTaskResult:0192f0c0-0000-7000-8000-000000000000"
     assert _wrapped_payload(parse(absurd)) is None
     assert _foreign_tail(absurd) == "0192f0c0-0000-7000-8000-000000000000"

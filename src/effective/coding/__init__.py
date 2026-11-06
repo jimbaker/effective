@@ -43,11 +43,11 @@ touches the append-only ledger, rather than leaving it to be discovered two call
 Keys carry two scopes, and dropping either one loses a distinction. `state:{name}` names which
 code runs. `d:{n}`, the trampoline's level, counts re-executions of one position: a re-entered
 `state:` frame gets no occurrence suffix, so `TEST → DRAFT → TEST` under `state:` alone mints two
-identical keys on the tape, and every reader that derives identity from position (`graphview`, the
-key registry, the paths sweep's injectivity invariant) loses the second visit. The durable engines
-number repeated steps `name#N` within an attempt, and `await_event` has no such rule, so two awaits
-of one name bind the same payload. Backedges are this machine's reason to exist, so every key
-carries its level.
+identical keys on the tape, and every reader that derives identity from position
+(`effective.graph.view`, the key registry, the paths sweep's injectivity invariant) loses the
+second visit. The durable engines number repeated steps `name#N` within an attempt, and
+`await_event` has no such rule, so two awaits of one name bind the same payload. Backedges are this
+machine's reason to exist, so every key carries its level.
 
 `coding_machine_wf` (`tests/_conformance.py`) drives this package through `DurableHandler` on both
 engines, and `tests/test_conformance.py` pins the walk, the content-addressed artifact id, the

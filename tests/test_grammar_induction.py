@@ -220,7 +220,7 @@ def test_no_position_admits_a_value_outside_its_language(position):
     requirement and only the weaker one is true: a position may legitimately accept a value the
     grammar then renders differently. What must never happen is the composer minting text its own
     parser rejects, which would let `Key.stored()` hold bytes `Key.terms()`, `keymap.explain`,
-    `graphview` and `split_occurrence` all choke on.
+    `effective.graph.view` and `split_occurrence` all choke on.
     """
     build, values = POSITIONS[position]
     accepted = 0

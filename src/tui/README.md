@@ -243,8 +243,8 @@ by driving the app under tmux, and neither is visible from reading the code.
   and a replay driven past the last recorded op *commits* the ops after it into a run this process
   does not own. `effective.viewing.ViewingCtx` makes that structural rather than a rule someone
   remembers: a step with no record raises `OutranTheTape` instead of running.
-- **Shape anything.** The tree text is `graphview.to_text`, the joins are `runview.run_view`, the
-  containment is `grammar.split_frames`. This package is widgets. If a pane ever needs a shape it
+- **Shape anything.** The tree text is `effective.graph.view.to_text`, the joins are
+  `runview.run_view`, the containment is `grammar.split_frames`. This package is widgets. If a pane ever needs a shape it
   has to compute itself, that computation belongs in `effective`.
 
   **That rule has been exercised, twice, and it held.** The first real drive against a machine this
@@ -258,8 +258,8 @@ by driving the app under tmux, and neither is visible from reading the code.
   (Open work.)
 
 - **Show a resolved park at all.** `await_event` leaves no checkpoint, so a park-driven machine's
-  answered visits live in the engine's `events` table and are invisible to `graphview.from_keys`.
-  Measured: a nine-visit run drew two. Durable, not projected. (Open work: record event consumption.)
+  answered visits live in the engine's `events` table and are invisible to
+  `effective.graph.view.from_keys`. Measured: a nine-visit run drew two. Durable, not projected. (Open work: record event consumption.)
 
 ## Driving a real machine, not the demo
 

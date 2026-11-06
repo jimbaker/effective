@@ -11,9 +11,10 @@ conformance would assert a parity that does not exist:
 | `parked_since` | `None`: the `tasks` table has no such column | the run's `started_at` |
 | `task_id` natively | a `str` | a `uuid`, normalized to `str` by the reader |
 
-`state` is normalized to `graphview.PARKED` by both readers, so it is pinned in conformance: a
-field that cannot be compared cross-engine is a field the record should not carry. Each engine's
-own word (`'waiting'`, `'sleeping'`) is pinned below, at the SQL boundary where it belongs.
+`state` is normalized to `effective.graph.view.PARKED` by both readers, so it is pinned in
+conformance: a field that cannot be compared cross-engine is a field the record should not carry.
+Each engine's own word (`'waiting'`, `'sleeping'`) is pinned below, at the SQL boundary where it
+belongs.
 
 The SQLite cases are infra-free; the Absurd cases need `just pgt-up` and auto-skip without it.
 """
@@ -43,7 +44,7 @@ from effective.cost import marked
 from effective.domain import CallTool, DomainOp
 from effective.engines.absurd import ConcurrentAbsurdCtx
 from effective.engines.sqlite import SqliteApp, SqliteLedger
-from effective.graphview import PARKED, fold_cycles, from_keys, to_mermaid
+from effective.graph.view import PARKED, fold_cycles, from_keys, to_mermaid
 from effective.handlers.durable import DurableHandler
 from effective.keys import Index, Key, Run, Scope, compose_key
 from effective.parked import (

@@ -19,7 +19,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from effective.graphview import bare_name
+from effective.graph.view import bare_name
 from effective.handlers.base import step_key
 from effective.keys import Key
 

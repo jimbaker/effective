@@ -1,75 +1,35 @@
-"""The layout seam: `RunGraph` in, geometry out, with every Effective question answered in Python.
+"""Re-exports the names of `effective.graph.layout`.
 
-    RunGraph ──prepare──▶ LayoutGraph ──to_elk──▶ ELK JSON ──engine──▶ Geometry ──to_svg──▶ SVG
-              (semantics)               (wire)              (elkjs)              (render)
+The package stays a facade rather than an alias: binding this name to the new package would load
+each submodule a second time under the old name. Each `effective.graphlayout.<sub>` is the module
+`effective.graph.layout.<sub>` at run time, so a patch through a submodule reaches it; a patch to a
+name on this facade reaches only the facade. `prepare` is bound to the function after its module
+is imported, so the name reaches the function, as in `effective.graph.layout`."""
 
-**Python decides what the graph means; the engine decides where to draw it.**
-The split earns its keep on facts a generic layout engine cannot recover from a node-and-edge list:
-which edge is the loop a fold recovered, which two nodes are adjacent only by commit order inside
-a gather, which node the run is parked on. `prepare.classify` resolves each of those into a
-`LayoutEdge.kind` before serialization, and `validate.forward_is_acyclic` is the falsifiable claim
-that it did.
-
-It is the same layering the substrate already uses twice: ops-as-data with a swappable handler on
-the control axis, typed channels with a processor on the data axis. Here the description is a
-`LayoutGraph` and the interpreter is a layout engine; `elkjs` is one, and the seam is small enough
-that graphviz or a restricted native layout is a swap rather than a rewrite.
-
-Nothing in this package reads a database, an engine, or a clock. `prepare` is a pure function of a
-`RunGraph`, which is a pure function of recorded op keys, so the whole read path down to SVG is
-testable from a list of strings, and geometry stays disposable (never durable, never hand-placed).
-"""
-
-from effective.graphlayout.elk import DEFAULT_OPTIONS, canonical_json, envelope, from_elk, to_elk
-from effective.graphlayout.model import (
-    EdgeGeometry,
-    EdgeKind,
-    EdgeSection,
-    Geometry,
-    LayoutEdge,
-    LayoutGraph,
-    LayoutNode,
-    NodeGeometry,
-    Point,
-    Rect,
-    Size,
-)
-from effective.graphlayout.prepare import classify, elide, node_size, prepare
-from effective.graphlayout.svg import GRAPH_CSS, to_svg
-from effective.graphlayout.validate import (
-    LayoutError,
-    check_geometry,
-    check_graph,
-    forward_is_acyclic,
-    overlaps,
-)
-
-__all__ = [
-    "DEFAULT_OPTIONS",
-    "GRAPH_CSS",
-    "EdgeGeometry",
-    "EdgeKind",
-    "EdgeSection",
-    "Geometry",
-    "LayoutEdge",
-    "LayoutError",
-    "LayoutGraph",
-    "LayoutNode",
-    "NodeGeometry",
-    "Point",
-    "Rect",
-    "Size",
-    "canonical_json",
-    "check_geometry",
-    "check_graph",
-    "classify",
-    "elide",
-    "envelope",
-    "forward_is_acyclic",
-    "from_elk",
-    "node_size",
-    "overlaps",
-    "prepare",
-    "to_elk",
-    "to_svg",
-]
+from effective.graphlayout.elk import DEFAULT_OPTIONS as DEFAULT_OPTIONS
+from effective.graphlayout.elk import canonical_json as canonical_json
+from effective.graphlayout.elk import envelope as envelope
+from effective.graphlayout.elk import from_elk as from_elk
+from effective.graphlayout.elk import to_elk as to_elk
+from effective.graphlayout.model import EdgeGeometry as EdgeGeometry
+from effective.graphlayout.model import EdgeKind as EdgeKind
+from effective.graphlayout.model import EdgeSection as EdgeSection
+from effective.graphlayout.model import Geometry as Geometry
+from effective.graphlayout.model import LayoutEdge as LayoutEdge
+from effective.graphlayout.model import LayoutGraph as LayoutGraph
+from effective.graphlayout.model import LayoutNode as LayoutNode
+from effective.graphlayout.model import NodeGeometry as NodeGeometry
+from effective.graphlayout.model import Point as Point
+from effective.graphlayout.model import Rect as Rect
+from effective.graphlayout.model import Size as Size
+from effective.graphlayout.prepare import classify as classify
+from effective.graphlayout.prepare import elide as elide
+from effective.graphlayout.prepare import node_size as node_size
+from effective.graphlayout.prepare import prepare as prepare
+from effective.graphlayout.svg import GRAPH_CSS as GRAPH_CSS
+from effective.graphlayout.svg import to_svg as to_svg
+from effective.graphlayout.validate import LayoutError as LayoutError
+from effective.graphlayout.validate import check_geometry as check_geometry
+from effective.graphlayout.validate import check_graph as check_graph
+from effective.graphlayout.validate import forward_is_acyclic as forward_is_acyclic
+from effective.graphlayout.validate import overlaps as overlaps
