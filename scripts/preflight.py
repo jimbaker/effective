@@ -18,9 +18,10 @@ structurally instead:
     Anything else the gate shells out to is UNGOVERNED and must pin its own version at the call.
 
 and the check reads the justfile, walks `check`'s recipe closure, and classifies every command
-line in it. Today exactly one line is ungoverned — `uvx ty@0.0.73 check`, spelled twice — and if
-someone adds `npx`, a bare `uvx`, or a global binary to the gate tomorrow, this fails naming it
-rather than going quietly one entry short.
+line in it, a `python -m effective.gates` line standing for each command `effective.gates.GATES`
+runs. The ungoverned ones are the `uvx` pins those gates hold and any `uvx` line a recipe spells by
+hand; if someone adds `npx`, a bare `uvx`, or a global binary to the gate tomorrow, this fails
+naming it rather than going quietly one entry short.
 
 Three checks, and each is a different KIND of claim:
 
@@ -55,6 +56,7 @@ import platform
 import re
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -73,9 +75,15 @@ _LOCKED = re.compile(r"(^|\s|;|&&|\|\|)uv\s+run\s")
 """Governed by `uv.lock`. Env-var prefixes (`FOO=bar uv run …`) and `&&` chains still match."""
 
 _PINNED_UVX = re.compile(r"\buvx\s+(?P<tool>[A-Za-z0-9._-]+)@(?P<version>[A-Za-z0-9._-]+)\b")
-"""An ungoverned tool that pins its version AT THE CALL. The justfile line is the record — there
-is deliberately no second file restating it, because two bookkeepers for one version is the
-defect this script exists to catch one level up."""
+"""An ungoverned tool that pins its version AT THE CALL. The call is the record: `effective.gates`
+for the lint gates, the justfile line for a recipe that spells its own. Two bookkeepers for one
+version is the defect this script exists to catch one level up, so `pin_sites` reads both and the
+spellings must agree, and `check_lock_agrees` holds a pin to `uv.lock` when the lock has the tool
+too."""
+
+_GATES = re.compile(r"(^|\s|;|&&|\|\|)uv\s+run\s+python\s+-m\s+effective\.gates\b")
+"""The entry point that runs the lint gates. Its commands are `effective.gates.GATES`, not
+justfile lines, so a line calling it stands for each of them."""
 
 _BARE_TOOL = re.compile(r"^\s*(?P<tool>uvx|npx|pipx|npm|node|java|cargo|go)\b")
 """Ungoverned runners that reach a registry. Listed as a floor, not as the domain — anything not
@@ -126,16 +134,33 @@ def closure(recipes: dict[str, Recipe], root: str) -> list[str]:
     return order
 
 
-def command_lines(recipes: dict[str, Recipe], names: list[str]) -> list[tuple[str, str]]:
-    """(recipe, command) for every real command in the closure — comments and blanks dropped."""
-    out: list[tuple[str, str]] = []
-    for name in names:
-        for raw in recipes[name].body:
-            command = raw.strip()
-            if not command or command.startswith("#"):
-                continue
-            out.append((name, command))
+def gate_commands() -> list[str]:
+    """Each command `effective.gates` runs, spelled as a justfile line would spell it: one run
+    under this interpreter is a `uv run python` line, which `uv.lock` governs."""
+    from effective.gates import GATES
+
+    return [
+        " ".join(("uv", "run", "python", *gate.command[1:]))
+        if gate.command[0] == sys.executable
+        else " ".join(gate.command)
+        for gate in GATES
+    ]
+
+
+def _commands(body: tuple[str, ...]) -> list[str]:
+    """A recipe body's real commands, comments and blanks dropped, a gates line expanded."""
+    out: list[str] = []
+    for raw in body:
+        command = raw.strip()
+        if not command or command.startswith("#"):
+            continue
+        out.extend(gate_commands() if _GATES.search(command) else [command])
     return out
+
+
+def command_lines(recipes: dict[str, Recipe], names: list[str]) -> list[tuple[str, str]]:
+    """(recipe, command) for every real command in the closure."""
+    return [(name, command) for name in names for command in _commands(recipes[name].body)]
 
 
 def check_interpreter() -> list[str]:
@@ -203,9 +228,8 @@ def pin_sites(recipes: dict[str, Recipe], tools: set[str]) -> dict[str, list[tup
     0.0.72 and `typecheck` say 0.0.73 with a green preflight and no complaint."""
     sites: dict[str, list[tuple[str, str]]] = {}
     for name, recipe in recipes.items():
-        for raw in recipe.body:
-            command = raw.strip()
-            if command.startswith("#") or not (match := _PINNED_UVX.search(command)):
+        for command in _commands(recipe.body):
+            if not (match := _PINNED_UVX.search(command)):
                 continue
             if match["tool"] in tools:
                 sites.setdefault(match["tool"], []).append((match["version"], name))
@@ -241,14 +265,40 @@ def check_pins(sites: dict[str, list[tuple[str, str]]]) -> tuple[list[str], list
     return problems, resolved
 
 
+def locked_versions(lock: Path = REPO / "uv.lock") -> dict[str, str]:
+    """`{package: version}` from `uv.lock`."""
+    return {
+        p["name"]: p["version"]
+        for p in tomllib.loads(lock.read_text())["package"]
+        if "version" in p
+    }
+
+
+def check_lock_agrees(
+    sites: dict[str, list[tuple[str, str]]], locked: dict[str, str]
+) -> list[str]:
+    """A tool pinned at its call that `uv.lock` also holds is pinned at the lock's version: ruff
+    runs pinned in the lint gate and locked in `just fmt` and the coding agent's gate."""
+    problems: list[str] = []
+    for tool, found in sorted(sites.items()):
+        pinned = {version for version, _ in found}
+        if tool in locked and pinned != {locked[tool]}:
+            problems.append(
+                f"{tool!r} is pinned at {', '.join(sorted(pinned))} at its call but `uv.lock` "
+                f"holds {locked[tool]}, so the lint gate and the locked runs disagree"
+            )
+    return problems
+
+
 def check_gate_toolchain() -> tuple[list[str], list[tuple[str, str]]]:
     """The two domains above, composed: what must be pinned, then whether the pins hold."""
     recipes = parse_recipes(JUSTFILE.read_text())
     if GATE not in recipes:
         return [f"justfile has no `{GATE}` recipe — this script's domain is derived from it"], []
     problems, used = ungoverned_tools(recipes)
-    pin_problems, resolved = check_pins(pin_sites(recipes, used))
-    return problems + pin_problems, resolved
+    sites = pin_sites(recipes, used)
+    pin_problems, resolved = check_pins(sites)
+    return problems + pin_problems + check_lock_agrees(sites, locked_versions()), resolved
 
 
 def resolve(tool: str, version: str) -> str | None:

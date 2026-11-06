@@ -38,6 +38,7 @@ its entry — the same reason `key-sweep-baseline.txt` is keyed that way.
 import argparse
 import ast
 import builtins
+import functools
 import importlib.util
 import pathlib
 import re
@@ -105,6 +106,17 @@ def _enclosing(tree: ast.AST) -> dict[ast.AST, ast.AST]:
     return parent
 
 
+PACKAGE_DIR = pathlib.Path(__file__).resolve().parents[1]
+"""effective's package wherever it is installed, whose exceptions a scanned tree subclasses."""
+
+
+@functools.cache
+def _package_trees() -> tuple[ast.Module, ...]:
+    """effective's own modules, so an exception a tree derives from one of effective's (an
+    `Unretryable`) is known as one outside effective's checkout too."""
+    return tuple(ast.parse(path.read_text()) for path in sorted(PACKAGE_DIR.rglob("*.py")))
+
+
 def _exception_classes(trees: list[ast.Module]) -> frozenset[str]:
     """The class names in `trees` that derive from an exception, read by simple name: a builtin
     exception, or a class whose base already is one, to a fixed point. A name is one only when
@@ -166,7 +178,7 @@ def findings(paths: list[str]) -> list[tuple[str, int, str, str]]:
             parsed.append((path, ast.parse(path.read_text())))
         except SyntaxError:
             continue
-    exceptions = _exception_classes([tree for _, tree in parsed])
+    exceptions = _exception_classes([tree for _, tree in parsed] + list(_package_trees()))
     for path, tree in parsed:
         parent = _enclosing(tree)
         for node in ast.walk(tree):

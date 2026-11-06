@@ -13,9 +13,6 @@ PG_URL := "${DATABASE_URL:-postgresql://effective:effective@localhost:${PGTEST_P
 # pytest-randomly still shuffles, at this seed. Shake on demand with `GATE_SEED=$RANDOM just cov`.
 GATE_SEED := env_var_or_default("GATE_SEED", "0")
 
-# Source files holding channel templates, subject to the channel lint.
-CHANNEL_SRCS := "src/effective/cache.py src/effective/react.py src/effective/interpreters/cli.py src/effective/interpreters/openai.py src/effective/interpreters/precise_edit.py src/agent/skillsbench.py src/examples/coder/tools.py src/examples/coder/machine.py src/examples/deep_research/research.py src/examples/startup/asking.py src/examples/startup/incident.py src/examples/startup/voice.py examples/first_workflow.py"
-
 # List recipes
 default:
     @just --list
@@ -43,46 +40,7 @@ pgt-test:
 
 # Lint: ruff, the effect-boundary and key rules, the f-string gate, and ty.
 lint:
-    uv run ruff check src tests examples scripts
-    uv run python -m effective.lint
-    uv run python -m effective.lint --layers
-    uv run python -m effective.lint --schemas src examples
-    uv run python -m effective.lint --channels {{CHANNEL_SRCS}}
-    uv run python -m effective.lint --deps src/effective src/agent src/tui src/examples
-    uv run python -m effective.lint --ledger-reads src/effective src/agent scripts
-    uv run python -m effective.lint --sql-templates src/effective src/agent src/examples
-    uv run python -m effective.lint --ruling-mint src scripts examples
-    uv run python -m effective.lint --totality src
-    uv run python -m effective.lint --ordered-arms src
-    uv run python -m effective.lint --totality-escapes src
-    uv run python -m effective.lint --key-composition src examples tests scripts
-    uv run python -m effective.lint --terminal-holes tests
-    uv run python -m effective.lint --authority-tags src/effective src/agent src/examples examples
-    uv run python -m effective.lint --authority-scopes src/effective src/agent src/examples examples
-    uv run python -m effective.lint --key-registry
-    uv run python -m effective.lint --coordinate-roles src/effective src/agent src/examples examples
-    uv run python -m effective.lint --python-codegen src tests examples scripts
-    uv run python -m effective.lint --key-borrowing tests
-    uv run python -m effective.lint --key-literals src
-    uv run python -m effective.lint --forged-join src
-    # An f-string belongs in a t-string processor's render backend and in a structured exception's
-    # `__str__`. Every other one is counted with the processor it wants; the gate fails on a new
-    # one and on a count nothing produces, so the record can only shrink.
-    uv run python scripts/fstring_sweep.py --gate src
-    # Every wait names what it waits for; a sleep names only a duration. A file's count of sleeps can
-    # only shrink, and `scripts/sleep-baseline.txt` says what each remaining one stands for.
-    uv run python scripts/sleep_sweep.py --gate src tests scripts examples
-    uv run python -m effective.lint --lazy-imports src/effective src/agent src/tui src/examples
-    # Only the Absurd engine module reaches the SDK's private surface. Tests are unscanned, since
-    # their fixtures reach the SDK directly: `python -m effective.lint --sdk-private tests` lists them.
-    uv run python -m effective.lint --sdk-private src/effective src/agent src/tui src/examples examples scripts
-    uv run python -m effective.lint --working-notes src/effective src/agent src/tui src/examples tests scripts examples
-    uv run python -m effective.lint --public-prose src/effective src/agent
-    uv run python -m effective.lint --role-coverage src examples scripts
-    uv run python -m effective.lint --layer-coverage src examples scripts
-    uv run python -m effective.lint --test-citations src tests scripts docs examples wiki
-    # ty is pinned: `uvx ty` would otherwise resolve the newest release at each invocation.
-    uvx ty@0.0.73 check --python .venv
+    uv run python -m effective.gates
 
 # Type-check alone
 typecheck:

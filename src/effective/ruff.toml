@@ -1,0 +1,11 @@
+# The ruff rules every tree built on Effective lints with: `effective.gates` passes this file to
+# ruff, and the tree's own `[tool.ruff]` extends it, so editors read the same rules.
+target-version = "py314"
+line-length = 99
+
+[lint]
+select = ["E", "W", "F", "I", "C90", "UP", "B", "SIM", "PT", "RUF"]
+
+[lint.flake8-bugbear]
+# FastAPI's dependency-injection idiom puts callables in argument defaults.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Path", "fastapi.Body", "fastapi.Header"]

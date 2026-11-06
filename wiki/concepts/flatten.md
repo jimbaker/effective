@@ -57,7 +57,7 @@ was skipped here"*, and a `Template` as *"the decision happens here."* Ask what 
 
 ## It is a gate
 
-`scripts/fstring_sweep.py --gate src`, inside `just check`. Two designated positions are named in
+`python -m effective.sweeps.fstring --gate src`, inside `just check`. Two designated positions are named in
 the script and never baselined: a processor's render backend and a structured exception's `__str__`.
 Every other entry records the processor it wants, a raise records `raise -> structured exception`,
 and each entry counts the sites sharing its `(path, statics)`. The gate fails on a **new** site and

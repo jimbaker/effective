@@ -35,7 +35,7 @@ _SHAPES: tuple[tuple[re.Pattern[str], TypeAdapter[Any]], ...] = (
         re.compile(r"_srcs$|^extra_paths|^private_ops_nouns$|_exempt$|^app_tables$|^start_first$"),
         TypeAdapter(list[str]),
     ),
-    (re.compile(r"^seam_forbidden$"), TypeAdapter(dict[str, list[str]])),
+    (re.compile(r"^seam_forbidden$|^gates$"), TypeAdapter(dict[str, list[str]])),
     (re.compile(r"^not_"), TypeAdapter(dict[str, str])),
     (re.compile(r"^lazy_import_allowed$"), TypeAdapter(list[_LazyImport])),
 )

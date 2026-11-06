@@ -114,15 +114,67 @@ exclude = [
 ]
 
 [tool.ruff]
-target-version = "py314"
-line-length = 99
+# The rules `effective.gates` lints every tree with; extended here so an editor reads them too.
+extend = "src/effective/ruff.toml"
 
-[tool.ruff.lint]
-select = ["E", "W", "F", "I", "C90", "UP", "B", "SIM", "PT", "RUF"]
-
-[tool.ruff.lint.flake8-bugbear]
-# FastAPI's dependency-injection idiom puts callables in argument defaults.
-extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Path", "fastapi.Body", "fastapi.Header"]
+[tool.effective.lint.gates]
+# Where each gate in `effective.gates.GATES` looks in this tree; `[]` is the gate's default set.
+ruff = ["src", "tests", "examples", "scripts"]
+"determinism-boundary" = []
+layers = []
+schemas = ["src", "examples"]
+channels = [
+    "src/effective/cache.py",
+    "src/effective/react.py",
+    "src/effective/interpreters/cli.py",
+    "src/effective/interpreters/openai.py",
+    "src/effective/interpreters/precise_edit.py",
+    "src/agent/skillsbench.py",
+    "src/examples/coder/tools.py",
+    "src/examples/coder/machine.py",
+    "src/examples/deep_research/research.py",
+    "src/examples/startup/asking.py",
+    "src/examples/startup/incident.py",
+    "src/examples/startup/voice.py",
+    "examples/first_workflow.py",
+]
+deps = ["src/effective", "src/agent", "src/tui", "src/examples"]
+"ledger-reads" = ["src/effective", "src/agent", "scripts"]
+"sql-templates" = ["src/effective", "src/agent", "src/examples"]
+"ruling-mint" = ["src", "scripts", "examples"]
+totality = ["src"]
+"ordered-arms" = ["src"]
+"totality-escapes" = ["src"]
+"key-composition" = ["src", "examples", "tests", "scripts"]
+"terminal-holes" = ["tests"]
+"authority-tags" = ["src/effective", "src/agent", "src/examples", "examples"]
+"authority-scopes" = ["src/effective", "src/agent", "src/examples", "examples"]
+"key-registry" = []
+"coordinate-roles" = ["src/effective", "src/agent", "src/examples", "examples"]
+"python-codegen" = ["src", "tests", "examples", "scripts"]
+"key-borrowing" = ["tests"]
+"key-literals" = ["src"]
+"forged-join" = ["src"]
+"fstring-sweep" = ["src"]
+"sleep-sweep" = ["src", "tests", "scripts", "examples"]
+"lazy-imports" = ["src/effective", "src/agent", "src/tui", "src/examples"]
+# Only the Absurd engine module reaches the SDK's private surface. Tests are unscanned, since
+# their fixtures reach the SDK directly: `python -m effective.lint --sdk-private tests` lists them.
+"sdk-private" = ["src/effective", "src/agent", "src/tui", "src/examples", "examples", "scripts"]
+"working-notes" = [
+    "src/effective",
+    "src/agent",
+    "src/tui",
+    "src/examples",
+    "tests",
+    "scripts",
+    "examples",
+]
+"public-prose" = ["src/effective", "src/agent"]
+"role-coverage" = ["src", "examples", "scripts"]
+"layer-coverage" = ["src", "examples", "scripts"]
+"test-citations" = ["src", "tests", "scripts", "docs", "examples", "wiki"]
+ty = []
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -301,3 +301,25 @@ def test_a_deletion_inside_a_raise_touches_it(tmp_path, monkeypatch):
     assert fstring_sweep.touched_raises(["src"], fstring_sweep.changed_lines("main") or {}) == [
         ("src/errors.py", 3)
     ]
+
+
+DOWNSTREAM = """
+from effective.ops import Unretryable
+
+
+class Mismatched(Unretryable):
+    def __init__(self, read):
+        super().__init__(read)
+        self.read = read
+
+    def __str__(self):
+        return f"read as {self.read}"
+"""
+
+
+def test_an_exception_derived_from_one_of_effectives_says_itself_outside_its_checkout(tmp_path):
+    """A tree built on effective scans only its own files, where `Unretryable` is imported rather
+    than defined; the sweep reads effective's package to know it as an exception."""
+    path = tmp_path / "knowledge.py"
+    path.write_text(DOWNSTREAM)
+    assert fstring_sweep.findings([str(path)]) == []

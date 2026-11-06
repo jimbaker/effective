@@ -158,3 +158,29 @@ def test_the_running_interpreter_is_the_pinned_one():
 def test_the_tdom_patch_is_live_on_this_interpreter():
     """Both halves, because the wrong fix passes the well-formed one. See infra/tdom/PIN.txt."""
     assert pf.check_tdom_patch() == []
+
+
+def test_a_gates_line_stands_for_the_pins_the_gates_hold():
+    """`lint` calls `effective.gates`, so ruff's and ty's pins live in `GATES` rather than in a
+    recipe line, and the domain reaches them there."""
+    gated = CLEAN.replace(
+        "    uv run ruff check src\n    uvx ty@0.0.73 check\n",
+        "    uv run python -m effective.gates\n",
+    )
+    problems, sites = domains(gated)
+    assert problems == []
+    assert sites == {
+        "ruff": [("0.17.0", "lint")],
+        "ty": [("0.0.73", "lint"), ("0.0.73", "typecheck")],
+    }
+
+
+@pytest.mark.parametrize(
+    ("pinned", "refused"),
+    [("0.17.0", False), ("0.16.0", True)],
+)
+def test_a_pin_the_lock_also_holds_is_pinned_at_the_locks_version(pinned, refused):
+    """ruff runs pinned in the lint gate and locked in `just fmt` and the coding agent's gate."""
+    problems = pf.check_lock_agrees({"ruff": [(pinned, "lint")]}, {"ruff": "0.17.0"})
+    assert bool(problems) is refused
+    assert pf.check_lock_agrees({"ty": [(pinned, "lint")]}, {"ruff": "0.17.0"}) == []

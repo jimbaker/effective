@@ -33,7 +33,7 @@ anyone could point at. The rules and their evidence are wiki pages:
 
 | page | holds |
 |---|---|
-| `wiki/concepts/flatten.md` | a `Template` has no `__str__`, so every flatten is an explicit act; immediate flattening is the Bobby Tables antipattern in four grammars; an f-string is right in one position, a processor's render backend. `scripts/fstring_sweep.py --gate src` enforces it |
+| `wiki/concepts/flatten.md` | a `Template` has no `__str__`, so every flatten is an explicit act; immediate flattening is the Bobby Tables antipattern in four grammars; an f-string is right in one position, a processor's render backend. `python -m effective.sweeps.fstring --gate src` enforces it |
 | `wiki/concepts/python-314.md` | the 3.14 surface in use; syntax that looks wrong here is a feature until the changelog says otherwise |
 | `wiki/concepts/enforcer-domain.md` | a gate is bounded by what it scans |
 

@@ -187,7 +187,31 @@ BROAD_EXCEPTS: frozenset[str] = frozenset({"", "Exception", "BaseException"})
 # disjoint, curated); `check_deps_source` runs whole-tree (role-independent, already
 # path-keyed via `seam_forbidden_for`). The CLI defaults its file list to these
 # when none is given, so the justfile passes no hand-list.
-WORKFLOW_ROLE_SRCS: tuple[str, ...] = (
+PACKAGE_DIR = Path(os.path.relpath(Path(__file__).resolve().parent))
+"""effective's package directory wherever it is installed (a checkout's `src/effective`, or
+`site-packages/effective` under a wheel), relative to the working directory so a site it reports
+reads the same on every machine."""
+
+IN_OWN_TREE = Path("src/effective/lint.py").resolve() == Path(__file__).resolve()
+"""Whether the lint runs from effective's own checkout, the root its own file lists name.
+
+| the lint runs in          | a role set's default          | a check over every minted key   |
+|---------------------------|-------------------------------|---------------------------------|
+| effective's checkout root | effective's, then the tree's  | effective's sources             |
+| anywhere else             | the tree's configured entries | `PACKAGE_DIR`, the tree's sources |
+
+Anywhere else, a run that falls back on a role set refuses unless the tree names it in
+`[tool.effective.lint]`, `[]` included, so a gate that lints no file is a row a reader sees.
+`--role-coverage` and `--layer-coverage` still catch a file that yields an op and is in no set.
+"""
+
+
+def _own(*entries: str) -> tuple[str, ...]:
+    """`entries`, effective's own files, in effective's own checkout; nothing anywhere else."""
+    return entries if IN_OWN_TREE else ()
+
+
+WORKFLOW_ROLE_SRCS: tuple[str, ...] = _own(
     "src/effective/react.py",
     "src/effective/interrupts.py",
     "src/effective/smol.py",
@@ -245,7 +269,7 @@ WORKFLOW_ROLE_SRCS += tuple(configured("workflow_role_srcs") or ())
 # not statically scanned; it relies on `serve`'s runtime marker check and the `run_metered` shape
 # guard. Extend the list, or key on the `serve` import, when an out-of-tree or bound-object
 # service appears.
-LAYER_ROLE_SRCS: tuple[str, ...] = (
+LAYER_ROLE_SRCS: tuple[str, ...] = _own(
     "src/effective/layers.py",
     "src/effective/cost.py",
     "src/effective/govern.py",
@@ -2096,7 +2120,9 @@ def check_authority_tags(paths: Iterable[str | Path]) -> list[Violation]:
     out: list[Violation] = []
     seen: set[str] = set()
     qualified: set[str] = set()
-    for path in paths:
+    # The equality is over every declaration, and a tree built on effective declares none of
+    # effective's own, so effective's package is read beside the tree's roots.
+    for path in [*paths, *([] if IN_OWN_TREE else _walked(PACKAGE_DIR, "*.py"))]:
         path = Path(path)
         text = path.read_text()
         qualified |= {
@@ -2833,12 +2859,9 @@ def check_key_registry(paths: Iterable[str | Path]) -> list[Violation]:
 # that production registers, at a shape that tag cannot accept.**
 # Its own tags are its business.
 
-KEY_REGISTRY_SRCS: tuple[str, ...] = (
-    "src/effective",
-    "src/agent",
-    "src/examples",
-    "examples",
-)
+KEY_REGISTRY_SRCS: tuple[str, ...] = _own("src/effective", "src/agent", "src/examples", "examples")
+if not IN_OWN_TREE:
+    KEY_REGISTRY_SRCS = (str(PACKAGE_DIR),)
 KEY_REGISTRY_SRCS += tuple(configured("key_registry_srcs") or ())
 """What "production mints" MEANS, in one place, because two rules now depend on the answer.
 
@@ -4748,6 +4771,11 @@ def main(argv: list[str] | None = None) -> int:
         paths = [str(path) for path in _expanded(KEY_REGISTRY_SRCS)]
     elif not paths:
         role = WORKFLOW_ROLE_SRCS if mode == "" else LAYER_ROLE_SRCS if mode == "--layers" else ()
+        key = "workflow_role_srcs" if mode == "" else "layer_role_srcs"
+        if mode in ("", "--layers") and not IN_OWN_TREE and configured(key) is None:
+            print("name", key, "in [tool.effective.lint], [] if none:", end=" ")
+            print("outside effective's checkout the default is the tree's own entries")
+            return 2
         paths = _resolve_role_default(role)
     violations = _run_mode(mode, paths)
     for v in violations:
