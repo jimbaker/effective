@@ -5,11 +5,7 @@ from pathlib import Path
 
 import pytest
 
-_ROOT = Path(__file__).resolve().parent.parent
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
-
-from scripts import sleep_sweep  # noqa: E402
+from effective.sweeps import sleep as sleep_sweep
 
 FLAGGED = {
     "a sleep called": "import time\ntime.sleep(0.1)",

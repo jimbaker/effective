@@ -16,6 +16,7 @@ import importlib
 import inspect
 import subprocess
 import sys
+from collections import Counter
 from importlib.metadata import version
 from pathlib import Path
 from types import ModuleType
@@ -181,71 +182,18 @@ def test_a_keyword_pattern_is_enumerated_and_aimed_at_its_class() -> None:
 
 
 def test_every_keyword_pattern_is_reachable() -> None:
-    """The enumerator's grammar is its domain, so the count is the claim worth pinning. `ast` and
-    ast-grep agreed on 348 class patterns under `src/effective` once dotted class names were
-    counted — 294 bare and 54 like `case ast.Name(id=name)`, which the fix must also aim."""
-    reached = 0
+    """The enumerator's grammar is its domain: every keyword in a class pattern that `ast` finds
+    under `src/effective`, the `keyword_pattern` rule finds too, file by file, dotted class names
+    (`case ast.Name(id=name)`) included."""
+    by_ast: Counter[str] = Counter()
     for path in sorted(Path("src/effective").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.MatchClass):
-                reached += len(node.kwd_attrs)
-    # The integer moves when the corpus does, which is the pin working: `lint._bound_roles`,
-    # `_assigned_pairs`, `_identifier` and `check_python_codegen` match on assignment and
-    # expression shapes, `react.default_decide` dispatches on which role its turn carries,
-    # `KeyMap.project` matches on whether it was handed a key or a projection of one,
-    # `DurableHandler._run_step` picks the spawn tool out of its `CallTool` arm,
-    # `spawning.join_answer` reads a child's value, its refusals or what a cancel left,
-    # `DurableHandler.run` and `spawning.run_child` read a walk that finished or continued, and
-    # `react.default_act` reads the tool and diagnostic of a refusal the deployment answered with.
-    # `trampoline.machine_frames` reads a `d:` term and the `state:` term after it.
-    # `budget.refuse_two_drivers` reads the name of a budget policy it refuses.
-    # `choice.stored_endings` reads a refusal's reason and an error's text, and
-    # `handlers.base.settled` and `ending_of` read the error a race branch's slot holds.
-    # `DurableHandler._await_bounded` reads the payload an `Arrived` carries, and
-    # `sandbox.inspect_only` destructures a wait's deadline in both of its arms so a wait a
-    # counterfactual cannot answer is a missing arm rather than a dropped field.
-    # `telemetry._op_span` reads each op's own fields, and
-    # `judgment.battery` reads a hole's value, expression and spec and each question's criteria,
-    # and `judgment.checked` reads a choice question's criteria and the choice it got.
-    # `interpreters.jev` reads each question's criteria and each answer Jev returns.
-    # `cache.op_digest` reads each op's content and schema, `_encoded` a message's role and
-    # content, and `Cache.chooses` a tool's name.
-    # `react._guarded` reads a refusal's reason and an ask's question.
-    # `effective.graph.view._statement` reads a sequence statement's hole.
-    # `markdown._render` reads a hole's value to compose a nested template.
-    # `Fetched.transient` reads an unreadable answer's code, `research._readable` a page's text.
-    # `telemetry._guarded` reads a hole's value, expression, conversion and spec to rebuild it.
-    # `lint.check_sdk_private_source` reads an attribute's receiver and name, and an import's
-    # module and names.
-    # `durable.keyed` reads a named key's fact, `DurableHandler._interpret` a ledger append's row
-    # and whether it claims, and `_report_raised` the error a raised loser's slot holds.
-    # `ops.placed_leaves` reads the exceptions a group holds, to find an undecided race's.
-    # `ops.event_name` reads a relative key's scope, and `RecordingHandler._ledgered` whether an
-    # append claims.
-    # The determinism lint for layers and schemas: `lint._binds` reads the names a node binds,
-    # stores, captures and shares, `_use` and `_accumulates` a write's target and a call's callee
-    # and arguments, `_path_of` an attribute or item path's parts, `_reads_the_world` and
-    # `_world_names` a call and an import, and `_schema_violations` a factory named by name.
-    # `ruling.answer_of` reads the answer a stored ruling carries, and `split_ruling` and
-    # `load_answer` who ruled and what.
-    # `handlers.base.effect_of` reads what each op would do: a step's domain op, a row, an
-    # artifact's value and type, a wake time, and a respawn's task, run, generation, state and
-    # params;
-    # `_domain_effect` a tool's name and args and a model request's parts.
-    # A ledger read's id is read by `effect_of`, `op_key`, the durable handler, the recorder and
-    # the sandbox that refuses it.
-    # `fork.decode_checkpoint` reads a driven entry's result and usage and a bridged entry's state.
-    # `grammar._render_terms` reads whether a projected term wraps, as it reads a term's.
-    # `react.unwrap` reads an answer, or an escape's name and partial; `_before_decide`,
-    # `_after_decide` and `_after_act` read the poll an escape names, and `_act` a cut action's
-    # partial; `interpreters.tools.subagent_runner` reads a subagent's answer.
-    # `handlers.base._domain_effect` and `cache.op_digest` read a model call's answer schema in
-    # an arm of its own, `react.unwrap` an exhausted run's repair reason and budget, and
-    # `react._settled` a refused answer's reason.
-    # `react._carrying` reads the loop a redirect hands the next level.
-    # `handlers.base.op_key` reads a step's op, whose kind its key names.
-    # `fork._parked_on` reads an await's addressing.
-    assert reached == 351, f"the corpus this fix was measured on held 351; found {reached}"
+            if isinstance(node, ast.MatchClass) and node.kwd_attrs:
+                by_ast[str(path)] += len(node.kwd_attrs)
+    by_rule = Counter(
+        row["file"] for row in wh._scan({"kind": "keyword_pattern"}, ["src/effective"])
+    )
+    assert by_rule == by_ast
 
     seen = {
         (str(p), line + 1)

@@ -4,7 +4,8 @@
 #          [:: <how many sites share the key, when more than one>]
 #
 # An f-string is for a t-string processor's RENDER BACKEND and a structured exception's
-# `__str__`. Those two are DESIGNATED in fstring_sweep.py and never appear here.
+# `__str__`. Those two are DESIGNATED in `effective.sweeps.fstring` and never appear
+# here.
 # Everything below is a finding waiting for its processor, and a raise is waiting for a
 # structured exception. The gate fails on a site NOT counted, and on a count nothing
 # produces, so this file can only shrink.
@@ -279,6 +280,7 @@ src/effective/graph/layout/validate.py :: 'node  has a non-finite rect ' :: rais
 src/effective/graph/layout/validate.py :: 'node  has a non-finite size' :: raise -> structured exception
 src/effective/graph/layout/validate.py :: 'node  has a non-positive size ' :: raise -> structured exception
 src/effective/graph/layout/validate.py :: 'node  has no geometry' :: raise -> structured exception
+src/effective/graph/lineage.py :: 'forked_at_event  is not in the base lineage ( rows: ) — the genesis names an address this base does not contain, so the two are not a fork pair.' :: raise -> structured exception
 src/effective/graph/view.py :: '' :: text :: 2
 src/effective/graph/view.py :: '  ' :: text
 src/effective/graph/view.py :: '  ""' :: text
@@ -457,7 +459,6 @@ src/effective/keys/registry.py :: 'key  matches no registered variant of  (). Ei
 src/effective/keys/registry.py :: 'no key source map at : it is DERIVED from the tree rather than committed, so a checkout builds it and an INSTALLED copy has none yet (packaging it is open work). In a checkout run `just key-registry`; anywhere else pass a `KeyMap` built with `from_shapes` and ignore the path above.' :: raise -> structured exception
 src/effective/keys/registry.py :: '{}' :: key -> compose_key
 src/effective/layers.py :: ' is marked `@_layer` and was installed at the  seam. A layer at the wrong seam is not an error at run time — it observes the live pass and silently sees nothing on replay — so it is refused here instead.' :: raise -> structured exception
-src/effective/graph/lineage.py :: 'forked_at_event  is not in the base lineage ( rows: ) — the genesis names an address this base does not contain, so the two are not a fork pair.' :: raise -> structured exception
 src/effective/lint.py :: '\n  violation(s)' :: text
 src/effective/lint.py :: ' claims the production namespace , and . A literal under a tag production owns is a claim about what the substrate mints; ask the minter for it instead of spelling it, or use a tag of your own.' :: text
 src/effective/lint.py :: ' declares an `@op_layer`/`@domain_layer` but is not in `LAYER_ROLE_SRCS`, so the layer-authority lint never sees it. Add it, or add it to `NOT_LAYER_ROLE` with the reason it is not layer-role' :: text
@@ -635,6 +636,24 @@ src/effective/sql.py :: 'the SQL carries a manual  placeholder () — mixing han
 src/effective/sql.py :: '{:} contains a NUL, which cannot be quoted.' :: raise -> structured exception
 src/effective/sql.py :: '{:} is a , not a str — an identifier is a name. Drop the : spec to bind it as a value.' :: raise -> structured exception
 src/effective/sql.py :: '{:} is empty — not an identifier.' :: raise -> structured exception
+src/effective/sweeps/fstring.py :: '\n f-strings outside a designated position' :: text
+src/effective/sweeps/fstring.py :: '\nfstring-sweep:  baselined,  new,  stale,  hoisted' :: text
+src/effective/sweeps/fstring.py :: ' :: ' :: text
+src/effective/sweeps/fstring.py :: ' ::  :: ' :: text
+src/effective/sweeps/fstring.py :: ': :  baselined,  left; ' :: text
+src/effective/sweeps/fstring.py :: ": : a raise's message, now built outside the raise" :: text
+src/effective/sweeps/fstring.py :: ': [] :  sites,  in the baseline' :: text
+src/effective/sweeps/fstring.py :: ':: [] ' :: text
+src/effective/sweeps/fstring.py :: ':: a changed raise builds its message; structure the exception' :: text
+src/effective/sweeps/fstring.py :: 'fstring-sweep:  changed raises since ' :: text
+src/effective/sweeps/fstring.py :: 'fstring-sweep: neither  nor origin/ resolves; fetch it (`git fetch origin `) so the changed lines can be read' :: text
+src/effective/sweeps/fstring.py :: 'origin/' :: key -> compose_key
+src/effective/sweeps/fstring.py :: 'wrote  entries,  sites' :: text
+src/effective/sweeps/sleep.py :: '   shrunk; a shrunk entry is a count to lower to what was found' :: text
+src/effective/sweeps/sleep.py :: '.' :: text :: 2
+src/effective/sweeps/sleep.py :: ':  baselined,  found; lower the count' :: text
+src/effective/sweeps/sleep.py :: ':  sleeps,  in ' :: text
+src/effective/sweeps/sleep.py :: 'sleep-sweep:  sleeps in  files,  grown,' :: text
 src/effective/tape.py :: '  ' :: raise -> structured exception
 src/effective/tape.py :: ' violation(s) over  witnessed site(s):\n' :: raise -> structured exception
 src/effective/tape.py :: ': ' :: text
