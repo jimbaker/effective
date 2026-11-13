@@ -18,9 +18,10 @@ that corpus, and says nothing of how a policy varies with a live reader.
 
 import argparse
 import sqlite3
+import sys
 import tempfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +29,7 @@ from typing import Any
 from uuid import uuid4
 
 from effective.cache import Cache, FileStore
+from effective.command import Report, run
 from effective.cost import MeteredInterpreter, Usage
 from effective.domain import Answers, AskLLM, CallTool, Judge
 from effective.handlers.base import step_key
@@ -41,6 +43,7 @@ from effective.interpreters.web import (
     Searched,
     Unreached,
 )
+from effective.markdown import Markdown
 from effective.markdown import table as markdown_table
 from effective.search import everything
 from effective.telemetry import sidecar_spans
@@ -154,7 +157,7 @@ def replay(
 HEADS = {"search": "searches", "fetch": "fetches", "read": "reads", "judgment": "judgments"}
 
 
-def table(scored: list[Scored], cells: int) -> str:
+def table(scored: list[Scored], cells: int) -> Markdown:
     """A markdown table: each policy's correct cells and steps, and each kind of op it asked, with
     how many of those the corpus did not hold."""
     head = ["policy", "correct", "steps", *HEADS.values()]
@@ -171,6 +174,10 @@ def table(scored: list[Scored], cells: int) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    return run(compare, sys.argv[1:] if argv is None else argv)
+
+
+def compare(argv: Sequence[str]) -> Report:
     parser = argparse.ArgumentParser(prog="python -m examples.deep_research.compare")
     parser.add_argument("mode", choices=("crawl", "replay"))
     parser.add_argument("question")
@@ -195,11 +202,9 @@ def main(argv: list[str] | None = None) -> int:
             pick=everything,
             until_settled=False,
         )
-        print(summary(sidecar_spans(args.dir / SPANS, session_id=run_id)))
-        return 0
+        return Report(summary(sidecar_spans(args.dir / SPANS, session_id=run_id)))
     truth = cells_of(args.truth)
-    print(table(replay(args.dir, args.question, cells, args.steps, truth), len(truth)))
-    return 0
+    return Report(table(replay(args.dir, args.question, cells, args.steps, truth), len(truth)))
 
 
 if __name__ == "__main__":

@@ -47,6 +47,8 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Iterator
 
+from effective.config import config_root, configured
+
 BASELINE = pathlib.Path("scripts/fstring-baseline.txt")
 PRIVATE_BASELINE = pathlib.Path("scripts/fstring-private-baseline.txt")
 """A second baseline, if present; the gate reads both."""
@@ -73,8 +75,21 @@ DESIGNATED: frozenset[tuple[str, str]] = frozenset(
         ("src/effective/judgment.py", "_element"),
         ("src/effective/judgment.py", "_element_instructions"),
         ("src/effective/judgment.py", "_cited"),
-        # the markdown processor: every cell is rendered and escaped before a row joins them
+        # the markdown processor: every cell is rendered and escaped before a row joins them, a
+        # code hole's delimiter is chosen before its span is spelled, and the escape maps one
+        # decided value's characters
         ("src/effective/markdown.py", "_row"),
+        ("src/effective/markdown.py", "_code"),
+        ("src/effective/markdown.py", "_escaped"),
+        # the search query processor: a hole's spec has chosen terms, a phrase, alternatives or
+        # exclusions before these spell the operators
+        ("src/effective/query.py", "_hole"),
+        ("src/effective/query.py", "_phrase"),
+        # the SQL processor's identifier: the `:identifier` spec has chosen quoting over binding
+        ("src/effective/sql.py", "quote_identifier"),
+        # both sweeps' baseline writers: an entry's fields are decided before its line is spelled
+        ("src/effective/sweeps/fstring.py", "_lines"),
+        ("src/effective/sweeps/flatten.py", "_baseline_text"),
         # the OTLP encoder, the telemetry processor's target domain: `_name_of` decides a span
         # name's operation and target before this joins them, and a validator `Problem` carries
         # its location as a path until it is printed
@@ -96,6 +111,22 @@ processor maps a span's structure into OTLP.
 Keyed by QUALIFIED name, class included, so designating `Problem.render` exempts no other
 `render` in the file. Function-scoped rather than module-scoped on purpose: `grammar.py` also
 raises, parses and diagnoses, and a module-wide exemption would clear all of it."""
+
+
+def configured_backends() -> frozenset[tuple[pathlib.Path, str]]:
+    """The render backends the tree designates in `[tool.effective.lint].render_backends`, each
+    `{path, function, reason}`: a tree's own processors, which `DESIGNATED`, listing effective's
+    files only, cannot name. Each path is resolved against the configuration root, so a
+    designation names one file wherever the sweep runs; a sweep reads them afresh. A designation
+    names one function by its qualified name, as `DESIGNATED` does, and its reason is a review
+    decision."""
+    found = config_root()
+    if found is None:
+        return frozenset()
+    root, _ = found
+    return frozenset(
+        ((root / e["path"]).resolve(), e["function"]) for e in configured("render_backends") or ()
+    )
 
 
 def _enclosing(tree: ast.AST) -> dict[ast.AST, ast.AST]:
@@ -155,7 +186,12 @@ def _says_an_exception(chain: list[ast.AST], exceptions: frozenset[str]) -> bool
     return bool(above) and isinstance(above[0], ast.ClassDef) and above[0].name in exceptions
 
 
-def _designated(path: pathlib.Path, chain: list[ast.AST], exceptions: frozenset[str]) -> bool:
+def _designated(
+    path: pathlib.Path,
+    chain: list[ast.AST],
+    exceptions: frozenset[str],
+    backends: frozenset[tuple[pathlib.Path, str]] = frozenset(),
+) -> bool:
     """Whether an f-string under `chain` stands in a designated position."""
     if any(isinstance(c, ast.Raise) for c in chain):
         return False  # a raise builds its message before any structure is decided
@@ -166,7 +202,10 @@ def _designated(path: pathlib.Path, chain: list[ast.AST], exceptions: frozenset[
         for c in chain
         if isinstance(c, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
     ]
-    return bool(scopes) and (str(path), ".".join(reversed(scopes))) in DESIGNATED
+    if not scopes:
+        return False
+    function = ".".join(reversed(scopes))
+    return (str(path), function) in DESIGNATED or (path.resolve(), function) in backends
 
 
 def findings(paths: list[str]) -> list[tuple[str, int, str, str]]:
@@ -179,6 +218,7 @@ def findings(paths: list[str]) -> list[tuple[str, int, str, str]]:
         except SyntaxError:
             continue
     exceptions = _exception_classes([tree for _, tree in parsed] + list(_package_trees()))
+    backends = configured_backends()
     for path, tree in parsed:
         parent = _enclosing(tree)
         for node in ast.walk(tree):
@@ -190,7 +230,7 @@ def findings(paths: list[str]) -> list[tuple[str, int, str, str]]:
             while cur in parent:
                 cur = parent[cur]
                 chain.append(cur)
-            if _designated(path, chain, exceptions):
+            if _designated(path, chain, exceptions, backends):
                 continue
             statics = "".join(
                 v.value

@@ -68,12 +68,19 @@ With `--touched main`, run in the tree where changes are written, a raise that b
 refused outright on a line changed since `main`, so a change structures each exception it touches:
 plain fields, its own `__str__`, and `from` the lower domain's cause.
 
-A second hole is the one an author falls into: the gate scans for f-strings, and a `str.join` or a
-`+` that replaces a flagged one is the same flatten, invisible to it. Respelling turns the gate
-green and leaves the skipped decision where it was. A search query whose page value could forge
-`-site:` and a markdown table a `|` could break are two such respellings, answered by the
-processors `effective.query` and `effective.markdown`. Dispose of a finding by asking which
-processor wants it.
+A second hole is the one an author falls into: the f-string gate scans for f-strings, and a
+`str.join`, a `+`, a `.format` or a `%` that replaces a flagged one is the same flatten.
+Respelling turns that gate green and leaves the skipped decision where it was, so a second gate
+counts the respellings: `python -m effective.sweeps.flatten --gate src`, with the same two
+designated positions, a baseline of its own and the same ratchet. It also counts every `print`
+and write to `sys.stdout` or `sys.stderr`: a command returns its text, as a `Template` or a
+`Markdown` that `effective.markdown` rendered, and `effective.command.run` is the one writer. A
+value a reader copies, such as a path, goes in a `{path:code}` hole, which renders it unescaped.
+The sweep's docstring lists what it leaves unscanned, a sequence joined by name among them.
+
+A search query whose page value could forge `-site:` and a markdown table a `|` could break are two
+such respellings, answered by the processors `effective.query` and `effective.markdown`. Dispose of
+a finding by asking which processor wants it.
 
 ## The processor decides the structure
 

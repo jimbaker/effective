@@ -156,6 +156,7 @@ totality = ["src"]
 "key-literals" = ["src"]
 "forged-join" = ["src"]
 "fstring-sweep" = ["src"]
+"flatten-sweep" = ["src"]
 "sleep-sweep" = ["src", "tests", "scripts", "examples"]
 "lazy-imports" = ["src/effective", "src/agent", "src/tui", "src/examples"]
 # Only the Absurd engine module reaches the SDK's private surface. Tests are unscanned, since

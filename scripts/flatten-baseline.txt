@@ -1,0 +1,109 @@
+# flatten baseline: sites recorded as accepted, so the gate can fail on GROWTH.
+#
+# Format:  <path> :: <shape> :: <statics, as a Python literal> :: <why, and what should own it>
+#          [:: <how many sites share the key, when more than one>]
+#
+# A shape is `print` or `write`, text written past `effective.command.run`, or `concat`, `join`,
+# `format` or `percent`, text assembled from a value outside a processor's render backend and a
+# structured exception's `__str__`. The gate fails on a site NOT counted, and on a count nothing
+# produces, so this file can only shrink.
+#
+# Keyed on (path, shape, statics), never a line number: an edit above a site keeps its entry.
+
+src/agent/bank.py :: concat :: '\n' :: a line ending on a record already serialized
+src/agent/bench_telemetry.py :: print :: '  ! : : ' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/agent/bracket.py :: join :: '\n' :: prompt -> effective.channels
+src/agent/debug.py :: join :: ' | ' :: text -> effective.markdown
+src/agent/permit_tuning.py :: concat :: 'wrongly auto-allowed:\n' :: text -> effective.markdown
+src/agent/skillsbench.py :: concat :: '\n' :: a line ending on a record already serialized
+src/agent/skillsbench.py :: concat :: '\n[stderr]\n' :: text -> effective.markdown
+src/effective/cache.py :: concat :: 'sha256-' :: key -> compose_key
+src/effective/cards/render_markdown.py :: concat :: '\n' :: a line ending on a record already serialized
+src/effective/channels.py :: join :: '' :: prompt -> effective.channels
+src/effective/coding/tier.py :: concat :: '\ntimed out\n' :: text -> effective.markdown
+src/effective/engines/sqlite.py :: join :: '\n' :: text -> effective.markdown
+src/effective/gates.py :: concat :: '--' :: a command-line flag :: 2
+src/effective/gates.py :: print :: '' :: plain-text diagnostics -> a report with `code` holes through effective.command.run :: 2
+src/effective/gates.py :: print :: 'gate failed:' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/graph/layout/demo.py :: print :: 'wrote  graphs to / — open ' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/graph/layout/elkjs.py :: concat :: '\n' :: a line ending on a record already serialized
+src/effective/graph/view.py :: concat :: 'b' :: key -> compose_key
+src/effective/improve.py :: join :: '\n' :: prompt -> effective.channels :: 2
+src/effective/improve.py :: join :: '\n\n' :: prompt -> effective.channels
+src/effective/interpreters/cli.py :: join :: '\n\n' :: prompt -> effective.channels :: 2
+src/effective/interpreters/cli.py :: join :: ' ' :: prompt -> effective.channels
+src/effective/interpreters/openai.py :: concat :: 'Write the answer as a JSON object, inside the answer string, matching this schema:\n' :: prompt -> effective.channels
+src/effective/interpreters/web.py :: concat :: '.json' :: a file name -> no processor yet
+src/effective/interpreters/web.py :: concat :: '//' :: url -> no processor yet
+src/effective/interpreters/web.py :: concat :: '?' :: url -> no processor yet
+src/effective/ledger.py :: concat :: 'postgresql+psycopg://' :: url -> no processor yet
+src/effective/lint.py :: concat :: '(' :: a prefix matched against source text, never rendered :: 3
+src/effective/lint.py :: concat :: '/' :: a path suffix matched, never rendered
+src/effective/lint.py :: concat :: 'extra_paths_' :: a configuration key
+src/effective/lint.py :: concat :: '{}' :: key -> compose_key
+src/effective/lint.py :: join :: ' here, butat' :: text -> effective.markdown
+src/effective/lint.py :: print :: '' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/lint.py :: print :: '\n  violation(s)' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/lint.py :: print :: 'key-registry:namespaces,variants ->' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/lint.py :: print :: 'namein [tool.effective.lint], [] if none:' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/lint.py :: print :: "outside effective's checkout the default is the tree's own entries" :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/prose/runners.py :: join :: ', ' :: text -> effective.markdown
+src/effective/react.py :: concat :: 'Summarize this agent transcript for your own continuation. Preserve every tool result you would need to not repeat work.\n\n' :: prompt -> effective.channels
+src/effective/react.py :: join :: '' :: prompt -> effective.channels
+src/effective/runview.py :: concat :: '\n' :: text -> effective.markdown :: 2
+src/effective/runview.py :: concat :: '\n**Subagents:** ' :: text -> effective.markdown
+src/effective/runview.py :: concat :: '\n```\n\n```' :: text -> effective.markdown
+src/effective/session_telemetry.py :: print :: '  cache-read tokens  : ' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/session_telemetry.py :: print :: '  cache_hit_ratio    :    <- same dial as the GSM8K bench' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/session_telemetry.py :: print :: '  est. cost (Opus)   : $' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/session_telemetry.py :: print :: '  output tokens      : ' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/session_telemetry.py :: print :: '  sidecar ->   (, OTLP)' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/session_telemetry.py :: print :: '  total input tokens : ' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/session_telemetry.py :: print :: 'session:   ( LLM turns)' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/spawning.py :: join :: '\n' :: a cancelled child's partial output, joined
+src/effective/spend.py :: print :: '' :: a line of the token ledger, written to the ledger file
+src/effective/sweeps/fstring.py :: join :: '' :: an f-string's statics, the sweep's own key
+src/effective/sweeps/fstring.py :: join :: '\n' :: the f-string baseline file -> spell it in `_lines`, as `_baseline_text` does :: 2
+src/effective/sweeps/fstring.py :: print :: '\n f-strings outside a designated position' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/fstring.py :: print :: '\nfstring-sweep:  baselined,  new,  stale,  hoisted' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/fstring.py :: print :: ': :  baselined,  left; ' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/fstring.py :: print :: ": : a raise's message, now built outside the raise" :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/fstring.py :: print :: ': [] :  sites,  in the baseline' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/fstring.py :: print :: ':: [] ' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/fstring.py :: print :: ':: a changed raise builds its message; structure the exception' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/fstring.py :: print :: 'fstring-sweep:  changed raises since ' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/fstring.py :: print :: 'fstring-sweep: neither  nor origin/ resolves; fetch it (`git fetch origin `) so the changed lines can be read' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/fstring.py :: print :: 'wrote  entries,  sites' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/sleep.py :: print :: '   shrunk; a shrunk entry is a count to lower to what was found' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/sleep.py :: print :: ':  baselined,  found; lower the count' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/sleep.py :: print :: ':  sleeps,  in ' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/sweeps/sleep.py :: print :: 'sleep-sweep:  sleeps in  files,  grown,' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/telemetry.py :: concat :: '\n' :: a line ending on a record already serialized :: 2
+src/effective/telemetry.py :: join :: '' :: text -> effective.markdown
+src/effective/telemetry.py :: print :: '\n OTLP problem(s)' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/effective/telemetry.py :: print :: ':: ' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
+src/examples/agent_firm/__main__.py :: print :: 'approved: by' :: output -> effective.command.run
+src/examples/agent_firm/__main__.py :: print :: 'asked:    ' :: output -> effective.command.run
+src/examples/agent_firm/__main__.py :: print :: 'calls:    ' :: output -> effective.command.run
+src/examples/agent_firm/__main__.py :: print :: 'entry:    ' :: output -> effective.command.run
+src/examples/agent_firm/__main__.py :: print :: 'owed:     on' :: output -> effective.command.run
+src/examples/agent_firm/__main__.py :: print :: 'result:   ' :: output -> effective.command.run
+src/examples/agent_firm/__main__.py :: print :: 'told:     ' :: output -> effective.command.run
+src/examples/agent_firm/deduction_review.py :: concat :: '\n' :: a line ending on a record already serialized
+src/examples/agent_firm/deduction_review.py :: print :: 'banked runs replayed:' :: output -> effective.command.run
+src/examples/agent_firm/deduction_review.py :: print :: 'finds the cap:tokens spent:' :: output -> effective.command.run
+src/examples/agent_firm/deduction_review.py :: print :: 'no banked runs under' :: output -> effective.command.run
+src/examples/agent_firm/deduction_review.py :: print :: 'replayed, finds the cap:' :: output -> effective.command.run
+src/examples/agent_firm/gaps.py :: print :: 'result:   ' :: output -> effective.command.run
+src/examples/agent_firm/gaps.py :: print :: 'scored:   credited ofsupported' :: output -> effective.command.run
+src/examples/coder/__main__.py :: print :: '' :: output -> effective.command.run :: 4
+src/examples/coder/tools.py :: join :: '' :: prompt -> effective.channels
+src/examples/deep_research/__main__.py :: print :: '' :: output -> effective.command.run :: 4
+src/examples/deep_research/research.py :: concat :: 'sha256-' :: key -> compose_key
+src/examples/startup/__main__.py :: print :: 'calls:    overattempts' :: output -> effective.command.run
+src/examples/startup/__main__.py :: print :: 'ops:      ' :: output -> effective.command.run
+src/examples/startup/__main__.py :: print :: 'parked on:' :: output -> effective.command.run
+src/examples/startup/__main__.py :: print :: 'result:   ' :: output -> effective.command.run
+src/tui/app.py :: concat :: '\n\n' :: text -> effective.markdown
+src/tui/app.py :: concat :: '\n\n**Subagents:** ' :: text -> effective.markdown
+src/tui/app.py :: concat :: '```json\n\n```' :: text -> effective.markdown

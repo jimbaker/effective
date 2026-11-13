@@ -4,8 +4,8 @@
     uv run python -m effective.gates --dry-run  # print each gate's command instead
 
 The gates are this package's: ruff and ty at the pins below, ruff under the rules in
-`effective/ruff.toml`, every `effective.lint` mode, and the two sweeps. A tree says only where
-each gate looks, in `[tool.effective.lint.gates]`:
+`effective/ruff.toml`, every `effective.lint` mode, and the sweeps in `effective.sweeps`. A tree
+says only where each gate looks, in `[tool.effective.lint.gates]`:
 
 | the table                          | the run                                         |
 |------------------------------------|-------------------------------------------------|
@@ -76,6 +76,7 @@ GATES: tuple[Gate, ...] = (
         )
     ),
     Gate("fstring-sweep", (sys.executable, "-m", "effective.sweeps.fstring", "--gate")),
+    Gate("flatten-sweep", (sys.executable, "-m", "effective.sweeps.flatten", "--gate")),
     Gate("sleep-sweep", (sys.executable, "-m", "effective.sweeps.sleep", "--gate")),
     *(
         Gate(mode, _lint("--" + mode))

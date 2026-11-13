@@ -38,7 +38,7 @@ test-fast: key-registry
 pgt-test:
     EFFECTIVE_REQUIRE_PG=1 DATABASE_URL="{{PG_URL}}" uv run pytest tests/test_conformance.py tests/test_absurd_integration.py tests/test_replay_crash.py tests/test_replay_improve.py tests/test_replay_permission.py tests/test_spawned_subagent.py tests/test_skills_durable.py tests/test_absurd_seed_reader.py tests/test_parked_reader.py tests/test_durable_voi_bridge_absurd.py tests/test_fork_sweep.py tests/test_fork_sweep_absurd.py tests/test_carrier_audit.py tests/test_respawn_hazards_pending.py tests/test_durable_sleep_and_drain_depth.py tests/test_grant_aliasing.py tests/test_await_occurrence_walks.py tests/test_placement_visible_to_domain_layer.py tests/test_span_key_joins_the_tape.py tests/test_machine_telemetry_joins_the_tape.py tests/test_worker_death.py tests/test_settle.py tests/test_race_durable.py -v
 
-# Lint: ruff, the effect-boundary and key rules, the f-string gate, and ty.
+# Lint: ruff, the effect-boundary and key rules, the f-string and flatten gates, and ty.
 lint:
     uv run python -m effective.gates
 

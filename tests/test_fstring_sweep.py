@@ -323,3 +323,65 @@ def test_an_exception_derived_from_one_of_effectives_says_itself_outside_its_che
     path = tmp_path / "knowledge.py"
     path.write_text(DOWNSTREAM)
     assert fstring_sweep.findings([str(path)]) == []
+
+
+def _designating_tree(root: pathlib.Path, designation: str | None) -> pathlib.Path:
+    (root / ".git").mkdir(parents=True)
+    entry = (
+        ""
+        if designation is None
+        else f'render_backends = [{{ path = "{designation}", function = "Problem.render",'
+        ' reason = "the structure is decided before this spells it" }]\n'
+    )
+    (root / "pyproject.toml").write_text("[tool.effective.lint]\n" + entry)
+    return root
+
+
+def _flagged(paths: list[str]) -> list[tuple[str, int]]:
+    return sorted((path, line) for path, line, _, _ in fstring_sweep.findings(paths))
+
+
+def test_a_tree_designates_its_own_render_backend_by_qualified_name(tmp_path, monkeypatch):
+    """`render_backends` designates one function of one file, as `DESIGNATED` does for
+    effective's files, and exempts no other in the file."""
+    root = _designating_tree(tmp_path, "telemetry.py")
+    (root / "telemetry.py").write_text(SOURCE)
+    monkeypatch.chdir(root)
+
+    assert _flagged(["telemetry.py"]) == [("telemetry.py", n) for n in (9, 14, 15)]
+
+
+def test_a_designation_names_its_file_from_the_configuration_root(tmp_path, monkeypatch):
+    """Run from a child directory, a root's `telemetry.py` is designated and the child's file of
+    the same name is not; and a second tree, read in the same process, sees its own
+    configuration."""
+    root = _designating_tree(tmp_path / "one", "telemetry.py")
+    (root / "telemetry.py").write_text(SOURCE)
+    (root / "child").mkdir()
+    (root / "child" / "telemetry.py").write_text(SOURCE)
+    monkeypatch.chdir(root / "child")
+    assert _flagged(["telemetry.py", "../telemetry.py"]) == [
+        ("../telemetry.py", 9),
+        ("../telemetry.py", 14),
+        ("../telemetry.py", 15),
+        ("telemetry.py", 4),
+        ("telemetry.py", 9),
+        ("telemetry.py", 14),
+        ("telemetry.py", 15),
+    ]
+    other = _designating_tree(tmp_path / "two", None)
+    (other / "telemetry.py").write_text(SOURCE)
+    monkeypatch.chdir(other)
+    assert ("telemetry.py", 4) in _flagged(["telemetry.py"])
+
+
+def test_a_render_backend_without_its_reason_is_refused(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.effective.lint]\nrender_backends = [{ path = "a.py", function = "f" }]\n'
+    )
+    (tmp_path / "a.py").write_text(SOURCE)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(TypeError, match="render_backends"):
+        fstring_sweep.findings(["a.py"])

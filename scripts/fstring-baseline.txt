@@ -638,8 +638,6 @@ src/effective/sql.py :: '{:} is a , not a str — an identifier is a name. Drop 
 src/effective/sql.py :: '{:} is empty — not an identifier.' :: raise -> structured exception
 src/effective/sweeps/fstring.py :: '\n f-strings outside a designated position' :: text
 src/effective/sweeps/fstring.py :: '\nfstring-sweep:  baselined,  new,  stale,  hoisted' :: text
-src/effective/sweeps/fstring.py :: ' :: ' :: text
-src/effective/sweeps/fstring.py :: ' ::  :: ' :: text
 src/effective/sweeps/fstring.py :: ': :  baselined,  left; ' :: text
 src/effective/sweeps/fstring.py :: ": : a raise's message, now built outside the raise" :: text
 src/effective/sweeps/fstring.py :: ': [] :  sites,  in the baseline' :: text

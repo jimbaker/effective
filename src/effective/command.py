@@ -1,0 +1,81 @@
+"""A command line's one writer: a command returns what it says, and `run` renders and writes it.
+
+    def main(argv: Sequence[str]) -> int:
+        return run(command, argv)
+
+A command is a function from its arguments to what it returns, and `run` is the one place a
+command's text reaches a stream:
+
+| the command returns | `run` writes                     | and exits with             |
+|---------------------|----------------------------------|----------------------------|
+| an `int`            | nothing                          | that code                  |
+| `None`              | nothing                          | 0                          |
+| a `Report`          | its text and a newline to stdout | its code, 0 unless it says |
+| a `Refusal`         | its text and a newline to stderr | its code, 2 unless it says |
+
+The text is a `Template`, which `run` renders with `effective.markdown.markdown`, or a `Markdown`
+that processor rendered, such as a `table`'s. A `str` built any other way is refused by
+the signature, so a report's values reach the stream escaped.
+
+Any argument parser fits in front: a cyclopts app is the command
+`lambda argv: app(list(argv), result_action="return_value")`.
+"""
+
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from string.templatelib import Template
+from typing import TextIO, assert_never
+
+from effective.markdown import Markdown, markdown
+
+type Text = Template | Markdown
+
+
+@dataclass(frozen=True)
+class Report:
+    """What a command found, written to stdout."""
+
+    text: Text
+    code: int = 0
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Why a command would not run, written to stderr: by convention a usage error, so exit 2."""
+
+    text: Text
+    code: int = 2
+
+
+type Said = int | Report | Refusal | None
+"""What a command returns: its exit code, nothing, or text and the code it exits with."""
+
+
+def run(command: Callable[[Sequence[str]], Said], argv: Sequence[str]) -> int:
+    """Run `command` on `argv`, write what it returns, and give the exit code."""
+    said: Said = command(argv)
+    match said:
+        case int() as code:
+            return code
+        case None:
+            return 0
+        case Report(text=text, code=code):
+            _write(sys.stdout, text)
+            return code
+        case Refusal(text=text, code=code):
+            _write(sys.stderr, text)
+            return code
+        case unreachable:
+            assert_never(unreachable)
+
+
+def _write(stream: TextIO, text: Text) -> None:
+    match text:
+        case Markdown():
+            stream.write(text)
+        case Template():
+            stream.write(markdown(text))
+        case unreachable:
+            assert_never(unreachable)
+    stream.write("\n")

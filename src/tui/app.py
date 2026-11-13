@@ -21,7 +21,7 @@ If a future pane needs a shape this package has to compute, that computation bel
 import json
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 from uuid import UUID
@@ -34,6 +34,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Markdown, Static, 
 from textual.widgets.tree import TreeNode
 
 from effective import runread
+from effective.command import Refusal, run
 from effective.engines.sqlite import SqliteApp
 from effective.graph.view import (
     Node,
@@ -439,10 +440,12 @@ def _summary(view: RunView, selected: Node | None = None) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     """`python -m tui <store.db> [task-id]`."""
-    args = sys.argv[1:] if argv is None else argv
+    return run(watch, sys.argv[1:] if argv is None else argv)
+
+
+def watch(args: Sequence[str]) -> int | Refusal:
     if not args:
-        print("usage: python -m tui <store.db> [task-id]", file=sys.stderr)
-        return 2
+        return Refusal(t"usage: python -m tui <store.db> [task-id]")
     task = UUID(args[1]) if len(args) > 1 else None
     RunViewApp(args[0], task).run()
     return 0

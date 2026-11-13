@@ -40,7 +40,7 @@ from effective.interpreters.web import (
     lasting,
 )
 from effective.keys import Key
-from effective.markdown import table
+from effective.markdown import Markdown, table
 from effective.spend import TokenBudget
 from effective.telemetry import otlp_jsonl_sink, sidecar_spans, traced
 from examples.deep_research.research import research
@@ -139,7 +139,7 @@ class Tally:
     seconds: float = 0.0
 
 
-def summary(spans: Sequence[Mapping[str, Any]]) -> str:
+def summary(spans: Sequence[Mapping[str, Any]]) -> Markdown:
     """A markdown table of one run's spans by op, the last term of each span's placed key."""
     tallies: dict[str, Tally] = {}
     for span in spans:

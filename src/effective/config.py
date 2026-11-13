@@ -30,6 +30,12 @@ class _LazyImport(TypedDict):
     reason: str
 
 
+class _RenderBackend(TypedDict):
+    path: str
+    function: str
+    reason: str
+
+
 _SHAPES: tuple[tuple[re.Pattern[str], TypeAdapter[Any]], ...] = (
     (
         re.compile(r"_srcs$|^extra_paths|^private_ops_nouns$|_exempt$|^app_tables$|^start_first$"),
@@ -38,6 +44,7 @@ _SHAPES: tuple[tuple[re.Pattern[str], TypeAdapter[Any]], ...] = (
     (re.compile(r"^seam_forbidden$|^gates$"), TypeAdapter(dict[str, list[str]])),
     (re.compile(r"^not_"), TypeAdapter(dict[str, str])),
     (re.compile(r"^lazy_import_allowed$"), TypeAdapter(list[_LazyImport])),
+    (re.compile(r"^render_backends$"), TypeAdapter(list[_RenderBackend])),
 )
 """The shape each configured name must have, so a string where a list belongs raises rather than
 extending nothing."""
