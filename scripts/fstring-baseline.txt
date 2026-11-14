@@ -149,6 +149,7 @@ src/effective/checkpoints.py :: 'file:?mode=ro' :: text
 src/effective/choice.py :: 'branch  ended with a value, and this attempt stopped it before it returned one: its value rests on an op its record does not hold' :: raise -> structured exception
 src/effective/choice.py :: 'not a stored choice: ' :: raise -> structured exception
 src/effective/choice.py :: 'not a stored ending: ' :: raise -> structured exception
+src/effective/cli.py :: 'p' :: a generated Python parameter name the parser never shows; each flag is named from its config path
 src/effective/code.py :: ' paused without an action request' :: raise -> structured exception
 src/effective/code.py :: ': requested more than  actions; runaway action loop (raise MAX_ACTIONS deliberately if real)' :: raise -> structured exception
 src/effective/code.py :: '[]' :: text :: 2
@@ -199,7 +200,8 @@ src/effective/combinators.py :: 'tree_search iterations must be >= 1 (got )' :: 
 src/effective/combinators.py :: 'unfold budget must be >= 0 (got )' :: raise -> structured exception
 src/effective/combinators.py :: 'unfold: the node descended past an exhausted budget at depth ' :: raise -> structured exception
 src/effective/combinators.py :: "unfold_task: the task's params carry no " :: raise -> structured exception
-src/effective/config.py :: '[tool.effective.]. has the wrong shape' :: raise -> structured exception
+src/effective/config/reader.py :: '[tool.effective.]. has the wrong shape' :: raise -> structured exception
+src/effective/config/secrets.py :: 'Secret(/)' :: a credential's repr, the text that stands for it wherever it is shown; no processor renders a repr
 src/effective/contexts.py :: 'LocalCtx: ' :: raise -> structured exception :: 2
 src/effective/contexts.py :: 'RecordingCtx: ' :: raise -> structured exception
 src/effective/contexts.py :: 'ReplayCtx: ' :: raise -> structured exception

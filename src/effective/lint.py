@@ -235,6 +235,7 @@ WORKFLOW_ROLE_SRCS: tuple[str, ...] = _own(
     # workflow-role on both criteria rather than on the honorary one.
     "src/effective/skills.py",
     "src/effective/combinators.py",
+    "src/effective/config/pinned.py",
     "src/effective/search.py",
     "src/effective/spawning.py",
     "src/examples/agent_firm/ar.py",
@@ -276,6 +277,7 @@ LAYER_ROLE_SRCS: tuple[str, ...] = _own(
     "src/effective/permission.py",
     "src/effective/telemetry.py",
     "src/effective/tape.py",
+    "src/effective/config/host.py",
     "examples/hooks_as_layers.py",
 )
 LAYER_ROLE_SRCS += tuple(configured("layer_role_srcs") or ())

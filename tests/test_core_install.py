@@ -24,6 +24,7 @@ import pytest
 SRC = Path(__file__).resolve().parent.parent / "src"
 
 EXTRA_OF: dict[str, str] = {
+    "effective.cli": "cli",
     "effective.lint": "coding",
     "effective.coding.gate": "coding",
     "effective.coding.runners": "coding",
@@ -33,6 +34,7 @@ EXTRA_OF: dict[str, str] = {
 """Each module that needs an extra, and the extra."""
 
 PACKAGES_OF: dict[str, tuple[str, ...]] = {
+    "cli": ("cyclopts",),
     "coding": ("ast_grep_py",),
     "judge": ("typesafe_sdk",),
 }

@@ -22,6 +22,7 @@ while Quint owns reachability and interleavings.
 | L2.5 | `replay_stable` — recorded checkpoint forces replay; oracle never consulted | `cases`+`simp_all` | `propext` | `Effective/Step.lean` |
 | T3 | `ledger_monotone` — the ledger is append-only along a run (I5) | induction on `ReflTransGen` | `propext` | `Effective/Ledger.lean` |
 | L3.4 | `ledger_idem` (no-op re-commit) / `advance_nodup` (no duplicates) | `cases` | — / `propext`,`Quot.sound` | `Effective/Ledger.lean` |
+| C1 | the config combinator's laws: `both_assoc` (where defined), `both_comm`, `both_idem`, `both_empty_left`/`_right`, `over_empty`, `over_disjoint_comm`, `over_overwrites`, `within_both`, `canonical_perm`, `record_perm`; witnesses `over_no_left_identity`, `over_not_assoc`; vectors `ConfigVectors.lean` | case analysis + `simp_all` | `propext`, `Classical.choice`, `Quot.sound` | `Effective/Config.lean` |
 | L3.5 | `L_not_function_of_C` / `C_not_function_of_L` — bookkeepers independent (modest direction) | witnesses | `propext` | `Effective/Ledger.lean` |
 
 Tracks: `Keys.lean` (names / I1), `Scopes.lean` (names / I1, the string layer),

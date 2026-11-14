@@ -37,3 +37,9 @@ root = "GovernVectors"
 name = "retry_vectors"
 root = "RetryVectors"
 # The same, for the edge's decision on a raised error (see RetryVectors.lean, Effective/Retry.lean).
+
+[[lean_exe]]
+name = "config_vectors"
+root = "ConfigVectors"
+# Emits the config combinator's conformance vectors, which tests/test_config_conformance.py runs
+# against effective.config.combinator (see ConfigVectors.lean, Effective/Config.lean).

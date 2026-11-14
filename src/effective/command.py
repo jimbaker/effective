@@ -18,7 +18,8 @@ that processor rendered, such as a `table`'s. A `str` built any other way is ref
 the signature, so a report's values reach the stream escaped.
 
 Any argument parser fits in front: a cyclopts app is the command
-`lambda argv: app(list(argv), result_action="return_value")`.
+`lambda argv: app(list(argv), result_action="return_value")`. The parser writes its own help and
+the command returns `None`: the one text that reaches a stream past `run`.
 """
 
 import sys

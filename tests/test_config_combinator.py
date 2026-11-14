@@ -1,0 +1,261 @@
+"""The config combinator's values, refusals and resolution: what a law test over integers cannot
+reach. The laws themselves are in `test_config_laws.py`."""
+
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+from effective.config.combinator import (
+    BOOL,
+    FLOAT,
+    INT,
+    STR,
+    Mistyped,
+    NameCollision,
+    UnboundName,
+    Undeclared,
+    both,
+    declare,
+    digest,
+    given,
+    history,
+    list_of,
+    optional,
+    over,
+    record,
+    resolve,
+    within,
+)
+from effective.config.secrets import SecretRef
+
+REF = SecretRef(scope="firm", name="ledger", purpose="erp")
+
+
+@pytest.mark.parametrize(
+    ("value", "schema"),
+    [
+        (True, BOOL),
+        (1, INT),
+        (1.0, FLOAT),
+        ("x", STR),
+        (None, optional(FLOAT)),
+        (2.5, optional(FLOAT)),
+        ([1, 2], list_of(INT)),
+        ([], list_of(INT)),
+        ({"p": 1, "q": "x"}, record(p=INT, q=STR)),
+    ],
+)
+def test_a_schema_admits_its_values(value, schema):
+    assert given("v", value, schema).value("v") == value
+
+
+@pytest.mark.parametrize(
+    ("value", "schema"),
+    [
+        (True, INT),
+        (1, FLOAT),
+        (1, BOOL),
+        (None, FLOAT),
+        ([1, "x"], list_of(INT)),
+        ({"p": 1}, record(p=INT, q=STR)),
+        ({"p": 1, "q": "x", "r": 2}, record(p=INT, q=STR)),
+    ],
+)
+def test_a_schema_refuses_what_it_does_not_name(value, schema):
+    with pytest.raises(Mistyped):
+        given("v", value, schema)
+
+
+@pytest.mark.parametrize("value", [None, [], [1, "x"]])
+def test_a_value_that_implies_no_schema_needs_one(value):
+    with pytest.raises(Mistyped):
+        given("v", value)
+
+
+def test_a_layer_is_checked_against_the_bases_schema():
+    budget = given("budget", None, optional(FLOAT))
+    assert over(budget, given("budget", 5.0), layer="cli").value("budget") == 5.0
+    with pytest.raises(Mistyped):
+        over(budget, given("budget", 5), layer="cli")
+
+
+def test_a_layer_keeps_the_bases_schema():
+    """A layer binding 5.0 infers `FLOAT`; the base's `optional(FLOAT)` stays, so a later layer
+    may still set `None`."""
+    budget = over(given("budget", None, optional(FLOAT)), given("budget", 5.0), layer="cli")
+    cleared = over(budget, given("budget", None, optional(FLOAT)), layer="env")
+    assert cleared.value("budget") is None
+
+
+def test_a_layer_declaring_a_name_the_base_lacks_is_refused():
+    with pytest.raises(Undeclared):
+        over(given("x", 1), declare("y", INT), layer="L")
+
+
+@pytest.mark.parametrize("name", ["Models", "a..b", "a__b", "_a", "a-b", ""])
+def test_a_name_is_a_dotted_path_of_segments(name):
+    with pytest.raises(NameCollision):
+        given(name, 1)
+
+
+def test_a_name_is_either_a_record_or_its_leaves():
+    with pytest.raises(NameCollision):
+        both(given("models", {"critic": "x"}), given("models.critic", "y"))
+    with pytest.raises(NameCollision):
+        both(declare("models", STR), declare("models.critic", STR))
+    leaves = both(given("models.critic", "x"), given("models.proposer", "y"))
+    assert leaves.names() == (("models", "critic"), ("models", "proposer"))
+
+
+def test_two_parts_declaring_one_name_at_two_schemas_refuse():
+    with pytest.raises(Mistyped):
+        both(declare("x", INT), declare("x", optional(INT)))
+
+
+def test_equality_sees_schemas_and_the_digest_does_not():
+    plain, maybe = given("x", 1), given("x", 1, optional(INT))
+    assert plain != maybe
+    assert digest(plain) == digest(maybe)
+
+
+def test_a_secret_reference_never_reads_as_a_record():
+    as_record = given("p", REF.model_dump(), record(name=STR, purpose=STR, scope=STR))
+    assert digest(given("p", REF)) != digest(as_record)
+
+
+def test_a_record_cannot_take_a_secret_references_canonical_shape():
+    with pytest.raises(Mistyped):
+        given("p", {"$secret": REF.model_dump()})
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_float_is_finite(value):
+    with pytest.raises(Mistyped):
+        given("x", value)
+
+
+def test_signed_zero_is_one_value():
+    plus, minus = given("x", 0.0), given("x", -0.0)
+    assert plus == minus
+    assert hash(plus) == hash(minus)
+    assert both(plus, minus) == plus
+
+
+def test_a_string_subclass_is_not_a_string():
+    class Label(str):
+        pass
+
+    with pytest.raises(Mistyped):
+        given("x", Label("x"), STR)
+
+
+def test_nothing_a_caller_holds_changes_a_config():
+    config = given("l", [1])
+    composed = (both(config), within("n", config), over(config, given("l", [2]), layer="L"))
+    with pytest.raises(AttributeError):
+        config.values[("l",)].append(2)  # ty: ignore[unresolved-attribute]
+    with pytest.raises(TypeError):
+        config.values[("l",)] = [3]  # ty: ignore[invalid-assignment]
+    read = config.value("l")
+    assert isinstance(read, list)
+    read.append(2)
+    held = [c.value(n) for c, n in zip(composed, ("l", "n.l", "l"), strict=True)]
+    assert (config.value("l"), held) == ([1], [[1], [1], [2]])
+
+
+def test_a_given_value_is_a_copy():
+    items: list[int] = [1, 2]
+    config = given("l", items)
+    items.append(3)
+    read = config.value("l")
+    assert read == [1, 2]
+    assert isinstance(read, list)
+    read.append(4)
+    assert config.value("l") == [1, 2]
+
+
+def test_history_records_each_layer_in_order():
+    base = both(given("erp", "scripted"), given("case", "clean"))
+    layered = over(over(base, given("erp", "live"), layer="live"), given("erp", "x"), layer="cli")
+    assert (history(layered, "erp"), history(layered, "case")) == (("live", "cli"), ())
+
+
+def test_both_merges_differing_histories_of_one_binding_in_sorted_order():
+    a = over(given("x", 1), given("x", 2), layer="live")
+    b = over(given("x", 0), given("x", 2), layer="cli")
+    assert history(both(a, b), "x") == history(both(b, a), "x") == ("cli", "live")
+
+
+def test_both_keeps_an_agreeing_history_in_its_order():
+    twice = over(over(given("x", 1), given("x", 2), layer="z"), given("x", 3), layer="a")
+    assert history(both(twice, twice), "x") == ("z", "a")
+
+
+def test_within_prefixes_every_name_whole():
+    nested = within("horizon", both(given("seed", 7), declare("paths.count", INT)))
+    assert nested.names() == (("horizon", "paths", "count"), ("horizon", "seed"))
+
+
+class Models(BaseModel):
+    proposer: str
+    critic: str
+
+
+class Firm(BaseModel):
+    case: str
+    critic: bool
+    models: Models
+    erp: dict[str, SecretRef]
+
+
+FIRM = both(
+    given("case", "sla-cap"),
+    given("critic", True),
+    given("models.proposer", "scripted"),
+    given("models.critic", "scripted"),
+    given("erp.password", REF),
+)
+
+
+class Loose(BaseModel):
+    held: Any
+
+
+def test_a_resolved_model_holds_a_copy():
+    config = given("held", [1])
+    resolve(config, Loose).held.append(2)
+    assert config.value("held") == [1]
+
+
+def test_resolve_builds_nested_objects_from_dotted_names():
+    firm = resolve(FIRM, Firm)
+    assert firm.models == Models(proposer="scripted", critic="scripted")
+    assert firm.erp["password"] == REF
+
+
+def test_resolve_refuses_a_hole():
+    with pytest.raises(UnboundName) as refused:
+        resolve(both(FIRM, declare("budget", optional(FLOAT))), Firm)
+    assert refused.value.names == (("budget",),)
+
+
+@pytest.mark.parametrize(
+    ("config", "names"),
+    [
+        (both(FIRM, given("extra", 1)), (("extra",),)),
+        (
+            both(
+                given("case", "x"),
+                given("models.proposer", "s"),
+                given("models.critic", "s"),
+                given("erp.password", REF),
+            ),
+            (("critic",),),
+        ),
+    ],
+)
+def test_resolve_refuses_names_the_model_and_the_config_do_not_share(config, names):
+    with pytest.raises(Undeclared) as refused:
+        resolve(config, Firm)
+    assert refused.value.names == names

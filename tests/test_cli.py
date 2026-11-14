@@ -1,0 +1,251 @@
+"""A command line a config stands up: each flag one more layer, `--show` the provenance, every
+refusal a `Refusal`."""
+
+from string.templatelib import Template
+from typing import Any
+
+import pytest
+from pydantic import BaseModel, Field
+
+from effective.cli import FlagCollision, command
+from effective.command import Refusal, Report, run
+from effective.config.combinator import (
+    FLOAT,
+    INT,
+    SECRET,
+    STR,
+    Undeclared,
+    both,
+    declare,
+    digest,
+    given,
+    list_of,
+    optional,
+    over,
+    record,
+)
+from effective.config.secrets import SecretRef
+from effective.markdown import markdown
+
+REF = SecretRef(scope="firm", name="ledger", purpose="erp")
+
+
+class Models(BaseModel):
+    proposer: str
+    critic: str
+
+
+class Firm(BaseModel):
+    case: str
+    critic: bool
+    erp: str
+    budget: float | None
+    seeds: list[int]
+    models: Models
+    limits: dict[str, int]
+    password: SecretRef
+
+
+FIRM = both(
+    given("case", "sla-cap"),
+    given("critic", True),
+    given("erp", "scripted"),
+    given("budget", None, optional(FLOAT)),
+    given("seeds", [1]),
+    given("models.proposer", "scripted"),
+    given("models.critic", "scripted"),
+    given("limits", {"rounds": 3}, record(rounds=INT)),
+    given("password", REF, SECRET),
+)
+
+
+def hole(said: Report | Refusal) -> str:
+    """The one value a command's text holds: the run's JSON, or the refusal."""
+    assert isinstance(said.text, Template)
+    return str(said.text.values[0])
+
+
+def firm(argv: list[str], config=FIRM) -> Any:
+    """What the command returns: the resolved firm, as `run` would receive it, or the refusal."""
+    main = command(
+        config,
+        Firm,
+        lambda resolved: Report(t"{resolved.model_dump_json()}"),
+        positional=("case",),
+        aliases={"odoo": {"erp": "odoo"}, "frugal": {"budget": 1.0, "critic": False}},
+    )
+    said = main(argv)
+    if isinstance(said, Report):
+        return Firm.model_validate_json(hole(said))
+    return said
+
+
+def test_no_flags_runs_the_base():
+    assert firm([]) == Firm(
+        case="sla-cap",
+        critic=True,
+        erp="scripted",
+        budget=None,
+        seeds=[1],
+        models=Models(proposer="scripted", critic="scripted"),
+        limits={"rounds": 3},
+        password=REF,
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "field", "value"),
+    [
+        (["discount"], "case", "discount"),
+        (["--case", "clean"], "case", "clean"),
+        (["--no-critic"], "critic", False),
+        (["--budget", "5"], "budget", 5.0),
+        (["--seeds", "2", "--seeds", "3"], "seeds", [2, 3]),
+        (["--models.critic", "gpt"], "models", Models(proposer="scripted", critic="gpt")),
+        (["--limits", '{"rounds": 5}'], "limits", {"rounds": 5}),
+        (["--odoo"], "erp", "odoo"),
+        (["--frugal"], "budget", 1.0),
+        (["--odoo", "--erp", "odoo"], "erp", "odoo"),
+    ],
+)
+def test_a_flag_sets_one_declared_name(argv, field, value):
+    assert getattr(firm(argv), field) == value
+
+
+def test_a_secret_reference_takes_json():
+    other = SecretRef(scope="firm", name="ledger", purpose="audit")
+    assert firm(["--password", other.model_dump_json()]).password == other
+
+
+@pytest.mark.parametrize(
+    ("argv", "says"),
+    [
+        (["--odoo", "--erp", "live"], "erp is 'live' in one part and 'odoo' in another"),
+        (["--frugal", "--critic"], "critic is True in one part and False in another"),
+        (["--limits", '{"turns": 5}'], "limits needs a value of"),
+        (["--limits", "{"], "limits needs a value of"),
+        (["--password", '{"scope": "firm"}'], "password needs a value of"),
+        (["--bogus"], "--bogus"),
+        (["--seeds", "x"], "--seeds"),
+        (["--no-odoo"], "--no-odoo"),
+    ],
+)
+def test_a_refusal_is_a_refusal(argv, says):
+    refused = firm(argv)
+    assert isinstance(refused, Refusal)
+    assert says in hole(refused)
+
+
+def test_a_hole_the_command_line_leaves_is_refused():
+    refused = firm([], config=both(FIRM, declare("region", STR)))
+    assert isinstance(refused, Refusal)
+    assert "unbound region" in hole(refused)
+
+
+def test_a_hole_the_command_line_fills_resolves():
+    holed = both(FIRM, declare("region", STR))
+
+    class Regional(Firm):
+        region: str
+
+    main = command(holed, Regional, lambda resolved: Report(t"{resolved.region}"))
+    said = main(["--region", "eu"])
+    assert isinstance(said, Report)
+    assert hole(said) == "eu"
+
+
+def test_a_positional_name_must_be_declared():
+    with pytest.raises(Undeclared):
+        command(FIRM, Firm, lambda resolved: None, positional=("round",))
+
+
+def test_show_prints_each_name_its_layers_and_the_digest_and_runs_nothing(capsys):
+    ran = []
+    main = command(FIRM, Firm, ran.append, aliases={"odoo": {"erp": "odoo"}})
+    assert run(main, ["--odoo", "--show"]) == 0
+    shown = capsys.readouterr().out
+    assert ran == []
+    rows = {
+        line.split("|")[1].strip(): line for line in shown.splitlines() if line.startswith("|")
+    }
+    assert "| cli " in rows["`erp`"]
+    assert "| base " in rows["`case`"]
+    assert '`"odoo"`' in rows["`erp`"]
+    assert "`unbound`" not in shown
+
+
+def test_show_names_the_digest_of_the_layered_config(capsys):
+    main = command(given("erp", "scripted"), Firm, lambda resolved: None)
+    run(main, ["--erp", "odoo", "--show"])
+    assert f"digest `{digest(given('erp', 'odoo'))}`" in capsys.readouterr().out
+
+
+def test_show_names_an_unbound_hole(capsys):
+    main = command(declare("seeds", list_of(INT)), Firm, lambda resolved: None)
+    run(main, ["--show"])
+    assert "`unbound`" in capsys.readouterr().out
+
+
+def test_a_refusal_exits_two_on_stderr(capsys):
+    main = command(given("erp", "scripted"), Firm, lambda resolved: None)
+    assert run(main, ["--erp", "1", "--bogus"]) == 2
+    assert "--bogus" in capsys.readouterr().err
+
+
+class Bounded(BaseModel):
+    rounds: int = Field(gt=0)
+
+
+def test_a_value_the_model_refuses_is_a_refusal():
+    main = command(given("rounds", 0), Bounded, lambda resolved: None)
+    refused = main([])
+    assert isinstance(refused, Refusal)
+    assert "rounds" in hole(refused)
+
+
+class Loose(BaseModel):
+    """A model `--show` never resolves to."""
+
+
+def shown(config, argv, aliases=None) -> dict[str, list[str]]:
+    """What `--show` prints, by name: each row's cells after the name."""
+    said = command(config, Loose, lambda resolved: None, aliases=aliases)([*argv, "--show"])
+    assert isinstance(said, Report)
+    assert isinstance(said.text, Template)
+    lines = markdown(said.text).splitlines()
+    rows = [[cell.strip() for cell in line.split("|")[1:-1]] for line in lines[2:]]
+    return {row[0].strip("`"): row[1:] for row in rows if row and row[0]}
+
+
+@pytest.mark.parametrize(
+    ("name", "argv"),
+    [("a_.b", ["--a_.b", "y"]), ("class", ["--class", "y"]), ("a.b_c", ["--a.b_c", "y"])],
+)
+def test_every_declared_name_has_its_own_flag(name, argv):
+    assert shown(given(name, "x"), argv)[name][:2] == ['`"y"`', "cli"]
+
+
+def test_an_alias_may_be_any_flag_name():
+    aliases = {"fast-mode": {"fast": True}}
+    assert shown(given("fast", False), ["--fast-mode"], aliases)["fast"][:2] == ["`true`", "cli"]
+
+
+@pytest.mark.parametrize(
+    ("config", "positional", "aliases"),
+    [
+        (given("show", True), (), {}),
+        (given("erp", "x"), (), {"erp": {"erp": "y"}}),
+        (given("erp", "x"), ("erp", "erp"), {}),
+        (given("erp", "x"), (), {"show": {"erp": "y"}}),
+        (given("critic", True), (), {"no-critic": {"critic": True}}),
+    ],
+)
+def test_two_flags_of_one_name_are_refused_when_the_command_is_built(config, positional, aliases):
+    with pytest.raises(FlagCollision):
+        command(config, Loose, lambda resolved: None, positional=positional, aliases=aliases)
+
+
+def test_show_names_every_layer_a_name_passed_through():
+    profiled = over(given("erp", "scripted"), given("erp", "live"), layer="profile")
+    layered = over(profiled, given("erp", "odoo"), layer="env")
+    assert shown(layered, ["--erp", "x"])["erp"] == ['`"x"`', "cli", "profile, env"]

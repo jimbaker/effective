@@ -1,0 +1,167 @@
+"""Conformance: the live `effective.config.combinator` against the Lean model's rows.
+
+`formal/lean/Effective/Config.lean` proves the algebra's laws of a pointwise model, and
+`formal/lean/ConfigVectors.lean` evaluates that model on finite configs into
+`formal/config_vectors.json`. Each row is an operation (`both` over its parts, `over` with its
+updates in turn, `within`, the canonical form, a record's key orders) and the outcome the model
+gives: the composed config, with each name's schema, value and history, or every name that
+refuses and why. `just formal-vectors-check` shows the file is what the model emits now.
+
+Where several names refuse at once, Python raises the first it meets, so a row accepts any refusal
+the model lists for the type raised, except `Undeclared`, which `over` raises before anything else
+and names in full. Values compare with each leaf's type, so `True` never passes for `1`. Over the
+rows' parts, the tests also check on the live functions that `both` commutes, groups either way,
+and that `within` distributes over it.
+"""
+
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from effective.config.combinator import (
+    INT,
+    Config,
+    Conflict,
+    Mistyped,
+    NameCollision,
+    Undeclared,
+    both,
+    digest,
+    given,
+    list_of,
+    optional,
+    over,
+    path,
+    within,
+)
+from effective.handlers.base import content_digest
+from effective.ops import CompositionRefused
+
+_VECTORS_PATH = Path(__file__).resolve().parents[1] / "formal" / "config_vectors.json"
+VECTORS: list[dict[str, Any]] = json.loads(_VECTORS_PATH.read_text())
+
+# The overlap with `test_config_laws.py` is the design: one model, checked several ways.
+pytestmark = pytest.mark.conformance
+
+SCHEMAS = {"int": INT, "optional_int": optional(INT), "list_int": list_of(INT)}
+REFUSALS = {
+    "mistyped": Mistyped,
+    "conflict": Conflict,
+    "undeclared": Undeclared,
+    "collision": NameCollision,
+}
+
+
+def _config(entries: list[dict[str, Any]]) -> Config:
+    """A config holding exactly these entries, histories included, built past the combinators so
+    a row can start from any history."""
+    schemas, values, histories = {}, {}, {}
+    for entry in entries:
+        at = path(entry["name"])
+        schemas[at] = SCHEMAS[entry["schema"]]
+        if "value" in entry:
+            values[at] = entry["value"]
+            histories[at] = tuple(entry["history"])
+    return Config(schemas, values, histories)
+
+
+def _typed(value: Any) -> Any:
+    """A held value with each leaf's type beside it, so `True` and `1` compare unequal."""
+    match value:
+        case tuple():
+            return ("list", tuple(_typed(v) for v in value))
+        case Mapping():
+            return ("record", tuple(sorted((key, _typed(v)) for key, v in value.items())))
+        case _:
+            return (type(value).__name__, value)
+
+
+def _held(config: Config) -> tuple[dict, dict, dict]:
+    values = {at: _typed(value) for at, value in config.values.items()}
+    return dict(config.schemas), values, dict(config.histories)
+
+
+def _matches(outcome: dict[str, Any], compose) -> None:
+    if "ok" in outcome:
+        assert _held(compose()) == _held(_config(outcome["ok"]))
+        return
+    refusals = outcome["refused"]
+    with pytest.raises(CompositionRefused) as raised:
+        compose()
+    refused = raised.value
+    undeclared = sorted(path(r["name"]) for r in refusals if r["kind"] == "undeclared")
+    if undeclared:
+        assert type(refused) is Undeclared
+        assert list(refused.names) == undeclared
+        return
+    assert isinstance(refused, (Mistyped, Conflict, NameCollision))
+    assert type(refused) in {REFUSALS[r["kind"]] for r in refusals}
+    named = {path(r["name"]) for r in refusals if REFUSALS[r["kind"]] is type(refused)}
+    assert refused.at in named
+
+
+def _rows(op: str) -> list:
+    rows = [row for row in VECTORS if row["op"] == op]
+    return [pytest.param(row, id=f"{op}-{i}") for i, row in enumerate(rows)]
+
+
+def _over_all(row: dict[str, Any]) -> Config:
+    config = _config(row["base"])
+    for update in row["updates"]:
+        config = over(config, _config(update["change"]), layer=update["layer"])
+    return config
+
+
+@pytest.mark.parametrize("row", _rows("both"))
+def test_both_matches_the_model(row: dict[str, Any]):
+    _matches(row["outcome"], lambda: both(*map(_config, row["parts"])))
+
+
+@pytest.mark.parametrize("row", _rows("over"))
+def test_over_matches_the_model(row: dict[str, Any]):
+    _matches(row["outcome"], lambda: _over_all(row))
+
+
+@pytest.mark.parametrize("row", _rows("within"))
+def test_within_matches_the_model(row: dict[str, Any]):
+    _matches(row["outcome"], lambda: within(row["prefix"], _config(row["config"])))
+
+
+@pytest.mark.parametrize("row", _rows("canonical"))
+def test_the_digest_reads_the_models_canonical_form(row: dict[str, Any]):
+    assert digest(_config(row["config"])) == content_digest(row["canonical"])
+
+
+@pytest.mark.parametrize("row", _rows("record"))
+def test_a_records_key_order_never_reaches_the_digest(row: dict[str, Any]):
+    expected = content_digest([[["r"], dict(row["canonical"])]])
+    assert {digest(given("r", dict(order))) for order in row["orders"]} == {expected}
+
+
+def _attempt(compose) -> Any:
+    try:
+        return _held(compose())
+    except CompositionRefused as refused:
+        return type(refused)
+
+
+@pytest.mark.parametrize("row", [r for r in _rows("both") if len(r.values[0]["parts"]) == 2])
+def test_both_commutes_and_within_distributes(row: dict[str, Any]):
+    a, b = map(_config, row["parts"])
+    assert _attempt(lambda: both(a, b)) == _attempt(lambda: both(b, a))
+    if "ok" in row["outcome"]:
+        assert _held(within("n", both(a, b))) == _held(both(within("n", a), within("n", b)))
+
+
+@pytest.mark.parametrize("row", [r for r in _rows("both") if len(r.values[0]["parts"]) == 3])
+def test_both_groups_either_way_where_defined(row: dict[str, Any]):
+    a, b, c = map(_config, row["parts"])
+    flat = _attempt(lambda: both(a, b, c))
+    groupings = (_attempt(lambda: both(both(a, b), c)), _attempt(lambda: both(a, both(b, c))))
+    if isinstance(flat, tuple):
+        assert groupings == (flat, flat)
+    else:
+        assert not any(isinstance(g, tuple) for g in groupings)

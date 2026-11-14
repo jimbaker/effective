@@ -21,6 +21,7 @@ src/effective/cache.py :: concat :: 'sha256-' :: key -> compose_key
 src/effective/cards/render_markdown.py :: concat :: '\n' :: a line ending on a record already serialized
 src/effective/channels.py :: join :: '' :: prompt -> effective.channels
 src/effective/coding/tier.py :: concat :: '\ntimed out\n' :: text -> effective.markdown
+src/effective/config/pinned.py :: join :: '_' :: an environment variable's name, encoded from a validated prefix and path segments, so the grammar keeps it injective
 src/effective/engines/sqlite.py :: join :: '\n' :: text -> effective.markdown
 src/effective/gates.py :: concat :: '--' :: a command-line flag :: 2
 src/effective/gates.py :: print :: '' :: plain-text diagnostics -> a report with `code` holes through effective.command.run :: 2

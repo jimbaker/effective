@@ -11,6 +11,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
+from effective.config.secrets import SecretRecorded, held
 from effective.keys import Key
 
 
@@ -28,6 +29,10 @@ class AskLLM[T](AsksModel):
     messages: Any  # phase 0: opaque; phase 1+: list[Message] / PEP 750 Template
     response_schema: type[T]
     answer_schema: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if (secret := held((self.messages, self.answer_schema))) is not None:
+            raise SecretRecorded(secret.ref, "a model prompt")
 
 
 @final
@@ -104,6 +109,10 @@ class Judge[T](AsksModel):
     state: dict[str, Any]
     questions: dict[str, WireQuestion]
     response_schema: type[T]
+
+    def __post_init__(self) -> None:
+        if (secret := held((self.state, self.questions))) is not None:
+            raise SecretRecorded(secret.ref, "a model prompt")
 
 
 type ModelCall[T] = AskLLM[T] | Judge[T]

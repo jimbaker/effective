@@ -66,6 +66,11 @@ coding = [
 binary = [
     "psycopg-binary>=3.3",
 ]
+# The command line a config stands up (`effective.cli`): each flag one more layer over it. An extra,
+# so a consumer that runs workflows installs no argument parser.
+cli = [
+    "cyclopts>=5.3",
+]
 
 [dependency-groups]
 # What the race suites need beside the core, so `just race-free-threaded` installs exactly the
@@ -93,6 +98,7 @@ dev = [
     "effective[tui]",
     "effective[bridge]",
     "effective[judge]",
+    "effective[cli]",
     "pytest-randomly>=5.0.0",
     # Co-versioned with the `ast-grep-py` binding above; `scripts/whouses.py` shells to it.
     "ast-grep-cli>=0.45.3,<0.46",
