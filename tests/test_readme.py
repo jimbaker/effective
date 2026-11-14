@@ -122,3 +122,36 @@ def test_a_dropped_line_is_drift():
     assert slices_in_order(runs("def f():\n    a = 1\n...\n    return a + b\n"), source)
     assert not slices_in_order(runs("def f():\n    b = 2\n"), source)
     assert not slices_in_order(runs("    return a + b\n...\ndef f():\n"), source)
+
+
+OUTPUT_RE = re.compile(r"<!-- output: (\S+)#(\w+) -->\n(.*?)\n<!-- /output -->", re.S)
+FENCED_RE = re.compile(r"```\w*\n(.*)\n```", re.S)
+
+
+def printed_sections(example: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """What an example printed, by the section each `== name ==` line opens."""
+    found = re.findall(r"== (\w+) ==\n(.*?)(?=\n== |\Z)", run(example, monkeypatch), re.S)
+    return {name: body.rstrip("\n") for name, body in found}
+
+
+def test_each_output_block_is_what_its_example_prints(monkeypatch: pytest.MonkeyPatch):
+    shown = OUTPUT_RE.findall((ROOT / "README.md").read_text(encoding="utf-8"))
+    examples = {source.removeprefix("examples/") for source, _, _ in shown}
+    printed = {example: printed_sections(example, monkeypatch) for example in examples}
+    copied = {
+        (source, name): (match.group(1) if (match := FENCED_RE.fullmatch(body)) else body)
+        for source, name, body in shown
+    }
+    assert copied == {
+        (source, name): printed[source.removeprefix("examples/")][name]
+        for source, name, _ in shown
+    }
+    assert set(printed["configured_firm.py"]) == {name for _, name, _ in shown}
+
+
+def test_an_output_block_that_drifts_is_found():
+    page = "<!-- output: examples/x.py#a -->\n```text\nsaid\n```\n<!-- /output -->"
+    ((source, name, body),) = OUTPUT_RE.findall(page)
+    fenced = FENCED_RE.fullmatch(body)
+    assert fenced is not None
+    assert (source, name, fenced.group(1)) == ("examples/x.py", "a", "said")

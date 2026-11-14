@@ -43,3 +43,9 @@ name = "config_vectors"
 root = "ConfigVectors"
 # Emits the config combinator's conformance vectors, which tests/test_config_conformance.py runs
 # against effective.config.combinator (see ConfigVectors.lean, Effective/Config.lean).
+
+[[lean_exe]]
+name = "secret_vectors"
+root = "SecretVectors"
+# Emits the secret flow's conformance vectors, which tests/test_secret_conformance.py runs against
+# effective.config.secrets and a durable run (see SecretVectors.lean, Effective/Secrets.lean).

@@ -31,6 +31,8 @@ from enum import StrEnum
 from typing import Any, Literal, Protocol, assert_never
 from urllib.parse import urljoin
 
+from effective.config.secrets import Credentials, Secret, SecretRef
+
 from ..cases import Case
 from .port import (
     Applied,
@@ -174,18 +176,40 @@ class Transport(Protocol):
         ...
 
 
-class XmlRpc:
-    """Odoo's XML-RPC API, from the standard library."""
+ODOO_PASSWORD = SecretRef(scope="firm", name="odoo", purpose="erp")
+"""The Odoo user's password, as the firm's config names it."""
 
-    def __init__(self, url: str, db: str, user: str, password: str) -> None:
-        self.db, self.password = db, password
-        self.uid = xmlrpc.client.ServerProxy(urljoin(url, "/xmlrpc/2/common")).authenticate(
-            db, user, password, {}
-        )
+
+def environ_credentials(ref: SecretRef) -> Secret:
+    """The development provider: the Odoo password from `EFFECTIVE_ODOO_PASSWORD`, defaulting to
+    the one `just odoo-up` sets. It holds no other credential."""
+    if ref != ODOO_PASSWORD:
+        raise LookupError(ref.name)
+    return Secret(ref, os.environ.get("EFFECTIVE_ODOO_PASSWORD", "admin"))
+
+
+class XmlRpc:
+    """Odoo's XML-RPC API, from the standard library. The password is resolved through
+    `credentials` at each call that sends it, never held, and a refusal names the operation and
+    the fault's code or the error's type, since the server's text may echo what it was sent."""
+
+    def __init__(
+        self,
+        url: str,
+        db: str,
+        user: str,
+        credentials: Credentials,
+        password: SecretRef = ODOO_PASSWORD,
+    ) -> None:
+        self.db, self.user, self.credentials, self.password = db, user, credentials, password
+        self.common = xmlrpc.client.ServerProxy(urljoin(url, "/xmlrpc/2/common"))
         self.models = xmlrpc.client.ServerProxy(urljoin(url, "/xmlrpc/2/object"), allow_none=True)
+        self._uid: Any = None
 
     @classmethod
-    def from_env(cls) -> XmlRpc:
+    def from_env(
+        cls, credentials: Credentials = environ_credentials, password: SecretRef = ODOO_PASSWORD
+    ) -> XmlRpc:
         """The server whose origin `EFFECTIVE_ODOO_URL` names, defaulting to the pod `just odoo-up`
         starts. Odoo serves its API at the origin's root, so a path on the URL is dropped."""
         env = os.environ.get
@@ -193,19 +217,34 @@ class XmlRpc:
             env("EFFECTIVE_ODOO_URL", "http://127.0.0.1:18069"),
             env("EFFECTIVE_ODOO_DB", "spike"),
             env("EFFECTIVE_ODOO_USER", "admin"),
-            env("EFFECTIVE_ODOO_PASSWORD", "admin"),
+            credentials,
+            password,
         )
 
     def call(self, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
         try:
+            password = self.credentials(self.password).reveal()
+            if self._uid is None:
+                uid = self.common.authenticate(self.db, self.user, password, {})
+                if type(uid) is not int or isinstance(uid, bool):
+                    raise _NotAuthenticated
+                self._uid = uid
             return self.models.execute_kw(
-                self.db, self.uid, self.password, model, method, list(args), kwargs
+                self.db, self._uid, password, model, method, list(args), kwargs
             )
+        except _NotAuthenticated:
+            reason = "not authenticated"
         except xmlrpc.client.Fault as fault:
-            reason = (fault.faultString.strip().splitlines() or [""])[-1]
-            raise Unknown(f"{model}.{method}: {reason}") from fault
-        except (xmlrpc.client.Error, OSError) as error:
-            raise Unknown(f"{model}.{method}: {error}") from error
+            reason = fault.faultCode if type(fault.faultCode) is int else "malformed fault"
+        except Exception as error:
+            reason = type(error).__name__
+        # Raised outside the handler, so the refusal chains no exception the server's text rode in.
+        raise Unknown(f"{model}.{method}: {reason}")
+
+
+class _NotAuthenticated(Exception):
+    """The server did not accept the user and password; the call is refused, and the next one
+    tries again."""
 
 
 @dataclass(frozen=True)

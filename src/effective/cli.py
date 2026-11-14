@@ -99,6 +99,27 @@ def command[M: BaseModel](
     """A command for `effective.command.run`: its flags over `config`, resolved as `model`, then
     `run` on the result. `positional` names the declared names taken in order, and `aliases`
     maps a flag to the bindings it stands for."""
+    return configured(
+        config,
+        model,
+        lambda resolved, layered: run(resolved),
+        name=name,
+        positional=positional,
+        aliases=aliases,
+    )
+
+
+def configured[M: BaseModel](
+    config: Config,
+    model: type[M],
+    run: Callable[[M, Config], Said],
+    *,
+    name: str | None = None,
+    positional: Sequence[str] = (),
+    aliases: Mapping[str, Mapping[str, Value]] | None = None,
+) -> Callable[[Sequence[str]], Said]:
+    """`command`, with `run` given the layered config beside the model it resolves to, for a run
+    that admits the config's digest or prints its provenance."""
     aliases = dict(aliases or {})
     arguments = _checked(config, positional, aliases)
     options = [at for at in config.names() if at not in arguments]
@@ -135,7 +156,7 @@ def command[M: BaseModel](
             return Refusal(t"{refused}")
         except ValidationError as refused:
             return Refusal(t"{refused}")
-        return run(resolved)
+        return run(resolved, layered)
 
     entry.__signature__ = signature  # ty: ignore[unresolved-attribute]
     entry.__annotations__ = {p.name: p.annotation for p in signature.parameters.values()}

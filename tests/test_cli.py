@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, Field
 
-from effective.cli import FlagCollision, command
+from effective.cli import FlagCollision, command, configured
 from effective.command import Refusal, Report, run
 from effective.config.combinator import (
     FLOAT,
@@ -19,6 +19,7 @@ from effective.config.combinator import (
     declare,
     digest,
     given,
+    history,
     list_of,
     optional,
     over,
@@ -249,3 +250,15 @@ def test_show_names_every_layer_a_name_passed_through():
     profiled = over(given("erp", "scripted"), given("erp", "live"), layer="profile")
     layered = over(profiled, given("erp", "odoo"), layer="env")
     assert shown(layered, ["--erp", "x"])["erp"] == ['`"x"`', "cli", "profile, env"]
+
+
+def test_configured_hands_the_run_the_layered_config_beside_its_model():
+    class Books(BaseModel):
+        erp: str
+
+    seen = []
+    main = configured(given("erp", "scripted"), Books, lambda *both: seen.append(both))
+    main(["--erp", "odoo"])
+    ((resolved, layered),) = seen
+    assert resolved == Books(erp="odoo")
+    assert (layered.value("erp"), history(layered, "erp")) == ("odoo", ("cli",))

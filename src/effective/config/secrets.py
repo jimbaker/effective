@@ -113,10 +113,10 @@ class Credentials(Protocol):
 
 
 def held(value: Any) -> Secret | None:
-    """The first `Secret` inside `value`, through mappings (keys too), sequences, sets,
-    templates, pydantic models and dataclasses; `None` when it holds none. Each object is visited
-    once, so a cycle or a shared part costs one visit. Any other object is opaque: what it holds
-    is not looked at."""
+    """A `Secret` inside `value`, whichever the walk reaches first, through mappings (keys too),
+    sequences, sets, templates, pydantic models and dataclasses; `None` when it holds none. Each
+    object is visited once, so a cycle or a shared part costs one visit. Any other object is
+    opaque: what it holds is not looked at."""
     pending, seen = [value], set()
     while pending:
         item = pending.pop()

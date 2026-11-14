@@ -31,7 +31,8 @@ class Manifest(BaseModel):
     | `arm`       | the experiment arm the run was assigned to                    |
     | `code`      | the name its driver gives the firm's code and prompts         |
     | `models`    | the model behind each role                                    |
-    | `budget`    | the dollar cap on the run's spend; `None` for none            |"""
+    | `budget`    | the dollar cap on the run's spend; `None` for none            |
+    | `config`    | the digest of the config that stood the run up, if one did   |"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -43,6 +44,7 @@ class Manifest(BaseModel):
     code: str
     models: Mapping[str, str]
     budget: Decimal | None = None
+    config: str | None = None
 
     @property
     def case_digest(self) -> str:

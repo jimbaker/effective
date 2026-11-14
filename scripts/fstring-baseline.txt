@@ -688,7 +688,7 @@ src/examples/agent_firm/ar.py :: "the round's claim recorded plan , and its sett
 src/examples/agent_firm/ar.py :: 'the shortfall  is not in whole cents' :: raise -> structured exception
 src/examples/agent_firm/ar.py :: 'the statement of  reads as ' :: raise -> structured exception
 src/examples/agent_firm/critic.py :: 'the run ended ' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: '.: ' :: raise -> structured exception :: 2
+src/examples/agent_firm/erp/odoo.py :: '.: ' :: raise -> structured exception
 src/examples/agent_firm/erp/odoo.py :: 'k_' :: key -> Odoo's external-id grammar, which no processor owns: an `ir.model.data` name
 src/examples/agent_firm/erp/odoo.py :: 'key  names ' :: raise -> structured exception
 src/examples/agent_firm/erp/odoo.py :: 'key  was not claimed' :: raise -> structured exception

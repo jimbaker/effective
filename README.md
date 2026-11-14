@@ -314,6 +314,131 @@ customer to pay it. The general ledger the firm settles against in testing is Od
 digest-pinned under Podman: `just odoo-up`, then `just odoo-test` with `just pgt-up`. Without it,
 a scripted Odoo answers the same calls in memory.
 
+### Standing the firm up
+
+A run of the firm is stood up by a config: the case, whether the critic is engaged, the books, the
+model behind each role, who approves, the budget, and the Odoo password, which the config names by
+reference and the transport resolves at each call. `given` binds a name to a typed value,
+`both` joins parts that bind different names or agree, and `over` lays a named layer's values
+over a base that declares them; the command line's flags are one more layer, and the run admits
+the config's digest with its manifest. The whole config, `ODOO_PASSWORD` included, is in
+[`src/examples/agent_firm/__main__.py`](src/examples/agent_firm/__main__.py):
+
+<!-- source: src/examples/agent_firm/__main__.py -->
+```python
+FIRM = both(
+    given("case", "sla-cap"),
+    given("critic", True),
+    given("erp", "scripted"),
+    given("models.proposer", "scripted"),
+    given("models.critic", "scripted"),
+    given("approvers", [str(CONTROLLER)]),
+    given("budget", None, optional(FLOAT)),
+    given("odoo.password", ODOO_PASSWORD),
+)
+...
+NO_CRITIC = over(FIRM, given("critic", False), layer="no-critic")
+```
+
+`uv run python examples/configured_firm.py` runs it offline, with no keys, and prints what
+follows. First, the command and what the run did. The example fixes the run's id and abbreviates
+the approval's digest, which covers the settlement's claim key, minted afresh each run:
+
+<!-- output: examples/configured_firm.py#command -->
+```text
+$ python -m examples.agent_firm sla-cap
+asked:     1. [approve-credit] approve this settlement? {'invoice': 'INV-1001', 'amount': '1000.00', 'deducted': '3000.00'}
+approved:  govern:credit,with-critic;ledger;settle:main,INV-1001,PAY-5501 sha256-… by controller
+told:      {'invoice': 'INV-1001', 'credit': '1000.00'}
+told:      {'invoice': 'INV-1001', 'owed': '2000.00'}
+result:    {'landed': {'credit-memo': '10', 'apply-payment': None, 'apply-memo': None, 'notify': None, 'remind': None}}
+entry:     invoice 100000.00
+entry:     payment 97000.00
+entry:     credit-memo 1000.00
+owed:      2000.00 on INV-1001
+calls:     {'knowledge': 1, 'llm': 1, 'critic': 1, 'claimant': 1, 'erp': 3, 'notify': 1, 'remind': 1}
+```
+<!-- /output -->
+
+`over` records its layer in the history of each name it binds. Here it sets `critic` to `False`,
+so the digest, which identifies the config's values, changes too. Two parts that bind one name to
+two values are refused rather than ordered:
+
+<!-- output: examples/configured_firm.py#composition -->
+```text
+NO_CRITIC = over(FIRM, given("critic", False), layer="no-critic")
+history(NO_CRITIC, 'critic') -> ('no-critic',)
+digest(FIRM)      -> 93e9afd9be512fa9
+digest(NO_CRITIC) -> a5fb28507c69d5ae
+both(FIRM, given("critic", False)) -> Conflict: critic is True in one part and False in another
+```
+<!-- /output -->
+
+`--show` prints where each value came from and runs nothing; the password shows as its reference:
+
+<!-- output: examples/configured_firm.py#show -->
+$ python -m examples.agent_firm sla-cap --no-critic --show
+
+| name              | value                                                 | set by | over |
+| ----------------- | ----------------------------------------------------- | ------ | ---- |
+| `approvers`       | `["controller"]`                                      | base   |      |
+| `budget`          | `null`                                                | base   |      |
+| `case`            | `"sla-cap"`                                           | cli    |      |
+| `critic`          | `false`                                               | cli    |      |
+| `erp`             | `"scripted"`                                          | base   |      |
+| `models.critic`   | `"scripted"`                                          | base   |      |
+| `models.proposer` | `"scripted"`                                          | base   |      |
+| `odoo.password`   | `{"scope": "firm", "name": "odoo", "purpose": "erp"}` | base   |      |
+
+digest `a5fb28507c69d5ae`
+<!-- /output -->
+
+The run's tape, drawn by `effective.graph`: one node per recorded step, the ledger's rows as
+cylinders. The dashed steps are the ones only the critic's run takes: the critic's review, and the
+reminder of what is still owed, since without the critic the firm credits the whole deduction:
+
+<!-- output: examples/configured_firm.py#run -->
+```mermaid
+graph TD
+  n0["step;tool;knowledge:main"]
+  n1["gather:0,0;repair:explain;d:0;step;llm:explain"]
+  n2["repair:engage;d:0;step;llm:engage"]
+  n3["step;tool:claimant"]
+  n4(["ledger-read;settle:main,INV-1001,PAY-5501"])
+  n5[("ledger;approval-asked:credit,run;ledger;settle:main,INV-1001,PAY-5501")]
+  n6[("ledger;approval-ruled:credit,run;ledger;settle:main,INV-1001,PAY-5501")]
+  n7[("ledger;settle:main,INV-1001,PAY-5501")]
+  n8["step;tool:credit-memo"]
+  n9["step;tool:apply-payment"]
+  n10["step;tool:apply-memo"]
+  n11["step;tool:notify"]
+  n12["retry:remind;d:0;step;tool:remind"]
+  n13[("ledger;settlement-ended:main,INV-1001,PAY-5501")]
+  n0 --> n1
+  n1 --> n2
+  n2 --> n3
+  n3 --> n4
+  n4 --> n5
+  n5 --> n6
+  n6 --> n7
+  n7 --> n8
+  n8 --> n9
+  n9 --> n10
+  n10 --> n11
+  n11 --> n12
+  n12 --> n13
+  classDef critic stroke-width:3px,stroke-dasharray:4 2
+  class n2,n12 critic
+```
+<!-- /output -->
+
+<!-- output: examples/configured_firm.py#outcome -->
+| run | credit memo | still owed |
+|---|---|---|
+| the critic | 1000.00 | 2000.00 |
+| no critic | 3000.00 | 0.00 |
+<!-- /output -->
+
 ## Learn more
 
 | read | for |
