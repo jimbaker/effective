@@ -1151,6 +1151,50 @@ def to_interleaving(ops: Sequence[Interleaved]) -> str:
     return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class Link:
+    """One revision of a chain: its title, and the facts it records, in order."""
+
+    title: str
+    facts: tuple[tuple[str, str], ...] = ()
+
+
+def to_chain(links: Sequence[Link], *, direction: str = "LR") -> str:
+    """Render a chain of revisions as a Mermaid flowchart: one node per link in the order given,
+    titled and listing its facts, each followed by the next. A label shows its text as written:
+    the characters Mermaid would read as markup or as an entity are written as entities."""
+    lines = [_flow(t"graph {direction}")]
+    for i, link in enumerate(links):
+        label = (t"{link.title}", *(t"{name}: {value}" for name, value in link.facts))
+        lines.append(_flow(t'  c{i}["{label}"]'))
+    lines += [_flow(t"  c{i - 1} --> c{i}") for i in range(1, len(links))]
+    return "\n".join(lines)
+
+
+_FLOW_TEXT = str.maketrans(
+    {"#": "#35;", '"': "#quot;", "<": "#lt;", ">": "#gt;", "&": "#amp;", "\n": "<br/>", "\r": ""}
+)
+"""A flowchart label's text as Mermaid entities: `#` first among them, since it opens one."""
+
+
+def _flow(template: Template) -> str:
+    """One statement of a flowchart: the static text as written, and each hole's text as
+    entities (`_FLOW_TEXT`). A tuple of templates in a hole is a label's lines, each rendered
+    the same way, one to a line."""
+    parts = []
+    for item in template:
+        match item:
+            case str() as text:
+                parts.append(text)
+            case Interpolation(value=tuple() as lines):
+                parts.append("<br/>".join(_flow(line) for line in lines))
+            case Interpolation(value=value):
+                parts.append(str(value).translate(_FLOW_TEXT))
+            case unreachable:
+                assert_never(unreachable)
+    return "".join(parts)
+
+
 def _branch(key: str, drawn: frozenset[tuple[str, ...]] = frozenset()) -> tuple[str, ...]:
     """The branch frames `key` ran under. A branch's await carries them at the head of its
     address, inside the await arm; an authored name can spell a branch frame too, so frames
@@ -1302,6 +1346,7 @@ __all__ = [
     "Edge",
     "FoldedLevel",
     "Interleaved",
+    "Link",
     "Node",
     "RunGraph",
     "axes",
@@ -1317,6 +1362,7 @@ __all__ = [
     "regroup",
     "restrict",
     "summarize",
+    "to_chain",
     "to_interleaving",
     "to_mermaid",
     "to_text",

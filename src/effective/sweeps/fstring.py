@@ -70,6 +70,9 @@ DESIGNATED: frozenset[tuple[str, str]] = frozenset(
         ("src/effective/keys/registry.py", "_render_term"),
         # the channel processor's data fence: the tag is chosen before these bytes are composed
         ("src/effective/channels.py", "_fenced"),
+        # the flowchart processor: each hole is escaped as a label before the statement is joined,
+        # and a label's lines are statements it rendered already
+        ("src/effective/graph/view.py", "_flow"),
         # the judgment processor: `battery` has decided which hole and which element before these
         # render a question's name, its instructions, and a state path in the context
         ("src/effective/judgment.py", "_element"),
