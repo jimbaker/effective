@@ -3,7 +3,9 @@
 A workflow's graph exists only as a projection of what ran. This module is that projection, as
 data and as Mermaid. It is a **pure function of recorded op keys**, importing the standard
 library and `effective.keys` alone: a caller hands it the key sequence a reader produced
-(`effective.checkpoints.keys(read_sqlite_task(...))`) and gets nodes and edges back.
+(`effective.checkpoints.keys(read_sqlite_task(...))`) and gets nodes and edges back. One view
+takes ops instead: `to_interleaving` draws several tasks' ops in an order its caller supplies,
+since separate runs record no order among themselves.
 
 **The trace is a product space, and a view is a projection that drops an axis**: a 2D
 projection of a 3D space, one dimension being time. A node's name carries a program
@@ -1123,6 +1125,32 @@ def to_sequence(graph: RunGraph) -> str:
     return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class Interleaved:
+    """One op of an interleaving: the task that ran it, what it asked, and what the world answered,
+    when the drawing shows an answer."""
+
+    task: str
+    label: str
+    answer: str | None = None
+
+
+def to_interleaving(ops: Sequence[Interleaved]) -> str:
+    """Render task operations in the order the caller supplies. Tasks appear in first-use order,
+    each as its own participant named by its task; each supplied answer follows its operation."""
+    tasks = list(dict.fromkeys(op.task for op in ops))
+    lanes = {task: _statement(t"t{i}") for i, task in enumerate(tasks, 1)}
+    lines = [_statement(t"sequenceDiagram")]
+    lines += [_statement(t"  participant {lanes[task]} as {task}") for task in tasks]
+    lines.append(_statement(t"  participant world"))
+    for op in ops:
+        lane = lanes[op.task]
+        lines.append(_statement(t"  {lane}->>world: {op.label}"))
+        if op.answer is not None:
+            lines.append(_statement(t"  world-->>{lane}: {op.answer}"))
+    return "\n".join(lines)
+
+
 def _branch(key: str, drawn: frozenset[tuple[str, ...]] = frozenset()) -> tuple[str, ...]:
     """The branch frames `key` ran under. A branch's await carries them at the head of its
     address, inside the await arm; an authored name can spell a branch frame too, so frames
@@ -1273,6 +1301,7 @@ __all__ = [
     "Collision",
     "Edge",
     "FoldedLevel",
+    "Interleaved",
     "Node",
     "RunGraph",
     "axes",
@@ -1288,6 +1317,7 @@ __all__ = [
     "regroup",
     "restrict",
     "summarize",
+    "to_interleaving",
     "to_mermaid",
     "to_text",
 ]

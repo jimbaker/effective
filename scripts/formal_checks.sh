@@ -14,6 +14,10 @@ FORMAL_COUNTEREXAMPLE='Found an issue'
 
 # Checks that must PASS. One quint invocation each, argv-style.
 FORMAL_CHECKS=(
+    # The agent firm's shared cap: two claims on one entitlement post at most it, over the
+    # complete state graph, at the paper's figures and at another entitlement.
+    "verify sla_cap.qnt --main=sla_cap_paper --invariant=capHolds --backend=tlc"
+    "verify sla_cap.qnt --main=sla_cap_seven --invariant=capHolds --backend=tlc"
     "verify effective.qnt --invariant=ledgerNodup --max-steps=14"
     "verify gather.qnt --invariant=total --max-steps=16"
     "verify gather.qnt --invariant=awaitHonored --max-steps=16 --backend=tlc"
@@ -61,6 +65,10 @@ FORMAL_CHECKS=(
 # | a strongest reading   | a property a document could be read to claim, and the run that   |
 # |                       | breaks it                                                        |
 FORMAL_EXPECT_VIOLATION=(
+    "sla_cap.qnt|--main=sla_cap_paper --invariant=neverStale --backend=tlc|a claim finds its revision held and retries"
+    "sla_cap.qnt|--main=sla_cap_paper --invariant=neverBothDone --backend=tlc|both claims run to an end"
+    "sla_cap.qnt|--main=sla_cap_seven --invariant=neverStale --backend=tlc|a claim on another entitlement retries"
+    "sla_cap.qnt|--main=sla_cap_seven --invariant=neverBothDone --backend=tlc|both claims on another entitlement end"
     "effective.qnt|--invariant=neverFinished --max-steps=14|a workflow runs to its end"
     "budget_confluence.qnt|--invariant=neverAtTerminal --max-steps=8|a schedule drains every branch"
     "gather.qnt|--temporal=nonVacuityWitness --max-steps=14 --backend=tlc|gather fairness is satisfiable"
@@ -111,6 +119,11 @@ FORMAL_EXPECT_VIOLATION=(
 # each of these reproduces a bug the project actually hit or deliberately rejected.
 # Format: file | sed-from | sed-to | args | what must break
 FORMAL_TEETH=(
+    # Without the claim on a credit's revision, two claims post above the entitlement: the
+    # counterexample `formal/quint/sla_cap_unguarded.trace.txt` holds, replayed on the code by
+    # tests/test_agent_firm_cap_schedules.py.
+    "sla_cap.qnt|design = { atomic: true }|design = { atomic: false }|--main=sla_cap_paper --invariant=capHolds --backend=tlc|two claims post above the entitlement without the guard"
+    "sla_cap.qnt|design = { atomic: true }|design = { atomic: false }|--main=sla_cap_seven --invariant=capHolds --backend=tlc|two claims post above another entitlement without the guard"
     # The shared-meter design MUST violate confluence: the machine-checked "the lock is not
     # enough". Lean's shared_gate_order_dependent is the kernel-checked sibling.
     "budget_confluence.qnt|sharedMeter: bool = false|sharedMeter: bool = true|--invariant=confluent --max-steps=8|Model S must violate confluence"

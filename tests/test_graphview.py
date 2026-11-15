@@ -27,6 +27,7 @@ from effective.graph.view import (
     STATE_PRIORITY,
     Edge,
     FoldedLevel,
+    Interleaved,
     Node,
     RunGraph,
     bare_name,
@@ -40,6 +41,7 @@ from effective.graph.view import (
     project,
     strip_branches,
     summarize,
+    to_interleaving,
     to_mermaid,
     to_text,
 )
@@ -1853,3 +1855,40 @@ def test_a_folded_node_holds_no_one_level():
     (folded,) = fold_cycles(from_keys("r", ["d:0;step;tool:a", "d:1;step;tool:a"])).nodes
     with pytest.raises(FoldedLevel, match="read its members"):
         levels_of(folded)
+
+
+def test_an_interleaving_draws_each_tasks_op_in_the_schedules_order_and_the_worlds_answer():
+    """Two tasks a schedule interleaved: each op a message from its task's lane, in the order
+    given, and the world's answer where it gave one, escaped as a key is."""
+    out = to_interleaving(
+        [
+            Interleaved("a", "read the chain", None),
+            Interleaved("b", "read the chain", None),
+            Interleaved("a", "claim rev 1", "landed"),
+            Interleaved("b", "claim rev 1", "held; stale #1"),
+        ]
+    )
+    assert out.splitlines() == [
+        "sequenceDiagram",
+        "  participant t1 as a",
+        "  participant t2 as b",
+        "  participant world",
+        "  t1->>world: read the chain",
+        "  t2->>world: read the chain",
+        "  t1->>world: claim rev 1",
+        "  world-->>t1: landed",
+        "  t2->>world: claim rev 1",
+        "  world-->>t2: held#59; stale #35;1",
+    ]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [("world", "a"), ("a:billing", "a"), ("a->>b", "a"), ("a\nb", "a b")],
+    ids=["the world's own name", "a colon", "an arrow", "two names alike once flattened"],
+)
+def test_each_task_is_its_own_lane_whatever_its_name(names):
+    out = to_interleaving([Interleaved(name, "read") for name in names])
+    senders = [line.strip().split("->>")[0] for line in out.splitlines() if "->>world" in line]
+    assert senders == ["t1", "t2"]
+    assert out.count("participant world") == 1

@@ -219,14 +219,16 @@ formal-vectors:
       && lake exe config_vectors 2>/dev/null) > formal/config_vectors.json
     (cd formal/lean && lake build secret_vectors >/dev/null 2>&1 \
       && lake exe secret_vectors 2>/dev/null) > formal/secret_vectors.json
-    echo "formal-vectors: regenerated formal/{enforce,decide,govern,retry,config,secret}_vectors.json"
+    (cd formal/lean && lake build firm_vectors >/dev/null 2>&1 \
+      && lake exe firm_vectors 2>/dev/null) > formal/firm_vectors.json
+    echo "formal-vectors: regenerated formal/{enforce,decide,govern,retry,config,secret,firm}_vectors.json"
 
 # The committed conformance vectors are the ones the Lean models emit now
 formal-vectors-check:
     #!/usr/bin/env bash
     set -eo pipefail
     export PATH="$HOME/.elan/bin:$PATH"
-    for name in enforce decide govern retry config secret; do
+    for name in enforce decide govern retry config secret firm; do
       (cd formal/lean && lake build "${name}_vectors" >/dev/null 2>&1 && lake exe "${name}_vectors" 2>/dev/null) \
         | diff -u "formal/${name}_vectors.json" - \
         || { echo "formal/${name}_vectors.json is stale: run just formal-vectors" >&2; exit 1; }

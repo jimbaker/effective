@@ -1,7 +1,7 @@
 name = "effective"
 version = "0.1.0"
 keywords = ["math"]
-defaultTargets = ["Effective"]
+defaultTargets = ["Effective", "AgentFirm"]
 
 [leanOptions]
 pp.unicode.fun = true # pretty-prints `fun a ↦ b`
@@ -16,6 +16,9 @@ rev = "v4.33.1"
 
 [[lean_lib]]
 name = "Effective"
+
+[[lean_lib]]
+name = "AgentFirm"
 
 [[lean_exe]]
 name = "enforce_vectors"
@@ -49,3 +52,9 @@ name = "secret_vectors"
 root = "SecretVectors"
 # Emits the secret flow's conformance vectors, which tests/test_secret_conformance.py runs against
 # effective.config.secrets and a durable run (see SecretVectors.lean, Effective/Secrets.lean).
+
+[[lean_exe]]
+name = "firm_vectors"
+root = "FirmVectors"
+# Emits the agent firm's conformance vectors, which tests/test_agent_firm_contract.py and the firm's
+# other suites run against examples.agent_firm (see FirmVectors.lean, AgentFirm/).
