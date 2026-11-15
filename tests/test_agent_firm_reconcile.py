@@ -43,7 +43,7 @@ def test_the_clean_payment_matches_and_each_short_payment_is_explained(backend):
     assert snapshot.result == {
         "matched": ["clean"],
         "exceptions": {
-            "sla-cap": [["paid-in-full"], "short by 3000.00"],
+            "sla-cap": [["paid-in-full"], "short by 30000.00"],
             "discount": [["paid-in-full"], "short by 400.00"],
         },
     }

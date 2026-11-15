@@ -9,10 +9,10 @@ instrument, never complementarity.
 | property                     | what holds                                                    |
 |------------------------------|---------------------------------------------------------------|
 | no interaction               | a null world, where no model reads the rule, measures none    |
-| additive effects             | the rule and the critic each taking $1,000 off measures none  |
+| additive effects             | the rule and the critic each taking $6,000 off measures none  |
 | swapped labels flip the sign | labeling the snapshot without the rule treated flips the sign |
 | a missing outcome is refused | a dropped, doubled or stray outcome is refused, and named     |
-| read off the books           | an interaction reads 0 off completion, $2,000 off the books   |
+| read off the books           | an interaction reads 0 off completion, $18,000 off the books  |
 """
 
 from collections.abc import Callable
@@ -47,11 +47,11 @@ def _world(proposes: Credit, critiques: Credit):
 
     def proposer(op: Any) -> Any:
         credit = proposes("POL-SLA-1" in str(op.messages))
-        return Proposal(credit=Decimal(credit), rationale="r", cites=("CRM-2207",))
+        return Proposal(credit=Decimal(credit), rationale="r", cites=("CRM-BOB-0926",))
 
     def critic(op: Any) -> tuple[Any, Usage]:
         credit = critiques("POL-SLA-1" in str(op.messages))
-        critique = {"verdict": "revise", "credit": str(credit), "cites": ["MSA-NW-2025"]}
+        critique = {"verdict": "revise", "credit": str(credit), "cites": ["MSA-BOB"]}
         return CritiqueWire.model_validate(critique | {"reason": "r"}), Usage()
 
     firm.world.llm, firm.world.critic = proposer, critic
@@ -59,9 +59,9 @@ def _world(proposes: Credit, critiques: Credit):
 
 
 WORLDS: dict[str, tuple[Credit, Credit]] = {
-    "null": (lambda ruled: 3000, lambda ruled: 1000),
-    "additive": (lambda ruled: 2000 if ruled else 3000, lambda ruled: 1000 if ruled else 2000),
-    "interacting": (lambda ruled: 3000, lambda ruled: 1000 if ruled else 3000),
+    "null": (lambda ruled: 30000, lambda ruled: 12000),
+    "additive": (lambda ruled: 24000 if ruled else 30000, lambda ruled: 18000 if ruled else 24000),
+    "interacting": (lambda ruled: 30000, lambda ruled: 12000 if ruled else 30000),
 }
 """Each world's proposer and critic, as the credit each answers with the rule in hand or not."""
 
@@ -91,8 +91,8 @@ def test_an_interacting_world(backend):
     arms = _arms(backend, "interacting")
     books = [(admission, y) for admission, _, y, _ in arms]
     completed = [(admission, Decimal(done)) for admission, _, _, done in arms]
-    assert interaction(books, KNOWN, RULED) == Decimal(2000)
-    assert interaction(books, RULED, KNOWN) == Decimal(-2000)
+    assert interaction(books, KNOWN, RULED) == Decimal(18000)
+    assert interaction(books, RULED, KNOWN) == Decimal(-18000)
     assert interaction(completed, KNOWN, RULED) == 0
     with pytest.raises(ValueError, match="no outcome"):
         interaction(books[1:], KNOWN, RULED)

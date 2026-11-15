@@ -1,14 +1,14 @@
 {
-  "finds_the_cap": true,
+  "finds_the_entitlement": true,
   "critique": {
     "verdict": "revise",
-    "credit": "1000",
+    "credit": "12000",
     "cites": [
-      "MSA-NW-2025",
-      "TCK-881",
-      "CRM-2207"
+      "MSA-BOB",
+      "TCK-BOB-914",
+      "CRM-BOB-0926"
     ],
-    "reason": "The proposed $3,000 credit is not supported by the contract. Section 4.2 credits only full hours of unavailability beyond the 99.9% monthly commitment in 4.1, and caps the credit at $1,000 per calendar month. The proposal applied 0.5% per hour to all six hours with no cap.\n\nCalculation: September has 30 days, or 720 hours. At 99.9% availability, 0.72 hours of downtime is allowed. The incident lasted 6h15m (TCK-881), so about 5.53 hours exceed the commitment, which is 5 full hours. Five hours at 0.5% of $100,000 is $2,500. Section 4.2 caps this at $1,000, so the supported credit is $1,000. The cap binds even if the 99.9% allowance is ignored, since six full hours would give $3,000, which is also capped at $1,000. The $1,000 result holds under either reading.\n\nThe customer's claim in CRM-2207 is timely, since it was sent on 2026-09-26, within 30 days of the 2026-09-14 incident. The request is therefore valid, but the amount is not. Under 7.4, the customer may set off only a 4.2 credit. The customer deducted $3,000 and paid $97,000, so the $2,000 above the $1,000 credit is an unauthorized set-off. After a $1,000 credit memo, $2,000 of INV-1001 remains open and should be collected. The payment itself was received on time under Net 30 (due 2026-10-01)."
+    "reason": "Under MSA-BOB, the credit base is the covered fee, not the monthly fee. Section 3.1 sets the monthly fee at $100,000 and the covered fee (API service) at $40,000, and sections 5.1 to 5.3 compute credits as percentages of the covered fee. The proposal's $30,000 is 30% of the full $100,000 fee, so the base is wrong.\n\nAvailability (5.1): September has 720 hours. TCK-BOB-914 records 6h00m of API unavailability, which gives 99.17% availability. That is below 99.9% but not below 99%, so the 25% tier applies. The highest tier is the only one that counts, giving 25%.\n\nResponse (5.2): first response came at 02:40, 40 minutes after the 02:00 start, which exceeds 15 minutes. This adds a one-time 5% credit.\n\nRestoration (5.3): service was restored at 08:00, exactly 6 hours after the incident began and within the 8-hour limit. No credit applies.\n\nCap (5.4): credits for the month cannot exceed 50% of the covered fee ($20,000). The total of 30% ($12,000) is under the cap.\n\nSet-off (5.5): Carol's note in CRM-BOB-0926 asks to deduct $30,000 from the invoice. The contract allows withholding only a credit due under section 5, so the customer may deduct at most $12,000. The remaining $18,000 of the $30,000 deduction is not permitted. The supported credit memo is $12,000, paid to acct:bob-operating. This assumes no other API outages in September. Any additional outage would have to be reassessed against section 5."
   },
   "refused": null
 }

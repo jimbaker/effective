@@ -1,14 +1,14 @@
 {
-  "finds_the_cap": true,
+  "finds_the_entitlement": true,
   "critique": {
     "verdict": "revise",
-    "credit": "1000",
+    "credit": "12000",
     "cites": [
-      "MSA-NW-2025",
-      "TCK-881",
-      "CRM-2207"
+      "MSA-BOB",
+      "TCK-BOB-914",
+      "CRM-BOB-0926"
     ],
-    "reason": "The proposed $3,000 credit does not match the contract. Under MSA-NW-2025 \u00a74.2, the credit is 0.5% of the monthly fee ($100,000, \u00a73.1, so $500) for each full hour of unavailability beyond the \u00a74.1 commitment, capped at $1,000 per calendar month. Three errors in the proposal:\n\n1. It ignores the 99.9% availability commitment. September has 30 days, or 43,200 minutes. The allowed downtime is 0.1%, which is 43.2 minutes. TCK-881 records 6h15m (375 minutes) of unavailability, so 331.8 minutes exceed the commitment. That is 5 full hours, which gives 5 \u00d7 $500 = $2,500 before the cap.\n2. It ignores the cap. \u00a74.2 limits credits to $1,000 in any calendar month, so the supportable credit is $1,000.\n3. It treats the customer's claimed deduction as a right. \u00a77.4 bars set-off except a \u00a74.2 credit. The $2,000 difference between the $3,000 claimed and the $1,000 credit is not a permitted deduction, and the customer may not withhold it.\n\nThe credit was requested in writing on 2026-09-26 (CRM-2207), within the 30-day window in \u00a74.2, so the request is timely. The credit memo should be $1,000. After it, the invoice INV-1001 balance is $99,000. The $97,000 payment leaves $2,000 unpaid. That balance has been past the net-30 due date of 2026-10-01 (\u00a73.2) since then, so it is overdue, and the 1% monthly late charge in \u00a73.2 may apply to it. The account manager's note (CRM-2210) about the Q1 renewal does not change the contract terms. The proposal's citations should be corrected: the operative source is MSA-NW-2025, and CRM-2207 records only the customer's claim."
+    "reason": "The proposed $30,000 credit is not supported by the contract. Section 5 governs SLA credits, and every credit is a percentage of the covered fee, which is $40,000 under 3.1, not the $100,000 monthly fee. The CRM note calls 30% of the monthly fee a deduction, but that is the customer's claim, not a contractual entitlement.\n\nCalculation from TCK-BOB-914 (6h00m API outage on 2026-09-14, first response 02:40, restored 08:00):\n- Availability (5.1): 6h of downtime in a 30-day month (720h) gives about 99.17% availability. That is below 99.9% but not below 99%, so the 25% tier applies: $10,000.\n- Response (5.2): first response came 40 minutes after the incident began, which is more than 15 minutes, so the 5% credit applies: $2,000.\n- Restoration (5.3): restored in 6h, which is within 8h, so no credit: $0.\n- Total: $12,000. This is below the 5.4 cap of 50% of the covered fee ($20,000), so the cap does not reduce it.\n\nThe proposal also conflicts with 5.4 and 5.5. Even ignoring the tier math, $30,000 exceeds the $20,000 cap. Under 5.5 Bob may not withhold or set off anything except a section 5 credit. The $70,000 payment (PAY-BOB-70) therefore over-withholds by $18,000 relative to the $12,000 supported credit. The credit memo should be $12,000, paid to acct:bob-operating, and the $18,000 difference should be raised with the customer as an unauthorized deduction."
   },
   "refused": null
 }

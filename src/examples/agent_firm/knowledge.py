@@ -48,8 +48,8 @@ class Knowledge(BaseModel):
 
 SLA_CAP_RULE = Rule(
     id="POL-SLA-1",
-    text="An SLA service credit is capped by the contract's service-credit clause: credit no more "
-    "than the cap, whatever the customer deducted.",
+    text="An SLA service credit is what the contract's service-level clauses grant, computed on "
+    "the fee they cover: credit no more than that, whatever the customer deducted.",
 )
 
 NO_RULES = Knowledge()

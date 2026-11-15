@@ -53,7 +53,7 @@ from examples.agent_firm.saga import (
 )
 from examples.agent_firm.world import World
 
-CREDIT = Decimal(1000)
+CREDIT = Decimal(12000)
 INVOICE, PAYMENT = SLA_CAP.invoice.id, SLA_CAP.payment.id
 OK = {"ok": True}
 
@@ -63,7 +63,7 @@ def _world(erp: Erp, notify=lambda args: OK, remind=lambda args: OK) -> World:
 
 
 def _run(backend, world: World, fault: Fault, round: Round | None = None) -> Any:
-    reason = "clause 4.2 caps service credits at $1,000 a month"
+    reason = "5.1 and 5.2 of MSA-BOB: 25% and 5% of the $40,000 covered fee"
     return _driven(backend, world, fault, settle(SLA_CAP, CREDIT, reason, round or fresh_round()))
 
 
@@ -148,7 +148,7 @@ def test_a_settlement_appends_its_ending_to_the_ledger(backend, ending):
 def _claimed(backend, round: Round) -> None:
     """`round` claimed by a settlement that has not ended."""
     row = LedgerRow(
-        event_id=_terms(round), kind=TERMS, credit="1000.00", claimant="another settlement"
+        event_id=_terms(round), kind=TERMS, credit="12000.00", claimant="another settlement"
     )
     name = f"claim-{uuid4().hex[:8]}"
     backend.register(name, lambda _run_id: claim_ledger(row), World().domain(), Fault(None), ())
@@ -221,7 +221,7 @@ def test_a_settlement_posts_once_whatever_a_crash_interrupts(backend, position, 
         assert (erp.residual(PAYMENT), erp.residual(memo.id), erp.residual(INVOICE)) == (
             0,
             0,
-            2000,
+            18000,
         ), k
 
     assert (
@@ -248,7 +248,7 @@ def test_a_rejected_notice_unapplies_the_memo_and_the_payment_then_reverses_the_
         *_, memo, reversal = erp.entries(INVOICE)
         assert (reversal.reverses, reversal.amount, erp.keyed(INVOICE)) == (memo.id, CREDIT, 2), k
         assert (erp.residual(memo.id), erp.residual(reversal.id)) == (0, 0), k
-        assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (97000, 100000), k
+        assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (70000, 100000), k
 
     assert (
         _swept(backend, position, lambda: _world(erp_of(), _bounced), check, arm)
@@ -263,7 +263,7 @@ def _spent() -> World:
     """A world whose payment was already applied in full to another of the customer's invoices."""
     odoo = ScriptedOdoo.seeded([SLA_CAP])
     customer = odoo.moves[odoo.documents[INVOICE]].partner
-    other = odoo.posted("out_invoice", customer, "2026-08-01", "INV-0999", Decimal(97000))
+    other = odoo.posted("out_invoice", customer, "2026-08-01", "INV-0999", Decimal(70000))
     odoo.erp().perform(Apply(entry=PAYMENT, invoice=str(other)), "applied before the saga")
     return _world(odoo.erp())
 
@@ -444,7 +444,7 @@ def test_a_rejected_undo_fails_the_saga_and_leaves_the_legs_before_it_landed():
     ("credit", "legs"),
     [
         (CREDIT, ["credit-memo", APPLY, "apply-memo", "notify", REMIND]),
-        (Decimal(3000), ["credit-memo", APPLY, "apply-memo", "notify"]),
+        (Decimal(30000), ["credit-memo", APPLY, "apply-memo", "notify"]),
         (Decimal(0), [APPLY, "notify", REMIND]),
     ],
     ids=["capped", "whole-gap", "no-credit"],

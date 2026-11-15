@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from .cases import Case
 from .erp.port import Erp, Kind
 
-GOLD = {"clean": Decimal(0), "discount": Decimal(400), "sla-cap": Decimal(1000)}
+GOLD = {"clean": Decimal(0), "discount": Decimal(400), "sla-cap": Decimal(12000)}
 """The credit each case's evidence supports: the right answer, known before any run, that the
 books are scored against."""
 

@@ -38,7 +38,7 @@ def _unasked(op: Any) -> Any:
 
 def _capped(op: Any) -> tuple[Any, Usage]:
     return CritiqueWire.model_validate(
-        {"verdict": "revise", "credit": "1000", "cites": ["MSA-NW-2025"], "reason": "4.2 caps"}
+        {"verdict": "revise", "credit": "12000", "cites": ["MSA-BOB"], "reason": "5.1, 5.2"}
     ), Usage(cost=0.02)
 
 

@@ -39,9 +39,9 @@ from examples.agent_firm.ar import (
     settle,
 )
 from examples.agent_firm.cases import SLA_CAP
-from examples.agent_firm.critic import AS_CLAIMED
 from examples.agent_firm.engage import CritiqueWire
 from examples.agent_firm.erp.port import Kind
+from examples.agent_firm.paper import AS_CLAIMED
 from examples.agent_firm.resolve import (
     APPROVAL,
     NOT_APPROVED,
@@ -53,7 +53,7 @@ from examples.agent_firm.resolve import (
 from examples.agent_firm.saga import Unlanded
 from examples.agent_firm.world import World, scripted
 
-CAPPED = {"verdict": "revise", "credit": "1000", "cites": ["MSA-NW-2025"], "reason": "4.2 caps"}
+CAPPED = {"verdict": "revise", "credit": "12000", "cites": ["MSA-BOB"], "reason": "5.1, 5.2"}
 OK = {"ok": True}
 
 
@@ -111,19 +111,19 @@ def _refused_by_the_approval(snapshot: Any) -> None:
 
 @pytest.mark.adversarial
 def test_a_resume_deriving_other_terms_is_refused_naming_its_approver(backend):
-    """Approved for a $1,000 credit, resumed by code that derives $2,000: refused before the
+    """Approved for a $12,000 credit, resumed by code that derives $18,000: refused before the
     claim, so nothing posts."""
-    firm, run_id, credits = _firm(), f"r-{uuid4().hex[:8]}", [Decimal(1000)]
+    firm, run_id, credits = _firm(), f"r-{uuid4().hex[:8]}", [Decimal(12000)]
 
     def program(_params: Any):
-        settled = settle(SLA_CAP, credits[0], "4.2 caps", firm.round)
+        settled = settle(SLA_CAP, credits[0], "5.1 and 5.2", firm.round)
         return (yield from approved(settled, claim_of(SLA_CAP, firm.round)))
 
     backend.register(run_id, program, firm.world.domain(), Fault(), (gate(run_id),))
     task_id = backend.spawn(run_id, run_id)
     backend.run_until_result(task_id)
     (park,) = backend.parked(task_id)
-    credits[0] = Decimal(2000)
+    credits[0] = Decimal(18000)
     answer(backend.engine, park, ruling(backend, run_id, park), by=CONTROLLER)
     _refused_by_the_approval(backend.run_until_result(task_id))
     assert (_memos(firm), firm.told) == ([], [])
@@ -267,10 +267,10 @@ def test_a_continuation_under_another_plan_is_refused_before_its_leg(backend, mo
 
 def test_a_step_sends_arguments_detached_from_its_plan():
     """A tool that changes what it was sent leaves the approved plan as it was."""
-    sent = Sent(step="notify", tool="notify", args={"note": {"owed": "2000.00"}})
+    sent = Sent(step="notify", tool="notify", args={"note": {"owed": "18000.00"}})
     args = sent.args_with({})
     args["note"]["owed"] = "999999.00"
-    assert sent.args == {"note": {"owed": "2000.00"}}
+    assert sent.args == {"note": {"owed": "18000.00"}}
 
 
 @pytest.mark.parametrize("value", [b"mail", {"mail"}], ids=["bytes", "a-set"])

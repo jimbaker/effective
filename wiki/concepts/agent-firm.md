@@ -87,8 +87,8 @@ sequenceDiagram
     end
 ```
 
-A ruling on another effect is refused before the policy reads its decision, so an approval of $500
-cannot release a claim of $1,000, and an approval of one plan cannot release another. The ruler is
+A ruling on another effect is refused before the policy reads its decision, so an approval of $5,000
+cannot release a claim of $12,000, and an approval of one plan cannot release another. The ruler is
 a name the answering surface asserts, and authenticating it is the host's. The
 binding's law is on [concepts/authority](authority.md).
 
@@ -105,13 +105,13 @@ unapplied from the invoice before it is reversed.
 | compensated | a leg was rejected | every posted entry; the memo matched to its reversal, the payment unapplied | the next round resolves the case again |
 | unlanded | a retriable leg ran out of attempts | what landed before it | the next pass continues the leg under the round's keys |
 
-The residuals on the `sla-cap` case: $100,000 invoiced, $97,000 paid, $3,000 deducted, and a
-$1,000 credit, the contract's cap on an outage credit.
+The residuals on the `sla-cap` case: $100,000 invoiced, $70,000 paid, $30,000 deducted, and a
+$12,000 credit, what Bob's company's contract grants for the outage.
 
 | entry | after a completed settlement | after a compensated one |
 |---|---|---|
-| invoice | $2,000 owed | $100,000 owed |
-| payment | $0 unapplied | $97,000 unapplied |
+| invoice | $18,000 owed | $100,000 owed |
+| payment | $0 unapplied | $70,000 unapplied |
 | credit memo | $0 | $0, matched to its reversal |
 | reversal | | $0 |
 
@@ -277,7 +277,7 @@ protocol.
 | crash-safe settlement | a settlement posts one memo and applies it and the payment once, so the invoice owes the gap less the credit: at every durable crash point on both engines against the scripted ERP; through adapter faults around each write and in an unbroken durable run against live Odoo | `tests/test_agent_firm_saga.py`, `tests/test_agent_firm_resolve.py`, `tests/test_agent_firm_erp_port.py` |
 | evidence doesn't move money | the firm's committed effects do not read the notes and tickets, over generated variants of them | `tests/test_agent_firm_resolve.py` |
 | a review acts through its answer | a critique changes the run at its own result and nowhere else; an uncited one posts nothing | `tests/test_agent_firm_resolve.py` |
-| deduction review | a critic finds the contract's cap on the customer's deduction, and its run replays without asking a model | `tests/test_agent_firm_engage.py` pins the program, and replays the three haiku runs `src/examples/agent_firm/deduction_review.py` banked from a live model, each finding the cap |
+| deduction review | a critic finds the $12,000 entitlement in Bob's contract under the $30,000 his company deducted, and its run replays, against the scenario it reviewed, without asking a model | `tests/test_agent_firm_engage.py` pins the program; `tests/test_agent_firm_paper_review.py` replays the three haiku runs `src/examples/agent_firm/deduction_review.py` banked from a live model, each finding the entitlement |
 | separation of duties | an approval by the proposer does not count, and the claim parks again | `tests/test_agent_firm_resolve.py` |
 | an approver holds the role | a ruling counts only from a ruler the host's approver set holds; any other ruling, approval or denial, parks the claim again, naming its ruler, and a replay walks the same rulings. The set is a `Set` of rulers and must answer a replay as it answered the run. Every ruling takes one of the gate's passes, so a run an outsider answers past the pass bound fails, posting nothing | `tests/test_agent_firm_resolve.py` |
 | approved as asked and planned | a resume deriving other terms, or under a plan with a step added, removed or changed, is refused before any leg, and so is a continuation under a changed plan; another policy's refusal in the approval's words is no denial. `formal/quint/plan_license.qnt` checks that every leg sent is the plan the ruling named and the claim recorded, across two workers, two rounds and a deploy at each crash ([concepts/claims](claims.md)) | `tests/test_agent_firm_binding.py` |

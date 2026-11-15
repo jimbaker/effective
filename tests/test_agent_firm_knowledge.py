@@ -130,7 +130,7 @@ def test_a_snapshot_that_does_not_match_its_digest_is_refused(backend):
 
 
 @pytest.mark.parametrize(
-    ("knowledge", "memos"), [(WITH_SLA_RULE, [Decimal(1000)]), (NO_RULES, [])]
+    ("knowledge", "memos"), [(WITH_SLA_RULE, [Decimal(12000)]), (NO_RULES, [])]
 )
 def test_a_critique_citing_a_rule_the_firm_holds_is_held(backend, knowledge, memos):
     books = _books()

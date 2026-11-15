@@ -48,11 +48,11 @@ from effective.ops import LedgerRow
 from effective.parked import answer
 from examples.agent_firm.ar import ENDED, REMIND, TERMS, Round, _ended_of
 from examples.agent_firm.cases import CASES, DISCOUNT, SLA_CAP, Case
-from examples.agent_firm.critic import AS_CLAIMED
 from examples.agent_firm.engage import REPAIRS, CritiqueWire, Proposal
 from examples.agent_firm.erp.port import Apply
 from examples.agent_firm.erp.scripted import ScriptedOdoo
 from examples.agent_firm.firm import Books, Closed, Last, Open, advance, firm
+from examples.agent_firm.paper import AS_CLAIMED
 from examples.agent_firm.saga import RETRIES
 from examples.agent_firm.world import World
 
@@ -188,7 +188,7 @@ def test_a_compensated_case_is_resolved_in_the_next_round(backend):
     world, books = _world(notify=_answers(bounced)), _books()
     assert _passed(backend, world, books) == _opened(Last.COMPENSATED, 0)
     assert _passed(backend, world, books) == Closed(case=INVOICE, round=1)
-    assert world.erp.residual(INVOICE) == 2000
+    assert world.erp.residual(INVOICE) == 18000
 
 
 @pytest.mark.adversarial
@@ -205,7 +205,7 @@ def test_an_unlanded_case_continues_its_round_and_opens_no_other(backend):
 @pytest.mark.adversarial
 def test_a_round_another_settlement_holds_leaves_the_case_in_flight(backend):
     world, books = _world(), _books()
-    row = LedgerRow(event_id=_terms(books, 0), kind=TERMS, credit="1000.00", claimant="another")
+    row = LedgerRow(event_id=_terms(books, 0), kind=TERMS, credit="12000.00", claimant="another")
     _driven(backend, world, lambda: claim_ledger(row))
     before = Counter(world.calls)
     assert _passed(backend, world, books) == _opened(Last.IN_FLIGHT, 0)
@@ -216,7 +216,7 @@ def test_a_round_another_settlement_holds_leaves_the_case_in_flight(backend):
 def test_a_case_whose_invoice_was_paid_closes_asking_no_model(backend):
     odoo = ScriptedOdoo.seeded([SLA_CAP])
     customer = odoo.moves[odoo.documents[INVOICE]].partner
-    rest = odoo.posted("entry", customer, SLA_CAP.payment.received, "PAY-5502", Decimal(3000))
+    rest = odoo.posted("entry", customer, SLA_CAP.payment.received, "PAY-BOB-30", Decimal(30000))
     for entry in (PAYMENT, str(rest)):
         odoo.erp().perform(Apply(entry=entry, invoice=INVOICE), f"paid by {entry}")
     world, books = _world(odoo), _books()
@@ -226,7 +226,7 @@ def test_a_case_whose_invoice_was_paid_closes_asking_no_model(backend):
 
 @pytest.mark.adversarial
 def test_a_case_with_no_usable_proposal_stays_open_stopped(backend):
-    world, books = _world(proposal=AS_CLAIMED.model_copy(update={"credit": 4000})), _books()
+    world, books = _world(proposal=AS_CLAIMED.model_copy(update={"credit": 40000})), _books()
     assert _passed(backend, world, books) == _opened(Last.STOPPED, 0)
 
 
@@ -247,8 +247,8 @@ def test_a_replayed_pass_reads_its_statement_from_the_record(backend):
     assert _read(replayed(backend, run, program)) == _read(run.result)
 
 
-PARTIAL = AS_CLAIMED.model_copy(update={"credit": Decimal(1000)})
-"""`SLA_CAP` credited $1,000 of its $3,000 shortfall, so its settled invoice still owes."""
+PARTIAL = AS_CLAIMED.model_copy(update={"credit": Decimal(12000)})
+"""`SLA_CAP` credited $12,000 of its $30,000 shortfall, so its settled invoice still owes."""
 
 
 def _proposed(*stopping: Decimal) -> Callable[[Any], Proposal]:
@@ -258,7 +258,7 @@ def _proposed(*stopping: Decimal) -> Callable[[Any], Proposal]:
 
     def propose(op: Any) -> Proposal:
         if DISCOUNT.invoice.id in str(op.messages):
-            return Proposal(credit=Decimal(400), rationale="2/10 net 30", cites=("MSA-FR-2024",))
+            return Proposal(credit=Decimal(400), rationale="2/10 net 30", cites=("MSA-FRANK",))
         return PARTIAL.model_copy(update={"credit": next(queued, PARTIAL.credit)})
 
     return propose
@@ -299,19 +299,19 @@ def test_the_firm_settles_the_canonical_cases_in_two_passes(backend):
     world = _firm_world(_proposed())
     settled, _ = _settled(backend, world)
     assert settled == Converged(Books(passes=2, open={}))
-    assert _owed(world) == {"sla-cap": 2000, "clean": 0, "discount": 0}
+    assert _owed(world) == {"sla-cap": 18000, "clean": 0, "discount": 0}
 
 
 @pytest.mark.adversarial
 def test_a_case_stopped_once_settles_on_the_next_pass(backend):
-    world = _firm_world(_proposed(*[Decimal(4000)] * (1 + REPAIRS)))
+    world = _firm_world(_proposed(*[Decimal(40000)] * (1 + REPAIRS)))
     settled, _ = _settled(backend, world)
     assert settled == Converged(Books(passes=3, open={}))
 
 
 @pytest.mark.adversarial
 def test_a_case_stopped_every_time_is_the_firms_dissent(backend):
-    world = _firm_world(_proposed(*[Decimal(4000)] * 3 * (1 + REPAIRS)))
+    world = _firm_world(_proposed(*[Decimal(40000)] * 3 * (1 + REPAIRS)))
     settled, _ = _settled(backend, world)
     stopped = Open(case=INVOICE, broken=("paid-in-full",), last=Last.STOPPED, round=0)
     assert settled == Converged(Books(passes=2, open={INVOICE: stopped}))
@@ -321,7 +321,7 @@ def test_a_case_stopped_every_time_is_the_firms_dissent(backend):
 @pytest.mark.adversarial
 def test_a_case_the_firm_left_stopped_closes_on_a_later_pass(backend):
     """The firm stops when two passes agree, and a stopped case is still asked on the next pass."""
-    world, books = _firm_world(_proposed(*[Decimal(4000)] * 2 * (1 + REPAIRS))), _books()
+    world, books = _firm_world(_proposed(*[Decimal(40000)] * 2 * (1 + REPAIRS))), _books()
     firmed = partial(firm, books, list(CASES.values()), critic=False)
     stopped = Open(case=INVOICE, broken=("paid-in-full",), last=Last.STOPPED, round=0)
     assert _settled_as(_driven(backend, world, firmed).result) == Converged(
@@ -381,7 +381,7 @@ def test_a_reminder_out_of_attempts_twice_is_continued_until_it_lands(backend):
     world = _world(proposal=PARTIAL, remind=_answers(*[BOUNCED] * (2 * RETRIES)))
     run = _driven(backend, world, _firmed([SLA_CAP], _books()))
     assert _settled_as(run.result) == Converged(Books(passes=4, open={}))
-    assert (world.calls[REMIND], world.erp.residual(INVOICE)) == (2 * RETRIES + 1, 2000)
+    assert (world.calls[REMIND], world.erp.residual(INVOICE)) == (2 * RETRIES + 1, 18000)
 
 
 def test_a_continuation_that_runs_out_again_leaves_the_case_unlanded(backend):
@@ -405,7 +405,7 @@ def test_a_continuation_that_runs_out_again_leaves_the_case_unlanded(backend):
 )
 def test_a_case_in_flight_follows_its_holders_ending(backend, ending, result, closed):
     world, books = _world(), _books()
-    held = LedgerRow(event_id=_terms(books, 0), kind=TERMS, credit="1000.00", claimant="another")
+    held = LedgerRow(event_id=_terms(books, 0), kind=TERMS, credit="12000.00", claimant="another")
     _driven(backend, world, lambda: claim_ledger(held))
     assert _passed(backend, world, books) == _opened(Last.IN_FLIGHT, 0)
     row = LedgerRow(
@@ -425,7 +425,7 @@ def test_a_compensation_then_an_unlanded_reminder_settles_in_the_next_round(back
     books = _books()
     run = _driven(backend, world, _firmed([SLA_CAP], books))
     assert _settled_as(run.result) == Converged(Books(passes=4, open={}))
-    assert world.erp.residual(INVOICE) == 2000
+    assert world.erp.residual(INVOICE) == 18000
     assert backend.ledger_read(_terms(books, 1)) is not None
 
 

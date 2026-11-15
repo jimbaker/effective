@@ -17,10 +17,10 @@ from effective.parked import ParkedTask, answer
 from effective.viewing import ViewingCtx
 from examples.agent_firm.ar import REMIND, Round
 from examples.agent_firm.cases import SLA_CAP, Case
-from examples.agent_firm.critic import AS_CLAIMED
 from examples.agent_firm.engage import CritiqueWire
 from examples.agent_firm.knowledge import NO_RULES, Pinned
 from examples.agent_firm.manifest import Manifest
+from examples.agent_firm.paper import AS_CLAIMED
 from examples.agent_firm.resolve import (
     APPROVAL,
     admitted,
@@ -37,7 +37,7 @@ REVIEWER = Segment("reviewer")
 APPROVERS = frozenset({CONTROLLER})
 """Who may approve a settlement in these suites."""
 FOUNDING = Pinned(height=0, digest=NO_RULES.digest)
-CAPPED = {"verdict": "revise", "credit": "1000", "cites": ["MSA-NW-2025"], "reason": "4.2 caps"}
+CAPPED = {"verdict": "revise", "credit": "12000", "cites": ["MSA-BOB"], "reason": "5.1, 5.2"}
 
 
 @dataclass

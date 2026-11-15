@@ -76,14 +76,14 @@ def test_the_books_score_the_rounds_credit_whatever_a_run_ended(backend):
     assert scored(SLA_CAP, capped.world.erp).correct
     second = resolved(backend, uncapped, manifest(FOUNDING, round, critic=False))
     assert Completed.model_validate(first.snapshot.result)
-    assert Superseded.model_validate(second.snapshot.result).held == Decimal(1000)
-    assert scored(SLA_CAP, capped.world.erp).credit == Decimal(1000)
+    assert Superseded.model_validate(second.snapshot.result).held == Decimal(12000)
+    assert scored(SLA_CAP, capped.world.erp).credit == Decimal(12000)
 
     wrong = briefed()
     resolved(backend, wrong, manifest(FOUNDING, fresh_round(), critic=False))
     assert scored(SLA_CAP, wrong.world.erp).model_dump() == {
-        "credit": Decimal(3000),
-        "gold": Decimal(1000),
+        "credit": Decimal(30000),
+        "gold": Decimal(12000),
     }
 
 

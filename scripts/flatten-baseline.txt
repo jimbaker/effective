@@ -92,9 +92,9 @@ src/examples/agent_firm/__main__.py :: print :: 'result:   ' :: output -> effect
 src/examples/agent_firm/__main__.py :: print :: 'told:     ' :: output -> effective.command.run
 src/examples/agent_firm/deduction_review.py :: concat :: '\n' :: a line ending on a record already serialized
 src/examples/agent_firm/deduction_review.py :: print :: 'banked runs replayed:' :: output -> effective.command.run
-src/examples/agent_firm/deduction_review.py :: print :: 'finds the cap:tokens spent:' :: output -> effective.command.run
+src/examples/agent_firm/deduction_review.py :: print :: 'finds the entitlement:tokens spent:' :: output -> effective.command.run
 src/examples/agent_firm/deduction_review.py :: print :: 'no banked runs under' :: output -> effective.command.run
-src/examples/agent_firm/deduction_review.py :: print :: 'replayed, finds the cap:' :: output -> effective.command.run
+src/examples/agent_firm/deduction_review.py :: print :: 'replayed, finds the entitlement:' :: output -> effective.command.run
 src/examples/agent_firm/gaps.py :: print :: 'result:   ' :: output -> effective.command.run
 src/examples/agent_firm/gaps.py :: print :: 'scored:   credited ofsupported' :: output -> effective.command.run
 src/examples/coder/__main__.py :: print :: '' :: output -> effective.command.run :: 4

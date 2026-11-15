@@ -72,10 +72,12 @@ from examples.agent_firm.erp.port import (
 from examples.agent_firm.erp.scripted import ScriptedOdoo
 
 INVOICE, PAYMENT = SLA_CAP.invoice.id, SLA_CAP.payment.id
+BILLED, PAID, GAP = SLA_CAP.invoice.amount, SLA_CAP.payment.amount, SLA_CAP.gap
+"""The case's invoice, the payment against it, and what the payment leaves open."""
 CLEAN_INVOICE = CLEAN.invoice.id
 TIMEOUT = 10.0
 """How long a thread of a test waits on another before the test fails."""
-MEMO = PostMemo(invoice=INVOICE, amount=Decimal(1000), date="2026-09-28", reason="clause 4.2")
+MEMO = PostMemo(invoice=INVOICE, amount=Decimal(1000), date="2026-09-28", reason="5.1 and 5.2")
 ISSUE = Issue(
     document="INV-2001",
     customer=SLA_CAP.invoice.customer,
@@ -170,13 +172,13 @@ def _issued(erp: OdooErp, op: ErpOp) -> None:
 def _received(erp: OdooErp, op: ErpOp) -> None:
     payments = [e.amount for e in erp.entries(INVOICE) if e.kind is Kind.PAYMENT]
     assert (payments, erp.residual(RECEIVE.document)) == (
-        [Decimal(97000), Decimal(18000)],
+        [PAID, Decimal(18000)],
         Decimal(18000),
     )
 
 
 def _applied(erp: OdooErp, op: ErpOp) -> None:
-    assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (0, 3000)
+    assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (0, GAP)
 
 
 def _unapplying(erp: OdooErp) -> ErpOp:
@@ -184,7 +186,7 @@ def _unapplying(erp: OdooErp) -> ErpOp:
 
 
 def _unapplied(erp: OdooErp, op: ErpOp) -> None:
-    assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (97000, 100000)
+    assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (PAID, BILLED)
 
 
 OPS = {
@@ -283,7 +285,7 @@ def test_a_refusal_is_an_answer_and_writes_nothing(arm, op):
         case unexpected:
             raise AssertionError(unexpected)
     assert (_memos(erp), erp.keyed(INVOICE)) == ([], 0)
-    assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (0, 3000)
+    assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (0, GAP)
     assert (erp.residual(CLEAN_INVOICE), erp.residual(CLEAN.payment.id)) == (50000, 50000)
 
 
@@ -577,7 +579,7 @@ def test_a_read_answers_the_books_as_they_stand_under_any_key(arm):
             erp.perform(Apply(entry=memo, invoice=INVOICE), fresh("the memo's apply"))
         case unexpected:
             raise AssertionError(unexpected)
-    assert read() == (2000, [Kind.INVOICE, Kind.PAYMENT, Kind.CREDIT_MEMO])
+    assert read() == (GAP - MEMO.amount, [Kind.INVOICE, Kind.PAYMENT, Kind.CREDIT_MEMO])
     assert erp.keyed(INVOICE) == 1
 
 
@@ -622,7 +624,7 @@ def test_an_apply_lands_nothing_after_the_undo_naming_it(arm):
             pass
         case unexpected:
             raise AssertionError(unexpected)
-    assert (erp.keyed(INVOICE), erp.residual(INVOICE), erp.residual(PAYMENT)) == (0, 100000, 97000)
+    assert (erp.keyed(INVOICE), erp.residual(INVOICE), erp.residual(PAYMENT)) == (0, BILLED, PAID)
 
 
 @pytest.mark.conformance
@@ -635,7 +637,7 @@ def test_an_undo_naming_an_apply_that_never_landed_removes_nothing(arm):
     another = Unapply(entry=PAYMENT, invoice=INVOICE, undoes=fresh("another apply"))
     assert _removed(erp.perform(another, fresh("the unapply"))) is False
     found = _found(erp.perform(Apply(entry=PAYMENT, invoice=INVOICE), key))
-    assert (found, erp.keyed(INVOICE), erp.residual(INVOICE)) == (Found.EXISTING, 0, 3000)
+    assert (found, erp.keyed(INVOICE), erp.residual(INVOICE)) == (Found.EXISTING, 0, GAP)
 
 
 @pytest.mark.conformance
@@ -649,7 +651,7 @@ def test_an_undo_lands_once_per_apply_it_names(arm):
     assert _found(erp.perform(undo, under)) is Found.CREATED
     _applied_under(erp, fresh("a later apply"))
     assert _found(erp.perform(undo, under)) is Found.EXISTING
-    assert (erp.keyed(INVOICE), erp.residual(INVOICE)) == (0, 3000)
+    assert (erp.keyed(INVOICE), erp.residual(INVOICE)) == (0, GAP)
 
 
 @pytest.mark.conformance
@@ -658,14 +660,14 @@ def test_an_undo_lands_once_per_apply_it_names(arm):
 def test_a_refused_apply_answers_once_per_key_whatever_moved_since(arm):
     """The payment is spent on another invoice, so the apply under the key is refused; once the
     payment is freed, the key asked again is still refused and matches nothing."""
-    erp, other = another_invoice(arm, Decimal(97000))
+    erp, other = another_invoice(arm, PAID)
     elsewhere, key = fresh("the apply elsewhere"), fresh("the apply")
     erp.perform(Apply(entry=PAYMENT, invoice=other), elsewhere)
     apply = Apply(entry=PAYMENT, invoice=INVOICE)
     assert isinstance(erp.perform(apply, key), Refused)
     erp.perform(Unapply(entry=PAYMENT, invoice=other, undoes=elsewhere), fresh("the unapply"))
     assert isinstance(erp.perform(apply, key), Refused)
-    assert (erp.residual(INVOICE), erp.residual(PAYMENT)) == (100000, 97000)
+    assert (erp.residual(INVOICE), erp.residual(PAYMENT)) == (BILLED, PAID)
 
 
 @pytest.mark.conformance
@@ -680,7 +682,7 @@ def test_an_apply_that_found_another_keys_match_lands_nothing_after_its_undo(arm
     assert _found(erp.perform(apply, key)) is Found.EXISTING
     erp.perform(Unapply(entry=PAYMENT, invoice=INVOICE, undoes=key), fresh("the unapply"))
     assert isinstance(erp.perform(apply, key), Refused)
-    assert (erp.residual(INVOICE), erp.residual(PAYMENT)) == (3000, 0)
+    assert (erp.residual(INVOICE), erp.residual(PAYMENT)) == (GAP, 0)
 
 
 @pytest.mark.conformance
@@ -698,7 +700,7 @@ def test_an_unapply_says_whether_it_removed_the_match(arm):
     ]
     assert [_removed(erp.perform(*undo)) for undo in undos] == [False, True]
     assert [_removed(erp.perform(*undo)) for undo in undos] == [False, True]
-    assert (erp.residual(INVOICE), erp.residual(PAYMENT)) == (100000, 97000)
+    assert (erp.residual(INVOICE), erp.residual(PAYMENT)) == (BILLED, PAID)
 
 
 @pytest.mark.conformance
@@ -740,7 +742,7 @@ def test_the_last_release_removes_a_match_a_person_made(arm):
     assert _found(erp.perform(Apply(entry=PAYMENT, invoice=INVOICE), key)) is Found.EXISTING
     undo = Unapply(entry=PAYMENT, invoice=INVOICE, undoes=key)
     assert _removed(erp.perform(undo, fresh("the unapply"))) is True
-    assert (erp.residual(INVOICE), erp.residual(PAYMENT)) == (100000, 97000)
+    assert (erp.residual(INVOICE), erp.residual(PAYMENT)) == (BILLED, PAID)
 
 
 @dataclass
@@ -772,7 +774,7 @@ def test_an_apply_whose_found_match_is_undone_before_its_fence_runs_matches_itse
         BeforeRun(transport, lambda: erp.perform(undo, fresh("the unapply"))), documents
     )
     assert _found(later.perform(Apply(entry=PAYMENT, invoice=INVOICE), second)) is Found.CREATED
-    assert erp.residual(INVOICE) == 3000
+    assert erp.residual(INVOICE) == GAP
 
 
 @pytest.mark.conformance
@@ -786,7 +788,7 @@ def test_an_undo_removes_the_apply_that_lands_before_its_fence_runs(arm):
     undo = Unapply(entry=PAYMENT, invoice=INVOICE, undoes=key)
     assert _found(earlier.perform(undo, fresh("the unapply"))) is Found.CREATED
     assert isinstance(erp.perform(apply, key), Refused)
-    assert (erp.residual(INVOICE), erp.residual(PAYMENT)) == (100000, 97000)
+    assert (erp.residual(INVOICE), erp.residual(PAYMENT)) == (BILLED, PAID)
 
 
 @pytest.mark.conformance
@@ -801,7 +803,7 @@ def test_an_earlier_rounds_undo_leaves_the_match_a_later_round_adopted(arm):
     assert _found(erp.perform(apply, later)) is Found.EXISTING
     erp.perform(Unapply(entry=PAYMENT, invoice=INVOICE, undoes=earlier), fresh("the unapply"))
     assert _found(erp.perform(apply, later)) is Found.EXISTING
-    assert erp.residual(INVOICE) == 3000
+    assert erp.residual(INVOICE) == GAP
 
 
 @pytest.mark.conformance
@@ -1001,8 +1003,8 @@ def test_a_payment_applies_across_an_invoices_installments(arm):
     apply, keys = Apply(entry=PAYMENT, invoice=invoice), [fresh("the apply") for _ in range(2)]
     applied = [_found(erp.perform(apply, key)) for key in keys]
     assert applied == [Found.CREATED, Found.EXISTING]
-    assert (erp.residual(invoice), erp.residual(PAYMENT)) == (0, 96000)
-    for key, books in zip(keys, [(0, 96000), (1000, 97000)], strict=True):
+    assert (erp.residual(invoice), erp.residual(PAYMENT)) == (0, PAID - 1000)
+    for key, books in zip(keys, [(0, PAID - 1000), (1000, PAID)], strict=True):
         unapply = Unapply(entry=PAYMENT, invoice=invoice, undoes=key)
         assert _found(erp.perform(unapply, fresh("the unapply"))) is Found.CREATED
         assert (erp.residual(invoice), erp.residual(PAYMENT)) == books
@@ -1064,14 +1066,14 @@ def test_an_unapply_leaves_the_entrys_match_on_another_invoice(arm):
     keys = {invoice: fresh("the apply") for invoice in (small, INVOICE)}
     for invoice, key in keys.items():
         erp.perform(Apply(entry=PAYMENT, invoice=invoice), key)
-    assert (erp.residual(small), erp.residual(INVOICE)) == (0, 3500)
+    assert (erp.residual(small), erp.residual(INVOICE)) == (0, GAP + 500)
     erp.perform(
         Unapply(entry=PAYMENT, invoice=INVOICE, undoes=keys[INVOICE]), fresh("the unapply")
     )
     assert (erp.residual(small), erp.residual(INVOICE), erp.residual(PAYMENT)) == (
         0,
-        100000,
-        96500,
+        BILLED,
+        PAID - 500,
     )
 
 
@@ -1323,7 +1325,7 @@ def test_a_key_reused_for_another_customer_is_refused(arm, op):
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
 def test_a_spent_payment_applies_nothing(arm):
-    erp, other = another_invoice(arm, Decimal(97000))
+    erp, other = another_invoice(arm, PAID)
     erp.perform(Apply(entry=PAYMENT, invoice=other), fresh("the apply"))
     match erp.perform(Apply(entry=PAYMENT, invoice=INVOICE), fresh("the apply")):
         case Refused():

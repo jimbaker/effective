@@ -290,15 +290,15 @@ reminder that ran out of attempts, continued on the next pass).
 
 ```mermaid
 flowchart TD
-    observe["observe: the payment is $3,000 short"] --> explain["explain: a model proposes a credit"]
-    explain --> critique["critique: the contract caps the credit at $1,000"]
+    observe["observe: the payment is $30,000 short"] --> explain["explain: a model proposes a credit"]
+    explain --> critique["critique: the contract grants $12,000"]
     critique --> gate{"approval: someone other than the proposer,<br/>bound to the terms and the plan"}
     gate -- denied --> open["the case stays open"]
-    gate -- approved --> memo["post the $1,000 credit memo"]
-    memo --> pay["apply the $97,000 payment"]
+    gate -- approved --> memo["post the $12,000 credit memo"]
+    memo --> pay["apply the $70,000 payment"]
     pay --> apply["apply the memo"]
     apply --> notify["notify the customer"]
-    notify --> remind["remind the customer of the $2,000 owed"]
+    notify --> remind["remind the customer of the $18,000 owed"]
     remind --> completed(["completed"])
     remind -- out of attempts --> unlanded(["unlanded: continued next pass"])
     notify -- rejected --> u1["unapply the memo"]
@@ -309,7 +309,7 @@ flowchart TD
 
 The command scripts the critic's review and the controller's approval, so it needs no keys, and it
 runs the completed path; the compensated and unlanded endings run in
-`tests/test_agent_firm_saga.py`. The $2,000 still owed stays a receivable, and the reminder asks the
+`tests/test_agent_firm_saga.py`. The $18,000 still owed stays a receivable, and the reminder asks the
 customer to pay it. The general ledger the firm settles against in testing is Odoo Community,
 digest-pinned under Podman: `just odoo-up`, then `just odoo-test` with `just pgt-up`. Without it,
 a scripted Odoo answers the same calls in memory.
@@ -347,15 +347,15 @@ the approval's digest, which covers the settlement's claim key, minted afresh ea
 <!-- output: examples/configured_firm.py#command -->
 ```text
 $ python -m examples.agent_firm sla-cap
-asked:     1. [approve-credit] approve this settlement? {'invoice': 'INV-1001', 'amount': '1000.00', 'deducted': '3000.00'}
-approved:  govern:credit,with-critic;ledger;settle:main,INV-1001,PAY-5501 sha256-… by controller
-told:      {'invoice': 'INV-1001', 'credit': '1000.00'}
-told:      {'invoice': 'INV-1001', 'owed': '2000.00'}
+asked:     1. [approve-credit] approve this settlement? {'invoice': 'INV-BOB-2026-09', 'amount': '12000.00', 'deducted': '30000.00'}
+approved:  govern:credit,with-critic;ledger;settle:main,INV-BOB-2026-09,PAY-BOB-70 sha256-… by controller
+told:      {'invoice': 'INV-BOB-2026-09', 'credit': '12000.00'}
+told:      {'invoice': 'INV-BOB-2026-09', 'owed': '18000.00'}
 result:    {'landed': {'credit-memo': '10', 'apply-payment': None, 'apply-memo': None, 'notify': None, 'remind': None}}
 entry:     invoice 100000.00
-entry:     payment 97000.00
-entry:     credit-memo 1000.00
-owed:      2000.00 on INV-1001
+entry:     payment 70000.00
+entry:     credit-memo 12000.00
+owed:      18000.00 on INV-BOB-2026-09
 calls:     {'knowledge': 1, 'llm': 1, 'critic': 1, 'claimant': 1, 'erp': 3, 'notify': 1, 'remind': 1}
 ```
 <!-- /output -->
@@ -395,7 +395,7 @@ digest `a5fb28507c69d5ae`
 
 The run's tape, drawn by `effective.graph`: one node per recorded step, named by its op, with the
 ledger's rows as cylinders named by their event and its read as a rounded box. Every row belongs to
-the one settlement, `INV-1001` paid by `PAY-5501`, which the names leave out. The dashed steps are
+the one settlement, `INV-BOB-2026-09` paid by `PAY-BOB-70`, which the names leave out. The dashed steps are
 the ones only the critic's run takes: the critic's review, and the reminder of what is still
 owed, since without the critic the firm credits the whole deduction:
 
@@ -437,8 +437,8 @@ graph TD
 <!-- output: examples/configured_firm.py#outcome -->
 | run | credit memo | still owed |
 |---|---|---|
-| the critic | 1000.00 | 2000.00 |
-| no critic | 3000.00 | 0.00 |
+| the critic | 12000.00 | 18000.00 |
+| no critic | 30000.00 | 0.00 |
 <!-- /output -->
 
 ## Learn more

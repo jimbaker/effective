@@ -57,7 +57,7 @@ def _settle_once_overlapped(backend, notice: str, at: int, before: int):
     odoo = ScriptedOdoo.seeded([SLA_CAP])
     overlap = Overlap(odoo.erp(), at, before)
     attempt = overlap.attempt(lambda erp: World(erp=erp, tools=_tools(notice)).domain())
-    program, name = settle(SLA_CAP, Decimal(1000), "r", fresh_round()), f"stale-{uuid4().hex[:8]}"
+    program, name = settle(SLA_CAP, Decimal(12000), "r", fresh_round()), f"stale-{uuid4().hex[:8]}"
     domain = World(tools=_tools(notice)).domain()
     backend.register(name, lambda _: program(), domain, Fault(), (), fresh=attempt)
     task = backend.spawn(name, name)
@@ -73,14 +73,14 @@ def _books_hold(notice: str, run, books: Erp, cell: tuple[int, int]) -> None:
             assert "notify" in Completed.model_validate(run.result).landed
             assert len(memos) == 1, ("one memo", cell)
             owed = (books.residual(PAYMENT), books.residual(INVOICE))
-            assert owed == (0, 2000), ("each apply once", cell)
+            assert owed == (0, 18000), ("each apply once", cell)
         case _:
             undone = Compensated.model_validate(run.result).undone
             assert undone == ["apply-memo", "apply-payment", "credit-memo"], cell
             (memo,) = memos
             (reversal,) = [e for e in books.entries(INVOICE) if e.kind is Kind.REVERSAL]
             owed = [books.residual(d) for d in (INVOICE, PAYMENT, memo.id, reversal.id)]
-            assert owed == [100000, 97000, 0, 0], ("each apply once", cell)
+            assert owed == [100000, 70000, 0, 0], ("each apply once", cell)
 
 
 @pytest.mark.adversarial
@@ -113,7 +113,7 @@ def test_an_op_sent_by_an_expired_attempt_lands_once_wherever_it_lands(backend, 
 def test_each_undo_of_a_settlement_names_the_apply_it_removes(backend):
     erp = Watched(ScriptedOdoo.seeded([SLA_CAP]).erp())
     world = World(erp=erp, tools=_tools("bounces"))
-    program = settle(SLA_CAP, Decimal(1000), "r", fresh_round())
+    program = settle(SLA_CAP, Decimal(12000), "r", fresh_round())
     name = f"undo-{uuid4().hex[:8]}"
     backend.register(name, lambda _: program(), world.domain(), Fault(), ())
     run = backend.run_until_result(backend.spawn(name, name))
@@ -127,7 +127,7 @@ def test_a_retry_of_the_first_worker_holds_no_op(backend):
     retry runs over the reclaiming ERP, so it holds nothing, and the cell is no overlap."""
     overlap = Overlap(ScriptedOdoo.seeded([SLA_CAP]).erp(), 1, ERP_OPS["lands"] + 1)
     attempt = overlap.attempt(lambda erp: World(erp=erp, tools=_tools("lands")).domain())
-    program, name = settle(SLA_CAP, Decimal(1000), "r", fresh_round()), f"retry-{uuid4().hex[:8]}"
+    program, name = settle(SLA_CAP, Decimal(12000), "r", fresh_round()), f"retry-{uuid4().hex[:8]}"
     domain = World(tools=_tools("lands")).domain()
     backend.register(name, lambda _: program(), domain, Fault(1), (), fresh=attempt)
     assert not overlapped(backend, backend.spawn(name, name), overlap)

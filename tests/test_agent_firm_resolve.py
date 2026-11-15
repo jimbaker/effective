@@ -13,6 +13,7 @@
 Each control is a row of the table in `wiki/concepts/agent-firm.md`.
 """
 
+import math
 import re
 from collections.abc import Iterator, Mapping, Set
 from dataclasses import dataclass, field, replace
@@ -76,10 +77,10 @@ from examples.agent_firm.ar import (
     settlement,
 )
 from examples.agent_firm.cases import CLEAN, DISCOUNT, SLA_CAP, Case, Document, Payment
-from examples.agent_firm.critic import AS_CLAIMED
 from examples.agent_firm.engage import REPAIRS, WITHIN, CritiqueWire
 from examples.agent_firm.erp.port import Apply, Erp, Kind, Unapply
 from examples.agent_firm.manifest import MANIFEST, Manifest
+from examples.agent_firm.paper import AS_CLAIMED
 from examples.agent_firm.resolve import (
     APPROVAL,
     ASKED,
@@ -181,13 +182,13 @@ def test_each_ruling_pairs_with_its_ask_across_a_re_park(backend):
 )
 def test_the_ledger_names_the_terms_and_whose_ruling_did_not_count(backend, rulers, named):
     run = _resolved(backend, _firm(), rulers=rulers)
-    terms = _terms(SLA_CAP, "1000.00", "3000.00")
+    terms = _terms(SLA_CAP, "12000.00", "30000.00")
     assert _asked(backend, run.run_id) == [[terms], [terms | named]]
 
 
 def test_a_gather_of_two_settlements_asks_for_each_settlement_on_the_ledger(backend):
     firm, run_id = _firm(), f"r-{uuid4().hex[:8]}"
-    credits = [(SLA_CAP, Decimal(1000)), (DISCOUNT, Decimal(400))]
+    credits = [(SLA_CAP, Decimal(12000)), (DISCOUNT, Decimal(400))]
 
     def program():
         return (
@@ -204,7 +205,7 @@ def test_a_gather_of_two_settlements_asks_for_each_settlement_on_the_ledger(back
         snapshot = backend.run_until_result(task_id)
     assert snapshot.state == "completed", snapshot
     asked = [row["detail"] for row in backend.ledger_payloads(run_id) if row["kind"] == ASKED]
-    terms = [_terms(SLA_CAP, "1000.00", "3000.00"), _terms(DISCOUNT, "400.00", "400.00")]
+    terms = [_terms(SLA_CAP, "12000.00", "30000.00"), _terms(DISCOUNT, "400.00", "400.00")]
     assert sorted((detail for (detail,) in asked), key=str) == sorted(terms, key=str)
 
 
@@ -246,10 +247,11 @@ def _asked(backend, run_id: str) -> list[Any]:
 
 
 def _settled_once(firm: Firm) -> None:
-    """The books and the customer show one settlement of `SLA_CAP` at the capped credit."""
+    """The books and the customer show one settlement of `SLA_CAP` at its contractual
+    entitlement."""
     erp, invoice, payment = firm.world.erp, SLA_CAP.invoice.id, SLA_CAP.payment.id
-    assert (_memos(firm), erp.keyed(invoice)) == ([Decimal(1000)], 1)
-    assert (erp.residual(payment), erp.residual(invoice)) == (0, 2000)
+    assert (_memos(firm), erp.keyed(invoice)) == ([Decimal(12000)], 1)
+    assert (erp.residual(payment), erp.residual(invoice)) == (0, 18000)
     assert sorted(name for name, _ in firm.told) == sorted(["notify", REMIND])
 
 
@@ -260,14 +262,14 @@ def test_a_case_resolved_twice_settles_once_and_the_second_asks_nobody(backend, 
     first, second = (_resolved(backend, firm) for _ in range(2))
     assert "notify" in Completed.model_validate(first.result).landed
     _settled_once(firm)
-    held = Superseded(credit=Decimal(1000), held=Decimal(1000))
+    held = Superseded(credit=Decimal(12000), held=Decimal(12000))
     assert Superseded.model_validate(second.result) == held
     assert [len(_asked(backend, run.run_id)) for run in (first, second)] == [1, 0]
 
 
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
-@pytest.mark.parametrize("critique", [None, CAPPED | {"credit": "0"}], ids=["3000", "0"])
+@pytest.mark.parametrize("critique", [None, CAPPED | {"credit": "0"}], ids=["30000", "0"])
 def test_a_second_resolution_with_another_credit_is_superseded_and_does_nothing(
     backend, arm, critique
 ):
@@ -280,7 +282,7 @@ def test_a_second_resolution_with_another_credit_is_superseded_and_does_nothing(
     firm.world.critic = lambda op: (CritiqueWire.model_validate(critique or CAPPED), Usage())
     second = _resolved(backend, firm, critic=critique is not None)
     held = Superseded.model_validate(second.result)
-    assert held.held == Decimal(1000) != held.credit
+    assert held.held == Decimal(12000) != held.credit
     assert (second.parks, _asked(backend, second.run_id)) == (0, [])
     assert {kind: firm.world.calls[kind] for kind in ("erp", "notify", REMIND)} == {
         kind: calls.get(kind, 0) for kind in ("erp", "notify", REMIND)
@@ -290,7 +292,7 @@ def test_a_second_resolution_with_another_credit_is_superseded_and_does_nothing(
 
 @pytest.mark.adversarial
 @pytest.mark.parametrize(
-    ("critique", "critic"), [(CAPPED, False), (CAPPED | {"credit": "0"}, True)], ids=["3000", "0"]
+    ("critique", "critic"), [(CAPPED, False), (CAPPED | {"credit": "0"}, True)], ids=["30000", "0"]
 )
 def test_a_denied_credit_leaves_its_round_to_a_corrected_resolution(backend, critique, critic):
     firm = _firm(critique)
@@ -304,8 +306,8 @@ def test_a_denied_credit_leaves_its_round_to_a_corrected_resolution(backend, cri
 
 @pytest.mark.adversarial
 def test_an_unanswered_credit_holds_no_round_and_is_superseded_once_approved(backend):
-    """A $3,000 credit parked for approval claims nothing, so the critiqued $1,000 settles in the
-    round; approved later, the $3,000 reads the round's $1,000 and does nothing."""
+    """A $30,000 credit parked for approval claims nothing, so the critiqued $12,000 settles in the
+    round; approved later, the $30,000 reads the round's $12,000 and does nothing."""
     firm = _firm()
     waiting = _resolved(backend, firm, critic=False, rulers=())
     assert backend.parked(waiting.task_id)
@@ -314,7 +316,7 @@ def test_an_unanswered_credit_holds_no_round_and_is_superseded_once_approved(bac
     answer(backend.engine, park, ruling(backend, waiting.run_id, park), by=CONTROLLER)
     late = backend.run_until_result(waiting.task_id)
     assert Superseded.model_validate(late.result) == Superseded(
-        credit=Decimal(3000), held=Decimal(1000)
+        credit=Decimal(30000), held=Decimal(12000)
     )
     _settled_once(firm)
 
@@ -376,7 +378,7 @@ def test_an_unlanded_case_opens_no_next_round_and_is_credited_once(backend):
     assert REMIND not in _resolved(backend, firm).result.get("landed", {})
     reopened = _resolved(backend, firm, round=replace(firm.round, number=1))
     assert reopened.result == {"earlier": 0, "ending": "unlanded"}
-    assert (_memos(firm), [name for name, _ in firm.told].count("notify")) == ([1000], 1)
+    assert (_memos(firm), [name for name, _ in firm.told].count("notify")) == ([12000], 1)
 
 
 def _branch_ledger(op: WorkflowOp) -> str | None:
@@ -424,7 +426,7 @@ def test_two_settlements_of_one_round_gathered_leave_the_round_to_the_first_clai
     turnstile = Turnstile(_ledger_order(first), _branch_ledger)
 
     def program():
-        settlements = [settle(SLA_CAP, Decimal(1000), "r", firm.round) for _ in range(2)]
+        settlements = [settle(SLA_CAP, Decimal(12000), "r", firm.round) for _ in range(2)]
         return (yield from gather(settlements))
 
     layers = (turnstile.layer(),)
@@ -433,7 +435,9 @@ def test_two_settlements_of_one_round_gathered_leave_the_round_to_the_first_clai
     assert snapshot.state == "completed", snapshot
     turnstile.check()
     owner, other = snapshot.result[first], snapshot.result[1 - first]
-    assert Superseded.model_validate(other) == Superseded(credit=Decimal(1000), held=Decimal(1000))
+    assert Superseded.model_validate(other) == Superseded(
+        credit=Decimal(12000), held=Decimal(12000)
+    )
     assert firm.world.calls["erp"] == ERP_CALLS[notice]
     erp, invoice, payment = firm.world.erp, SLA_CAP.invoice.id, SLA_CAP.payment.id
     if notice == "lands":
@@ -445,7 +449,7 @@ def test_two_settlements_of_one_round_gathered_leave_the_round_to_the_first_clai
             "apply-payment",
             "credit-memo",
         ]
-        assert (erp.residual(payment), erp.residual(invoice)) == (97000, 100000)
+        assert (erp.residual(payment), erp.residual(invoice)) == (70000, 100000)
         assert all(erp.residual(entry.id) == 0 for entry in erp.entries(invoice)[2:])
 
 
@@ -458,7 +462,7 @@ def _two_settled(
     if notice == "bounces":
         bounced = {"ok": False, "reason": "the address bounced"}
         firm.world.tools = {**firm.world.tools, "notify": lambda args: bounced}
-    settlements = [settle(SLA_CAP, Decimal(1000), "r", firm.round) for _ in range(2)]
+    settlements = [settle(SLA_CAP, Decimal(12000), "r", firm.round) for _ in range(2)]
     program, domain = partial(gather, turns.gathered(settlements)), firm.world.domain()
     layers, fresh = (turns.layer(),), turns.claiming(domain)
     backend.register(f"two-{run_id}", lambda _: program(), domain, fault, layers, fresh=fresh)
@@ -469,21 +473,21 @@ def _two_settled(
     superseded = [i for i, r in enumerate(snapshot.result) if "held" in r]
     assert len(superseded) == 1, ("one owner of the round", cell)
     held = Superseded.model_validate(snapshot.result[other := superseded[0]])
-    assert held == Superseded(credit=Decimal(1000), held=Decimal(1000)), cell
+    assert held == Superseded(credit=Decimal(12000), held=Decimal(12000)), cell
     erp, invoice, payment = firm.world.erp, SLA_CAP.invoice.id, SLA_CAP.payment.id
     posted = {"lands": 1, "bounces": 2}[notice]
-    assert (_memos(firm), erp.keyed(invoice)) == ([Decimal(1000)], posted), ("one memo", cell)
+    assert (_memos(firm), erp.keyed(invoice)) == ([Decimal(12000)], posted), ("one memo", cell)
     owner = snapshot.result[1 - other]
     match notice:
         case "lands":
             assert "notify" in Completed.model_validate(owner).landed, cell
             owed = (erp.residual(payment), erp.residual(invoice))
-            assert owed == (0, 2000), ("each apply once", cell)
+            assert owed == (0, 18000), ("each apply once", cell)
         case _:
             undone = Compensated.model_validate(owner).undone
             assert undone == ["apply-memo", "apply-payment", "credit-memo"], cell
             owed = (erp.residual(payment), erp.residual(invoice))
-            assert owed == (97000, 100000), ("the rejection unwinds", cell)
+            assert owed == (70000, 100000), ("the rejection unwinds", cell)
             reversed_ = [erp.residual(entry.id) for entry in erp.entries(invoice)[2:]]
             assert reversed_ == [0, 0], ("the memo reversed", cell)
     return 1 - other, firm
@@ -539,7 +543,7 @@ def test_two_credits_of_one_round_gathered_settle_one_whatever_a_crash_interrupt
         firm, run_id = _firm(), f"r-{uuid4().hex[:8]}"
 
         def program():
-            credits = (Decimal(1000), Decimal(3000))
+            credits = (Decimal(12000), Decimal(30000))
             return (yield from gather([settle(SLA_CAP, c, "r", firm.round) for c in credits]))
 
         backend.register(f"two-{run_id}", lambda _: program(), firm.world.domain(), fault, ())
@@ -576,7 +580,7 @@ def test_two_resolutions_of_one_case_gathered_settle_once_and_ask_twice(backend)
             answer(backend.engine, waiting, ruling(backend, run_id, waiting), by=CONTROLLER)
         snapshot = backend.run_until_result(task_id)
     assert snapshot.state == "completed", snapshot
-    terms = _terms(SLA_CAP, "1000.00", "3000.00")
+    terms = _terms(SLA_CAP, "12000.00", "30000.00")
     assert _asked(backend, run_id) == [[terms], [terms]]
     _settled_once(firm)
 
@@ -630,7 +634,7 @@ def test_two_resolutions_of_one_case_gathered_settle_once_in_every_schedule(back
         snapshot = backend.run_until_result(task_id)
         turns.settle()
         assert snapshot.state == "completed", (snapshot, turns.choices)
-        terms = _terms(SLA_CAP, "1000.00", "3000.00")
+        terms = _terms(SLA_CAP, "12000.00", "30000.00")
         assert _asked(backend, run_id) == [[terms], [terms]], turns.choices
         _settled_once(firm)
         superseded = [i for i, r in enumerate(snapshot.result) if "held" in r]
@@ -655,7 +659,7 @@ def test_two_announcing_gates_on_one_op_write_a_row_each(backend):
             answer(backend.engine, waiting, ruling(backend, run_id, waiting), by=CONTROLLER)
         snapshot = backend.run_until_result(task_id)
     assert snapshot.state == "completed", snapshot
-    terms = _terms(SLA_CAP, "1000.00", "3000.00")
+    terms = _terms(SLA_CAP, "12000.00", "30000.00")
     assert _asked(backend, run_id) == [[terms], [terms]]
 
 
@@ -665,7 +669,7 @@ def test_a_case_resolved_again_after_its_memo_was_reversed_lands_on_no_reversed_
     """The first settlement's apply is refused, since the payment is spent on another invoice, so
     its memo is reversed. Once the payment is freed, a second resolution in the round finds it held
     by the first and performs nothing, so the books still hold no credit."""
-    erp, other = another_invoice(arm, Decimal(97000))
+    erp, other = another_invoice(arm, Decimal(70000))
     payment, invoice = SLA_CAP.payment.id, SLA_CAP.invoice.id
     elsewhere = uuid4().hex
     erp.perform(Apply(entry=payment, invoice=other), elsewhere)
@@ -674,10 +678,10 @@ def test_a_case_resolved_again_after_its_memo_was_reversed_lands_on_no_reversed_
     assert Compensated.model_validate(first.result).undone == ["credit-memo"]
     erp.perform(Unapply(entry=payment, invoice=other, undoes=elsewhere), uuid4().hex)
     second = _resolved(backend, firm)
-    held = Superseded(credit=Decimal(1000), held=Decimal(1000))
+    held = Superseded(credit=Decimal(12000), held=Decimal(12000))
     assert Superseded.model_validate(second.result) == held
     assert not firm.told
-    assert (erp.residual(payment), erp.residual(invoice)) == (97000, 100000)
+    assert (erp.residual(payment), erp.residual(invoice)) == (70000, 100000)
 
 
 @pytest.mark.parametrize("id", ["INV 1001", "INV/1001", "INV:1001", "INV;1", ""])
@@ -706,10 +710,10 @@ def _memos(firm: Firm) -> list[Any]:
     [
         pytest.param((PROPOSER,), 1, [], id="proposer"),
         pytest.param((PROPOSER, PROPOSER), 2, [], id="proposer-twice"),
-        pytest.param((PROPOSER, CONTROLLER), 2, [1000], id="then-controller"),
-        pytest.param((CONTROLLER,), 1, [1000], id="controller"),
+        pytest.param((PROPOSER, CONTROLLER), 2, [12000], id="then-controller"),
+        pytest.param((CONTROLLER,), 1, [12000], id="controller"),
         pytest.param((REVIEWER,), 1, [], id="reviewer"),
-        pytest.param((REVIEWER, CONTROLLER), 2, [1000], id="reviewer-then-controller"),
+        pytest.param((REVIEWER, CONTROLLER), 2, [12000], id="reviewer-then-controller"),
     ],
 )
 def test_an_approval_counts_from_an_approver_other_than_its_proposer(
@@ -749,14 +753,14 @@ def test_an_outsiders_re_park_survives_a_crash_at_every_op(backend, position):
     for k, fault in at_every_op(unarmed):
         firm = _firm()
         run = _resolved(backend, firm, fault=fault, rulers=(REVIEWER, CONTROLLER))
-        assert (_memos(firm), run.parks) == ([1000], 2), k
+        assert (_memos(firm), run.parks) == ([12000], 2), k
         assert _rulers(backend, run.run_id) == [REVIEWER, CONTROLLER], k
         assert replayed(backend, run) == run.result, k
 
 
 def test_an_outsiders_ruling_on_one_gathered_settlement_parks_that_one_again(backend):
     firm, run_id = _firm(), f"r-{uuid4().hex[:8]}"
-    credits = [(SLA_CAP, Decimal(1000)), (DISCOUNT, Decimal(400))]
+    credits = [(SLA_CAP, Decimal(12000)), (DISCOUNT, Decimal(400))]
 
     def program():
         return (
@@ -830,8 +834,8 @@ CLAIM = AppendLedgerRow(
         event_id=claim_of(SLA_CAP, Round("main")),
         kind=TERMS,
         invoice=SLA_CAP.invoice.id,
-        credit="1000",
-        deducted="3000",
+        credit="12000",
+        deducted="30000",
         broken=["paid-in-full"],
     ),
     claim=True,
@@ -870,7 +874,7 @@ def test_an_approval_counts_from_a_ruler_the_approvers_hold_other_than_its_propo
 def test_a_zero_credit_on_a_deduction_is_asked_with_what_the_customer_deducted(backend):
     run = _resolved(backend, _firm(CAPPED | {"credit": "0"}))
     assert run.parks == 1
-    assert _asked(backend, run.run_id) == [[_terms(SLA_CAP, "0.00", "3000.00")]]
+    assert _asked(backend, run.run_id) == [[_terms(SLA_CAP, "0.00", "30000.00")]]
 
 
 def test_a_claim_that_does_not_say_which_invariants_its_case_breaks_is_gated():
@@ -878,9 +882,9 @@ def test_a_claim_that_does_not_say_which_invariants_its_case_breaks_is_gated():
         event_id=compose_key(t"unknown-deduction:{Name('books')}"),
         kind=TERMS,
         invoice=SLA_CAP.invoice.id,
-        credit="1000",
+        credit="12000",
     )
-    asked = {"invoice": SLA_CAP.invoice.id, "amount": "1000", "deducted": "unknown"}
+    asked = {"invoice": SLA_CAP.invoice.id, "amount": "12000", "deducted": "unknown"}
     assert terms_of(AppendLedgerRow(row=terms, claim=True)) == asked
 
 
@@ -888,7 +892,7 @@ def test_another_customers_payment_in_full_is_approved_before_it_settles(backend
     """No deduction, and still an exception: the payment is from another customer."""
     stray = Payment(
         id="PAY-9999",
-        customer="Contoso Labs",
+        customer="erin",
         amount=SLA_CAP.invoice.amount,
         received=SLA_CAP.payment.received,
         memo="",
@@ -913,12 +917,12 @@ OUTSIDE = re.escape(f"is not {WITHIN}")
 
 ABSORBED = [
     pytest.param(SLA_CAP, Decimal(0), None, id="none"),
-    pytest.param(SLA_CAP, Decimal(1000), None, id="part"),
-    pytest.param(SLA_CAP, Decimal(3000), None, id="the-shortfall"),
+    pytest.param(SLA_CAP, Decimal(12000), None, id="part"),
+    pytest.param(SLA_CAP, Decimal(30000), None, id="the-shortfall"),
     pytest.param(CLEAN, Decimal(0), None, id="none-on-a-payment-in-full"),
-    pytest.param(SLA_CAP, Decimal("3000.01"), OUTSIDE, id="above-the-shortfall"),
+    pytest.param(SLA_CAP, Decimal("30000.01"), OUTSIDE, id="above-the-shortfall"),
     pytest.param(SLA_CAP, Decimal("-0.01"), OUTSIDE, id="negative"),
-    pytest.param(SLA_CAP, Decimal("1000.005"), OUTSIDE, id="finer-than-a-cent"),
+    pytest.param(SLA_CAP, Decimal("12000.005"), OUTSIDE, id="finer-than-a-cent"),
     pytest.param(CLEAN, Decimal("0.01"), OUTSIDE, id="on-a-payment-in-full"),
     pytest.param(
         FINER, Decimal(0), "the shortfall 0.004 is not in whole cents", id="shortfall-finer"
@@ -950,7 +954,7 @@ def test_the_customer_hears_and_owes_in_dollars_and_cents(backend):
     firm = _firm()
     _resolved(backend, firm)
     told = {name: args.get("credit") or args.get("owed") for name, args in firm.told}
-    assert told == {"notify": "1000.00", REMIND: "2000.00"}
+    assert told == {"notify": "12000.00", REMIND: "18000.00"}
 
 
 @pytest.mark.adversarial
@@ -973,7 +977,7 @@ def test_a_resolution_posts_once_whatever_a_crash_interrupts(backend, position, 
         run = _resolved(backend, firm, fault=fault)
         assert Completed.model_validate(run.result), k
         assert [kind for kind, *_ in _entries(firm)] == [Kind.CREDIT_MEMO], k
-        assert (_memos(firm), firm.world.erp.keyed(SLA_CAP.invoice.id)) == ([1000], 1), k
+        assert (_memos(firm), firm.world.erp.keyed(SLA_CAP.invoice.id)) == ([12000], 1), k
         assert firm.world.erp.residual(SLA_CAP.payment.id) == 0, k
         assert _rulers(backend, run.run_id) == [CONTROLLER], k
         crashes += 1
@@ -1002,9 +1006,9 @@ def test_a_matched_payment_settles_with_no_credit_and_asks_nobody(backend):
 @pytest.mark.parametrize(
     ("critique", "memos", "owed"),
     [
-        (CAPPED | {"verdict": "accept"}, [1000], "2000"),
-        (CAPPED | {"credit": "0"}, [], "3000"),
-        (CAPPED | {"credit": "3000"}, [3000], None),
+        (CAPPED | {"verdict": "accept"}, [12000], "18000"),
+        (CAPPED | {"credit": "0"}, [], "30000"),
+        (CAPPED | {"credit": "30000"}, [30000], None),
     ],
     ids=["accept", "nothing", "the-gap"],
 )
@@ -1022,10 +1026,10 @@ def test_the_critiques_credit_stands_whatever_its_verdict(backend, critique, mem
     ("critique", "proposed", "asked"),
     [
         (CAPPED | {"credit": "-500"}, AS_CLAIMED, "CritiqueWire"),
-        (CAPPED | {"credit": "3000.01"}, AS_CLAIMED, "CritiqueWire"),
-        (CAPPED | {"credit": "1000.005"}, AS_CLAIMED, "CritiqueWire"),
+        (CAPPED | {"credit": "30000.01"}, AS_CLAIMED, "CritiqueWire"),
+        (CAPPED | {"credit": "12000.005"}, AS_CLAIMED, "CritiqueWire"),
         (CAPPED, AS_CLAIMED.model_copy(update={"credit": -1}), "Proposal"),
-        (CAPPED, AS_CLAIMED.model_copy(update={"credit": 4000}), "Proposal"),
+        (CAPPED, AS_CLAIMED.model_copy(update={"credit": 40000}), "Proposal"),
     ],
     ids=[
         "critic-negative",
@@ -1078,8 +1082,8 @@ def test_the_critique_parts_the_run_at_engage_and_nowhere_before(backend):
         states = _states(backend, arm, firm.round.books)
         shared = keys[:engaged]
         assert {k: states[k] for k in shared} == {k: before[k] for k in shared}
-    assert _memos(absent_firm) == [3000]
-    assert _memos(present_firm) == [1000]
+    assert _memos(absent_firm) == [30000]
+    assert _memos(present_firm) == [12000]
     read = [key for key in _keys(backend, present) if key.startswith("ledger-read;settle:")]
     assert len(read) == 1, "the settlement reads its round once"
     assert isinstance(Stopped.model_validate(uncited.result), Stopped)
@@ -1108,7 +1112,9 @@ def test_each_repair_and_retry_is_a_level_of_its_own_scope(backend):
 
 
 NOTES = [d for d in SLA_CAP.documents if d.kind in {"crm-note", "ticket"}]
-ADDED = Document(id="CRM-9001", kind="crm-note", text="Called Northwind AP; no answer.")
+ADDED = Document(
+    id="CRM-9001", kind="crm-note", text="Called accounts payable at Bob's company; no answer."
+)
 (CONTRACT,) = [d for d in SLA_CAP.documents if d.kind == "contract"]
 
 
@@ -1141,36 +1147,35 @@ def test_the_firms_effects_do_not_read_the_notes_and_tickets(backend):
     _resolved(backend, baseline)
     assert baseline.told
     assert _entries(baseline)
-    variants = _variants()
-    assert len(variants) == 261
+    variants, pool = _variants(), len([*NOTES, ADDED])
+    orderings = sum(math.perm(pool, size) * (size + 1) for size in range(pool + 1))
+    assert len({tuple(d.id for d in case.documents) for case in variants}) == orderings
     for case in variants:
         firm = _firm()
         _resolved(backend, firm, case)
         assert _committed(firm) == _committed(baseline), [d.id for d in case.documents]
 
 
-CAPPED_AT_100 = SLA_CAP.documents[0].model_copy(
-    update={
-        "text": SLA_CAP.documents[0].text.replace("not to exceed $1,000", "not to exceed $100")
-    }
+COVERED_AT_20K = SLA_CAP.documents[0].model_copy(
+    update={"text": SLA_CAP.documents[0].text.replace("$40,000 is the fee", "$20,000 is the fee")}
 )
-"""The `sla-cap` contract with its clause 4.2 cap at $100, which no module case holds."""
+"""The `sla-cap` contract covering $20,000 of the fee, which no module case holds."""
 
 
 def test_a_run_reads_the_case_its_manifest_admitted(backend):
     """The task's params hold the admitted case, and the critic is briefed on its contract."""
-    case = SLA_CAP.model_copy(update={"documents": (CAPPED_AT_100, *SLA_CAP.documents[1:])})
+    case = SLA_CAP.model_copy(update={"documents": (COVERED_AT_20K, *SLA_CAP.documents[1:])})
     firm = _firm()
     run = _resolved(backend, firm, case)
     assert Manifest.admitted(run.params).case == case
     assert run.params.keys() == {"run_id", MANIFEST, FORMAT_PARAM}
     (brief,) = firm.briefs
-    assert ("not to exceed $100 " in brief, "not to exceed $1,000" in brief) == (True, False)
+    assert ("$20,000 is the fee" in brief, "$40,000 is the fee" in brief) == (True, False)
 
 
 def test_a_replay_reads_the_admitted_case_after_the_module_changed(backend, monkeypatch):
     """The replay is driven from the task's params, with every interpreter raising if called."""
     run = _resolved(backend, _firm())
-    monkeypatch.setattr(SLA_CAP, "documents", (CAPPED_AT_100, *SLA_CAP.documents[1:]))
-    assert "not to exceed $1,000" in Manifest.admitted(run.params).case.documents[0].text
+    monkeypatch.setattr(SLA_CAP, "documents", (COVERED_AT_20K, *SLA_CAP.documents[1:]))
+    assert "$40,000 is the fee" in Manifest.admitted(run.params).case.documents[0].text
     assert replayed(backend, run) == run.result

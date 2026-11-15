@@ -40,7 +40,7 @@ def printed(capsys, argv: list[str]) -> dict[str, list[list[str]]]:
 
 @pytest.mark.parametrize(
     ("argv", "memo", "owed"),
-    [(["sla-cap"], "1000.00", "2000.00"), (["sla-cap", "--no-critic"], "3000.00", "0.00")],
+    [(["sla-cap"], "12000.00", "18000.00"), (["sla-cap", "--no-critic"], "30000.00", "0.00")],
 )
 def test_the_critic_is_a_value_the_command_line_sets(capsys, argv, memo, owed):
     lines = printed(capsys, argv)
@@ -104,7 +104,7 @@ def test_the_run_spawns_with_the_digest_of_the_config_it_ran(capsys, tmp_path, c
 def test_the_configured_approvers_are_the_ones_the_gate_admits(capsys):
     lines = printed(capsys, ["sla-cap", "--approvers", "reviewer"])
     assert [line[-1] for line in lines["approved:"]] == ["reviewer"]
-    assert lines["owed:"][0][0] == "2000.00"
+    assert lines["owed:"][0][0] == "18000.00"
 
 
 def test_a_budget_the_run_exceeds_stops_it(capsys):

@@ -14,11 +14,11 @@ revises it, and the settlement parks until a controller approves it; then the sa
 memo, applies the payment and the memo, tells the customer, and queues what is still owed. A
 script answers every model call and the approval, so the run needs no keys.
 
-| case       | what the run does                                          |
-|------------|------------------------------------------------------------|
-| `clean`    | applies the payment, and asks nobody                       |
-| `discount` | credits the $400 early-payment discount the contract allows |
-| `sla-cap`  | credits $1,000 of the $3,000 deducted: clause 4.2's cap     |
+| case       | what the run does                                             |
+|------------|---------------------------------------------------------------|
+| `clean`    | applies the payment, and asks nobody                          |
+| `discount` | credits the $400 early-payment discount the contract allows   |
+| `sla-cap`  | credits $12,000 of the $30,000 deducted: the contract's grant |
 """
 
 import sys
@@ -69,14 +69,14 @@ CODE = "examples.agent_firm"
 CRITIQUES = {
     "sla-cap": CritiqueWire(
         verdict=Verdict.REVISE,
-        credit=Decimal(1000),
-        cites=["MSA-NW-2025"],
-        reason="clause 4.2 caps service credits at $1,000 a month",
+        credit=Decimal(12000),
+        cites=["MSA-BOB"],
+        reason="5.1 and 5.2: 25% and 5% of the $40,000 covered fee, not 30% of the whole fee",
     ),
     "discount": CritiqueWire(
         verdict=Verdict.ACCEPT,
         credit=Decimal(400),
-        cites=["MSA-FR-2024"],
+        cites=["MSA-FRANK"],
         reason="2/10 net 30, and the payment arrived on day 7",
     ),
 }

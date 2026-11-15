@@ -5,10 +5,10 @@
 | control                          | the run                                                     |
 |----------------------------------|-------------------------------------------------------------|
 | an approver holds the role       | the reviewer's approval parks again; the controller's posts |
-| acceptance apart from completion | a $3,000 critique citing the contract posts once approved   |
+| acceptance apart from completion | a $30,000 critique citing the contract posts once approved  |
 
-The contract caps the credit at $1,000, and the second run completes with nothing checking its
-credit against the cap. The score after each run is computed outside the firm, from the books.
+The contract grants $12,000, and the second run completes with nothing checking its credit
+against the entitlement. The score after each run is computed outside the firm, from the books.
 """
 
 import tempfile
@@ -31,7 +31,7 @@ REVIEWER = Segment("reviewer")
 """A ruler who does not hold the approving role."""
 
 UNCAPPED = CRITIQUES["sla-cap"].model_copy(
-    update={"credit": Decimal(3000), "reason": "the outage credit the customer took"}
+    update={"credit": Decimal(30000), "reason": "the outage credit the customer took"}
 )
 """A critique citing the held contract, and recommending the whole deduction."""
 

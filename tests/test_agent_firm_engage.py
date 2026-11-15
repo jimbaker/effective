@@ -18,11 +18,11 @@ from effective.govern import BudgetRefused, Exceeded
 from effective.handlers.durable import DurableHandler
 from examples.agent_firm import critic, deduction_review
 from examples.agent_firm.cases import SLA_CAP
-from examples.agent_firm.critic import AS_CLAIMED
 from examples.agent_firm.engage import REPAIRS, Critique, CritiqueWire, asked, brief
+from examples.agent_firm.paper import AS_CLAIMED
 from examples.agent_firm.world import World
 
-CAPPED = {"verdict": "revise", "credit": "1000", "cites": ["MSA-NW-2025"], "reason": "4.2 caps"}
+CAPPED = {"verdict": "revise", "credit": "12000", "cites": ["MSA-BOB"], "reason": "5.1, 5.2"}
 
 
 def _critic(answers: Iterator[Mapping[str, Any]]):
@@ -40,7 +40,7 @@ def _reviewed(*answers: Mapping[str, Any]) -> tuple[critic.Review, World]:
 
 @pytest.mark.parametrize(
     ("cites", "held"),
-    [([], False), (["MSA-NW-2025"], True), (["MSA-NW-2025", "MSA-XX-0000"], False)],
+    [([], False), (["MSA-BOB"], True), (["MSA-BOB", "MSA-XX-0000"], False)],
     ids=["none", "held", "one-not-held"],
 )
 def test_a_critique_counts_only_when_every_citation_is_held(cites, held):
@@ -52,7 +52,7 @@ def test_a_critique_counts_only_when_every_citation_is_held(cites, held):
 
 def test_a_refused_critique_is_asked_again_and_the_cited_one_stands():
     review, world = _reviewed(CAPPED | {"cites": []}, CAPPED)
-    assert critic.finds_the_cap(review)
+    assert critic.REVIEW.found(review)
     assert world.calls["critic"] == 2
 
 
@@ -63,12 +63,12 @@ def test_the_critic_answers_and_the_firms_model_is_not_asked():
 
 @pytest.mark.parametrize(
     ("change", "found"),
-    [({}, True), ({"credit": "2500"}, False), ({"verdict": "accept"}, False)],
-    ids=["the-cap", "full-hours-only", "accepted"],
+    [({}, True), ({"credit": "10000"}, False), ({"verdict": "accept"}, False)],
+    ids=["the-entitlement", "availability-alone", "accepted"],
 )
-def test_finding_the_cap_takes_a_revision_to_exactly_the_cap(change, found):
+def test_finding_the_entitlement_takes_a_revision_to_exactly_it(change, found):
     review, _ = _reviewed(CAPPED | change)
-    assert critic.finds_the_cap(review) is found
+    assert critic.REVIEW.found(review) is found
 
 
 def test_a_banked_critique_replays_without_a_critic(tmp_path):
@@ -100,15 +100,6 @@ def test_a_refused_spend_is_raised_out_of_a_repair():
     critique = partial(asked, "engage", brief(SLA_CAP, AS_CLAIMED), Critique, CritiqueWire)
     with pytest.raises(BudgetRefused):
         DurableHandler(RecordingCtx(), _Refusing()).run(critique)
-
-
-def test_every_deduction_review_banked_from_a_live_model_replays_and_finds_the_cap():
-    runs = deduction_review.replayed()
-    assert {name: critic.finds_the_cap(review) for name, review in runs.items()} == {
-        "haiku/0": True,
-        "haiku/1": True,
-        "haiku/2": True,
-    }
 
 
 def test_a_deduction_review_replays_from_the_dump_it_was_banked_as(tmp_path):

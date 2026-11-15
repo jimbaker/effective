@@ -38,7 +38,8 @@ RUNS = {"the critic": (FIRM, "with-critic"), "no critic": (NO_CRITIC, "no-critic
 
 def named(node: Node) -> str:
     """A step by its op, and a ledger row or read by its event. Every row belongs to the one
-    settlement, `INV-1001` paid by `PAY-5501`, so the drawing leaves the settlement out."""
+    settlement, `INV-BOB-2026-09` paid by `PAY-BOB-70`, so the drawing leaves the settlement
+    out."""
     head, _, rest = node.key.partition(";")
     match node.kind:
         case "ledger":
