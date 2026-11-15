@@ -393,27 +393,29 @@ $ python -m examples.agent_firm sla-cap --no-critic --show
 digest `a5fb28507c69d5ae`
 <!-- /output -->
 
-The run's tape, drawn by `effective.graph`: one node per recorded step, the ledger's rows as
-cylinders. The dashed steps are the ones only the critic's run takes: the critic's review, and the
-reminder of what is still owed, since without the critic the firm credits the whole deduction:
+The run's tape, drawn by `effective.graph`: one node per recorded step, named by its op, with the
+ledger's rows as cylinders named by their event and its read as a rounded box. Every row belongs to
+the one settlement, `INV-1001` paid by `PAY-5501`, which the names leave out. The dashed steps are
+the ones only the critic's run takes: the critic's review, and the reminder of what is still
+owed, since without the critic the firm credits the whole deduction:
 
 <!-- output: examples/configured_firm.py#run -->
 ```mermaid
 graph TD
-  n0["step;tool;knowledge:main"]
-  n1["gather:0,0;repair:explain;d:0;step;llm:explain"]
-  n2["repair:engage;d:0;step;llm:engage"]
-  n3["step;tool:claimant"]
-  n4(["ledger-read;settle:main,INV-1001,PAY-5501"])
-  n5[("ledger;approval-asked:credit,run;ledger;settle:main,INV-1001,PAY-5501")]
-  n6[("ledger;approval-ruled:credit,run;ledger;settle:main,INV-1001,PAY-5501")]
-  n7[("ledger;settle:main,INV-1001,PAY-5501")]
-  n8["step;tool:credit-memo"]
-  n9["step;tool:apply-payment"]
-  n10["step;tool:apply-memo"]
-  n11["step;tool:notify"]
-  n12["retry:remind;d:0;step;tool:remind"]
-  n13[("ledger;settlement-ended:main,INV-1001,PAY-5501")]
+  n0["knowledge:main"]
+  n1["llm:explain"]
+  n2["llm:engage"]
+  n3["tool:claimant"]
+  n4(["ledger-read settle:main"])
+  n5[("approval-asked:credit")]
+  n6[("approval-ruled:credit")]
+  n7[("settle:main")]
+  n8["tool:credit-memo"]
+  n9["tool:apply-payment"]
+  n10["tool:apply-memo"]
+  n11["tool:notify"]
+  n12["tool:remind"]
+  n13[("settlement-ended:main")]
   n0 --> n1
   n1 --> n2
   n2 --> n3

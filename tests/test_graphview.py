@@ -1036,6 +1036,13 @@ def test_a_label_carrying_author_text_does_not_break_the_render():
         assert line.count('"') in (0, 2), line
 
 
+def test_a_label_the_caller_gives_names_the_node_escaped_like_a_key():
+    """A caller's label keeps the node's shape, and a quote in it is escaped."""
+    graph = from_keys("r1", ["step;tool:a", 'ledger;r1:he said "hi"'])
+    out = to_mermaid(graph, label=lambda node: node.key.rpartition(";")[2])
+    assert out.splitlines()[1:3] == ['  n0["tool:a"]', '  n1[("r1:he said #quot;hi#quot;")]']
+
+
 def test_the_projection_sigil_reaches_every_renderer_unescaped():
     """`*` marks a coordinate a view dropped, so it lands in a label wherever a fold does. It needs
     no escape anywhere the graph renders: XML text and attribute data both take it verbatim, and

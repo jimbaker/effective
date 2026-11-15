@@ -17,10 +17,15 @@ entries. This file proves that those finite operations compute the proved ones, 
 | a defined composition of well-typed configs is well-typed | `bothN_wellTyped`, `over_wellTyped`, `within_wellTyped` |
 | `over` keeps the base's declarations and schemas         | `over_keeps_declarations`          |
 | `over` succeeds exactly when the change's names are declared and its values admitted | `over_isSome_iff` |
+| a refusal lists every name whose operation refuses there, with its refusal, and no other; a `both` whose names all join lists instead each declared name a shorter one is a prefix of | `bothF_refusals`, `overF_refusals` |
+| why one name refuses: two schemas, two values, an undeclared name, a value not admitted | `bothAt_error`, `overAt_error` |
+| the names an update lists as undeclared are those the change declares and the base does not | `overF_undeclared` |
 
-**Definedness, not refusals.** Refinement is stated on `Except.toOption`: the finite operation
-refuses exactly when the abstract one is undefined. Which names a refusal lists is pinned by the
-vectors, not here.
+**Definedness, then refusals.** Refinement is stated on `Except.toOption`: the finite operation
+refuses exactly when the abstract one is undefined. The refusal theorems then say which names a
+refusal lists. A variadic `both` joins each name's entries in part order, as Python does, so the
+refusal at a name is the first clash in that order; Python visits the names in its own order, so
+the conformance test accepts any listed name with its listed refusal.
 
 **Variadic `both`.** Python's `both(*parts)` joins every name across the parts and checks prefixes
 once, at the end. `bothN` folds the binary `both` from `empty`, checking at each step; the two
@@ -496,6 +501,142 @@ theorem over_isSome_iff (layer : Layer) (base change : Config S V) :
   rw [lift_isSome]
   exact forall_congr' fun p => overD_isSome admits
 
+/-! ## Which names a refusal lists
+
+A refused operation lists names with their refusals. The conformance test accepts Python's
+refusal when it is one of them, so these theorems say what the list holds: every name whose
+pointwise operation refuses, with that refusal, and no other; or, for a `both` whose names all
+join, each declared name a shorter one is a prefix of, as a collision. The `Undeclared` names are exactly
+those the change declares and the base does not, which Python reports all at once. -/
+
+theorem errOf_some {r : Except Refusal (Option (Entry S V))} {e : Refusal} :
+    errOf r = some e ↔ r = .error e := by
+  cases r <;> simp [errOf]
+
+theorem mem_failsOf {names : List Path} {f : Path → Except Refusal (Option (Entry S V))}
+    {p : Path} {r : Refusal} : (p, r) ∈ failsOf names f ↔ p ∈ names ∧ f p = .error r := by
+  simp only [failsOf, List.mem_filterMap, Option.map_eq_some_iff, errOf_some, Prod.mk.injEq]
+  constructor
+  · rintro ⟨q, hq, r', he, rfl, rfl⟩; exact ⟨hq, he⟩
+  · rintro ⟨hp, he⟩; exact ⟨p, hp, r, he, rfl, rfl⟩
+
+/-- The names `collisionsF` lists: each declared name that a shorter declared name is a prefix
+    of, as a collision. -/
+theorem mem_collisionsF {c : FConfig S V} {p : Path} {r : Refusal} :
+    (p, r) ∈ collisionsF c ↔
+      r = .collision ∧ p ∈ namesF c ∧ ∃ q ∈ namesF c, q ≠ p ∧ q <+: p := by
+  simp only [collisionsF, List.mem_flatMap, List.mem_filterMap, namesF, List.mem_map,
+    Option.ite_none_right_eq_some, Option.some.injEq, Prod.mk.injEq, List.isPrefixOf_iff_prefix]
+  constructor
+  · rintro ⟨⟨q, e⟩, hq, ⟨p', e'⟩, hp, ⟨hne, hpre⟩, rfl, rfl⟩
+    exact ⟨rfl, ⟨(p', e'), hp, rfl⟩, q, ⟨(q, e), hq, rfl⟩, hne, hpre⟩
+  · rintro ⟨rfl, ⟨⟨p', e'⟩, hp, rfl⟩, q, ⟨⟨q', e⟩, hq, rfl⟩, hne, hpre⟩
+    exact ⟨(q', e), hq, (p', e'), hp, ⟨hne, hpre⟩, rfl, rfl⟩
+
+/-- A name no part declares joins to nothing. -/
+theorem joinF_off {parts : List (FConfig S V)} {p : Path}
+    (h : p ∉ canonSet (parts.flatMap (·.map (·.1)))) : joinF parts p = .ok none := by
+  rw [joinF_eq]
+  apply fold_none
+  intro c hc
+  obtain ⟨part, hpart, rfl⟩ := List.mem_map.1 hc
+  exact lookupF_none fun hm => h ((mem_canonSet _ _).2 (List.mem_flatMap.2 ⟨part, hpart, hm⟩))
+
+/-- A refused `bothF` lists either every name whose join refuses, with its refusal, or, when every
+    name joins, every name of the joined config that a shorter one is a prefix of. -/
+theorem bothF_refusals {parts : List (FConfig S V)} {fs : List (Path × Refusal)}
+    (h : bothF parts = .error fs) :
+    (fs ≠ [] ∧ ∀ p r, (p, r) ∈ fs ↔ joinF parts p = .error r) ∨
+    ((∀ p, ∃ x, joinF parts p = .ok x) ∧ ∀ p r, (p, r) ∈ fs ↔ r = .collision ∧
+      (okSome (joinF parts p)).isSome ∧
+      ∃ q, (okSome (joinF parts q)).isSome ∧ q ≠ p ∧ q <+: p) := by
+  set names := canonSet (parts.flatMap (·.map (·.1))) with hnames
+  have hn : names.Nodup := nodup_canonSet _
+  have declared : ∀ p r, joinF parts p = .error r → p ∈ names := fun p r he => by
+    by_contra hp; rw [joinF_off hp] at he; cases he
+  unfold bothF at h
+  simp only [← hnames] at h
+  split_ifs at h with hf hcol
+  · injection h with h; subst h
+    refine Or.inl ⟨hf, fun p r => ?_⟩
+    rw [mem_failsOf]
+    exact ⟨And.right, fun he => ⟨declared p r he, he⟩⟩
+  · injection h with h; subst h
+    have ok : ∀ p, ∃ x, joinF parts p = .ok x := fun p => by
+      by_cases hp : p ∈ names
+      · exact errOf_none.1 (failsOf_nil.1 (not_not.1 hf) p hp)
+      · exact ⟨none, joinF_off hp⟩
+    have inPick : ∀ p, p ∈ namesF (pick names fun q => okSome (joinF parts q)) ↔
+        (okSome (joinF parts p)).isSome := fun p => by
+      rw [← lookupF_isSome, lookupF_pick hn]
+      by_cases hp : p ∈ names
+      · simp [hp]
+      · simp [hp, joinF_off hp, okSome]
+    refine Or.inr ⟨ok, fun p r => ?_⟩
+    rw [mem_collisionsF, inPick]
+    simp only [inPick]
+
+/-- A refused `overF` lists every name whose update refuses, with its refusal, and no other. -/
+theorem overF_refusals {layer : Layer} {base change : FConfig S V} {fs : List (Path × Refusal)}
+    (h : overF admits layer base change = .error fs) :
+    fs ≠ [] ∧ ∀ p r, (p, r) ∈ fs ↔
+      overAt admits layer (lookupF base p) (lookupF change p) = .error r := by
+  set names := canonSet (base.map (·.1) ++ change.map (·.1)) with hnames
+  have declared : ∀ p r, overAtF admits layer base change p = .error r → p ∈ names := by
+    intro p r he
+    by_contra hp
+    have hb : lookupF base p = none := lookupF_none fun hm =>
+      hp ((mem_canonSet _ _).2 (List.mem_append_left _ hm))
+    have hc : lookupF change p = none := lookupF_none fun hm =>
+      hp ((mem_canonSet _ _).2 (List.mem_append_right _ hm))
+    simp [overAtF, hb, hc, overAt] at he
+  unfold overF at h
+  simp only [← hnames] at h
+  split_ifs at h with hf
+  injection h with h; subst h
+  refine ⟨hf, fun p r => ?_⟩
+  rw [mem_failsOf]
+  exact ⟨And.right, fun he => ⟨declared p r he, he⟩⟩
+
+/-- `both` at one name refuses as `mistyped` when the two schemas differ, and as `conflict` when
+    they agree and both entries bind, to different values. -/
+theorem bothAt_error {x y : Option (Entry S V)} {r : Refusal} :
+    bothAt x y = .error r ↔ ∃ e₁ e₂, x = some e₁ ∧ y = some e₂ ∧
+      ((e₁.schema ≠ e₂.schema ∧ r = .mistyped) ∨
+        (e₁.schema = e₂.schema ∧ ∃ b₁ b₂, e₁.bound = some b₁ ∧ e₂.bound = some b₂ ∧
+          b₁.value ≠ b₂.value ∧ r = .conflict)) := by
+  rcases x with _ | ⟨s₁, _ | ⟨v₁, h₁⟩⟩ <;> rcases y with _ | ⟨s₂, _ | ⟨v₂, h₂⟩⟩ <;>
+    simp only [bothAt, bothE, Except.map] <;> (repeat' split_ifs) <;> simp_all [eq_comm]
+
+/-- An update refuses a name as `undeclared` when the change declares it and the base does not,
+    and as `mistyped` when the change binds a value the base's schema does not admit. -/
+theorem overAt_error {layer : Layer} {x y : Option (Entry S V)} {r : Refusal} :
+    overAt admits layer x y = .error r ↔
+      (x = none ∧ y.isSome ∧ r = .undeclared) ∨
+      (∃ eb ec bc, x = some eb ∧ y = some ec ∧ ec.bound = some bc ∧
+        admits eb.schema bc.value = false ∧ r = .mistyped) := by
+  rcases x with _ | ⟨sb, bb⟩ <;> rcases y with _ | ⟨s₂, _ | ⟨v₂, h₂⟩⟩
+  · simp [overAt]
+  · simp [overAt]; exact eq_comm
+  · simp [overAt]; exact eq_comm
+  · simp [overAt]
+  · simp [overAt]
+  · by_cases ha : admits sb v₂ = true
+    · simp [overAt, ha]
+    · simp [overAt, ha]; exact eq_comm
+
+/-- The names a refused update lists as undeclared are exactly those the change declares and the
+    base does not: Python's `Undeclared` reports them together. -/
+theorem overF_undeclared {layer : Layer} {base change : FConfig S V} {fs : List (Path × Refusal)}
+    (h : overF admits layer base change = .error fs) (p : Path) :
+    (p, .undeclared) ∈ fs ↔ p ∉ namesF base ∧ p ∈ namesF change := by
+  rw [(overF_refusals admits h).2, overAt_error, ← lookupF_isSome, ← lookupF_isSome]
+  constructor
+  · rintro (⟨hb, hc, -⟩ | ⟨-, -, -, -, -, -, -, ⟨⟩⟩)
+    simp [hb, hc]
+  · rintro ⟨hb, hc⟩
+    exact Or.inl ⟨Option.not_isSome_iff_eq_none.1 hb, hc, rfl⟩
+
 #print axioms bothF_refines
 #print axioms bothF_valid
 #print axioms bothF_refines_pair
@@ -507,5 +648,10 @@ theorem over_isSome_iff (layer : Layer) (base change : Config S V) :
 #print axioms over_wellTyped
 #print axioms over_keeps_declarations
 #print axioms over_isSome_iff
+#print axioms bothF_refusals
+#print axioms overF_refusals
+#print axioms bothAt_error
+#print axioms overAt_error
+#print axioms overF_undeclared
 
 end Effective.Config

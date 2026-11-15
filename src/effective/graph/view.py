@@ -1019,7 +1019,13 @@ def ledger_collisions(graph: RunGraph) -> tuple[Collision, ...]:
     )
 
 
-def to_mermaid(graph: RunGraph, *, direction: str = "TD", title: str | None = None) -> str:
+def to_mermaid(
+    graph: RunGraph,
+    *,
+    direction: str = "TD",
+    title: str | None = None,
+    label: Callable[[Node], str] | None = None,
+) -> str:
     """Render a graph as a Mermaid flowchart: the portable target.
 
     Mermaid because it is TEXT: an agent reading a projection gets the same artifact a human looks
@@ -1028,17 +1034,20 @@ def to_mermaid(graph: RunGraph, *, direction: str = "TD", title: str | None = No
     **Markdown on GitHub is what renders it.** `cards/render_html.py` ships a Vega bootstrap and
     the cards IR has no `Diagram` cell, so serving this to a browser needs a mermaid.js bootstrap.
 
-    Node labels carry the count when a folded node stands for more than one execution, and edge
-    labels carry the traversal count when an edge was taken more than once."""
+    A node is labeled by its key, or by `label(node)` when the caller gives one; either label is
+    escaped and carries the node's count, state and measurements, and node ids and edges stay
+    tied to keys. Node labels carry the count when a folded node stands for more than one
+    execution, and edge labels carry the traversal count when an edge was taken more than once."""
     ids = {node.key: _ident(i) for i, node in enumerate(graph.nodes)}
     lines = [f"graph {direction}"]
     if title:
         lines.insert(0, f"---\ntitle: {title}\n---")
     for node in graph.nodes:
         open_, close = _SHAPES.get(node.kind, ("[", "]"))
-        label = _label(node.key if node.count == 1 else f"{node.key} x{node.count}")
+        name = node.key if label is None else label(node)
+        text = _label(name if node.count == 1 else f"{name} x{node.count}")
         if node.state != COMMITTED:
-            label = f"{label}<br/>({node.state})"
+            text = f"{text}<br/>({node.state})"
         # Each half is rendered only when MEASURED, as `effective.graph.layout.svg._detail` does:
         # an unmeasured node (`None`) renders no badge, where `$0.0000` would claim a measurement
         # nobody took (see `Node.cost`).
@@ -1054,8 +1063,8 @@ def to_mermaid(graph: RunGraph, *, direction: str = "TD", title: str | None = No
         if node.duration_ns is not None:
             badge.append(f"{node.duration_ns / 1e6:.0f}ms")
         if badge:
-            label = f"{label}<br/>{' · '.join(badge)}"
-        lines.append(f'  {ids[node.key]}{open_}"{label}"{close}')
+            text = f"{text}<br/>{' · '.join(badge)}"
+        lines.append(f'  {ids[node.key]}{open_}"{text}"{close}')
     for edge in graph.edges:
         if edge.src not in ids or edge.dst not in ids:
             continue

@@ -1,11 +1,13 @@
 """Conformance: the live `effective.config.combinator` against the Lean model's rows.
 
-`formal/lean/Effective/Config.lean` proves the algebra's laws of a pointwise model, and
+`formal/lean/Effective/Config.lean` proves the algebra's laws of a pointwise model,
+`formal/lean/Effective/ConfigValue.lean` a value's canonical form, and
 `formal/lean/ConfigVectors.lean` evaluates that model on finite configs into
 `formal/config_vectors.json`. Each row is an operation (`both` over its parts, `over` with its
-updates in turn, `within`, the canonical form, a record's key orders) and the outcome the model
-gives: the composed config, with each name's schema, value and history, or every name that
-refuses and why. `just formal-vectors-check` shows the file is what the model emits now.
+updates in turn, `within`, the canonical form, a record's key orders, a nested value's field
+orders) and the outcome the model gives: the composed config, with each name's schema, value
+and history, or every name that refuses and why. `just formal-vectors-check` shows the file is
+what the model emits now.
 
 Where several names refuse at once, Python raises the first it meets, so a row accepts any refusal
 the model lists for the type raised, except `Undeclared`, which `over` raises before anything else
@@ -14,6 +16,7 @@ rows' parts, the tests also check on the live functions that `both` commutes, gr
 and that `within` distributes over it.
 """
 
+import hashlib
 import json
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -37,6 +40,7 @@ from effective.config.combinator import (
     path,
     within,
 )
+from effective.config.secrets import SecretRef
 from effective.handlers.base import content_digest
 from effective.ops import CompositionRefused
 
@@ -166,6 +170,34 @@ def test_the_digest_reads_the_models_canonical_form(row: dict[str, Any]):
 def test_a_records_key_order_never_reaches_the_digest(row: dict[str, Any]):
     expected = content_digest([[["r"], dict(row["canonical"])]])
     assert {digest(given("r", dict(order))) for order in row["orders"]} == {expected}
+
+
+def _value(spelled: Any) -> Any:
+    """A row's value: an object with the one key `$secret` is a secret reference, and any other
+    object a record in the row's own field order."""
+    match spelled:
+        case {"$secret": dict(ref)} if len(spelled) == 1:
+            return SecretRef(**ref)
+        case dict():
+            return {key: _value(item) for key, item in spelled.items()}
+        case list():
+            return [_value(item) for item in spelled]
+        case _:
+            return spelled
+
+
+def _hashed_as_written(canonical: Any) -> str:
+    """The digest of `r` bound to a value whose canonical form the model wrote, hashed in the
+    model's own key order rather than sorted again, so a model that ordered keys otherwise than
+    Python's encoder would give another digest."""
+    written = json.dumps([[["r"], canonical]], separators=(",", ":"))
+    return hashlib.sha256(written.encode()).hexdigest()[:16]
+
+
+@pytest.mark.parametrize("row", _rows("value"))
+def test_a_value_reaches_the_digest_as_the_model_encodes_it(row: dict[str, Any]):
+    expected = _hashed_as_written(row["canonical"])
+    assert {digest(given("r", _value(order))) for order in row["orders"]} == {expected}
 
 
 def _attempt(compose) -> Any:

@@ -1,4 +1,5 @@
 import Effective.Config
+import Effective.ConfigValue
 
 /-!
 Emit the config combinator's conformance vectors as JSON: each row an operation on finite configs
@@ -10,7 +11,8 @@ and the outcome the Lean model (`Effective/Config.lean`) gives it, evaluated by 
 The Python conformance test (`tests/test_config_conformance.py`) runs the live
 `effective.config.combinator` against these rows. The states below put each name absent,
 declared, or bound with a history, so clashes, mistyped layers, undeclared names, prefix
-collisions and history merges all occur.
+collisions and history merges all occur. The `value` rows encode nested values in several field
+orders with `tag` (`Effective/ConfigValue.lean`), a secret reference among them.
 
 Every config a row starts from names each path once, and `main` refuses to emit a row that does
 not: `lookupF` reads the first of two entries for one name, where the Python decoder refuses the
@@ -93,16 +95,10 @@ structure Row where
   inputs : List C
   heads : List Path
 
-/-- A segment Python's `path` accepts: a lower-case letter, then lower-case letters, digits and
-    single underscores. Holding every name to it keeps `name`'s dotted spelling one-to-one, so
-    `["a.b"]` and `["a", "b"]` never meet as one Python name. -/
-def segOk (s : String) : Bool :=
-  match s.toList with
-  | [] => false
-  | c :: _ => c.isLower && s.toList.all (fun ch => ch.isLower || ch.isDigit || ch == '_') &&
-      (s.splitOn "__").length == 1
-
-def pathOk (p : Path) : Bool := !p.isEmpty && p.all segOk
+/-- Each segment is one `segmentOk` (`Effective/ConfigValue.lean`) accepts, as Python's `path`
+    requires. Holding every name to it keeps `name`'s dotted spelling one-to-one, so `["a.b"]` and
+    `["a", "b"]` never meet as one Python name. -/
+def pathOk (p : Path) : Bool := !p.isEmpty && p.all segmentOk
 
 /-- A config Python's constructor admits, as far as names go: each a path of valid segments,
     named once, and none the prefix of another. A row starting from any other config would be
@@ -137,6 +133,39 @@ def recordRow (orders : List (List (String × Int))) : Row :=
   ⟨obj [kv "op" (str "record"),
     kv "orders" (arr (orders.map fun o => arr (o.map fun (k, v) => arr [str k, toString v]))),
     kv "canonical" (arr ((canonRecord orders.head!).map fun (k, v) => arr [str k, toString v]))], [], []⟩
+
+/-- A value as a row spells it: a record as an object in its own field order, a secret
+    reference as the one-field object Python's decoder turns back into one. -/
+def valueJson : Value → String
+  | .null => "null"
+  | .bool b => if b then "true" else "false"
+  | .int n => toString n
+  | .str t => str t
+  | .list xs => arr (xs.map valueJson)
+  | .record kvs => obj (kvs.map fun f => kv f.1 (valueJson f.2))
+  | .secret sc n p => obj [kv "$secret" (obj [kv "scope" (str sc), kv "name" (str n),
+      kv "purpose" (str p)])]
+decreasing_by
+  all_goals first
+    | decreasing_tactic
+    | (rename_i h; have := List.sizeOf_lt_of_mem h; cases f; simp_all; omega)
+
+def jsonText : Json → String
+  | .null => "null"
+  | .bool b => if b then "true" else "false"
+  | .int n => toString n
+  | .str t => str t
+  | .arr xs => arr (xs.map jsonText)
+  | .obj kvs => obj (kvs.map fun f => kv f.1 (jsonText f.2))
+decreasing_by
+  all_goals first
+    | decreasing_tactic
+    | (rename_i h; have := List.sizeOf_lt_of_mem h; cases f; simp_all; omega)
+
+/-- One value in several field orders, and the canonical form the model gives the first. -/
+def valueRow (orders : List Value) : Row :=
+  ⟨obj [kv "op" (str "value"), kv "orders" (arr (orders.map valueJson)),
+    kv "canonical" (jsonText (tag (orders.headD .null)))], [], []⟩
 
 def pairs : List Row :=
   states.flatMap fun x => states.map fun y => bothRow [at1 a x, at1 a y]
@@ -194,9 +223,26 @@ def records : List Row :=
     recordRow [[("c", 3), ("a", 1), ("b", 2)], [("a", 1), ("b", 2), ("c", 3)],
       [("b", 2), ("c", 3), ("a", 1)]] ]
 
+def odoo : Value := .secret "firm" "odoo" "erp"
+
+/-- Nested records reordered at every depth, a list of records, a secret reference, and keys that
+    tell code-point order from other orders (`a0 < a_ < aa < z`), each a value Python's `given`
+    infers a schema for: lists hold one kind of item. Each list is out of sorted order, so a
+    serializer that sorted lists would fail its row. -/
+def values : List Row :=
+  [ valueRow [.record [("b", .record [("y", .list [.int 2, .int 1]), ("x", .str "s")]), ("a", odoo)],
+      .record [("a", odoo), ("b", .record [("x", .str "s"), ("y", .list [.int 2, .int 1])])]],
+    valueRow [.list [.record [("q", .int 4), ("p", .int 3)], .record [("p", .int 1), ("q", .int 2)]],
+      .list [.record [("p", .int 3), ("q", .int 4)], .record [("q", .int 2), ("p", .int 1)]]],
+    valueRow [odoo],
+    valueRow [.record [("on", .bool true), ("key", odoo), ("n", .int 3)],
+      .record [("n", .int 3), ("key", odoo), ("on", .bool true)]],
+    valueRow [.record [("z", .int 1), ("aa", .int 2), ("a_", .int 3), ("a0", .int 4)],
+      .record [("a_", .int 3), ("z", .int 1), ("a0", .int 4), ("aa", .int 2)]] ]
+
 def main : IO Unit := do
   let rows := pairs ++ triples ++ multiBoth ++ overs ++ chains ++ multiOver ++ withins ++
-    canonicals ++ records
+    canonicals ++ records ++ values
   if let some row := rows.find? (fun r => !(r.inputs.all admissible && r.heads.all pathOk)) then
     throw (IO.userError s!"a row starts from a config Python cannot hold: {row.json}")
   IO.println ("[\n" ++ String.intercalate ",\n" (rows.map ("  " ++ ·.json)) ++ "\n]")

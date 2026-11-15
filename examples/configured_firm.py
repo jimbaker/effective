@@ -29,11 +29,24 @@ from uuid import UUID
 from effective.checkpoints import keys, read_sqlite_conn
 from effective.config.combinator import Conflict, both, digest, given, history
 from effective.graph.lineage import canonical
-from effective.graph.view import from_keys, to_mermaid
+from effective.graph.view import Node, from_keys, to_mermaid
 from examples.agent_firm.__main__ import FIRM, NO_CRITIC, main, settle
 
 RUNS = {"the critic": (FIRM, "with-critic"), "no critic": (NO_CRITIC, "no-critic")}
 """Each run's config and the id it runs under."""
+
+
+def named(node: Node) -> str:
+    """A step by its op, and a ledger row or read by its event. Every row belongs to the one
+    settlement, `INV-1001` paid by `PAY-5501`, so the drawing leaves the settlement out."""
+    head, _, rest = node.key.partition(";")
+    match node.kind:
+        case "ledger":
+            return rest.partition(";")[0].partition(",")[0]
+        case "read":
+            return f"{head} {rest.partition(',')[0]}"
+        case _:
+            return node.key.rpartition(";")[2]
 
 
 def section(name: str) -> None:
@@ -90,7 +103,7 @@ def main_() -> None:
 
     section("run")
     critic, plain = runs["the critic"][1], set(runs["no critic"][1])
-    graph = to_mermaid(from_keys("run", critic))
+    graph = to_mermaid(from_keys("run", critic), label=named)
     marked = [f"n{index}" for index, key in enumerate(critic) if key not in plain]
     print(graph)
     print("  classDef critic stroke-width:3px,stroke-dasharray:4 2")

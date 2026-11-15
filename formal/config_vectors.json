@@ -517,5 +517,10 @@
   {"op": "canonical", "config": [{"name": "l", "schema": "list_int", "value": [2, 1], "history": []}], "canonical": [[["l"], [2, 1]]]},
   {"op": "canonical", "config": [{"name": "b.c", "schema": "int", "value": 1, "history": []}, {"name": "a", "schema": "int", "value": 2, "history": []}, {"name": "b.a", "schema": "optional_int", "value": null, "history": []}], "canonical": [[["a"], 2], [["b", "a"], null], [["b", "c"], 1]]},
   {"op": "record", "orders": [[["p", 1], ["q", 2]], [["q", 2], ["p", 1]]], "canonical": [["p", 1], ["q", 2]]},
-  {"op": "record", "orders": [[["c", 3], ["a", 1], ["b", 2]], [["a", 1], ["b", 2], ["c", 3]], [["b", 2], ["c", 3], ["a", 1]]], "canonical": [["a", 1], ["b", 2], ["c", 3]]}
+  {"op": "record", "orders": [[["c", 3], ["a", 1], ["b", 2]], [["a", 1], ["b", 2], ["c", 3]], [["b", 2], ["c", 3], ["a", 1]]], "canonical": [["a", 1], ["b", 2], ["c", 3]]},
+  {"op": "value", "orders": [{"b": {"y": [2, 1], "x": "s"}, "a": {"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}}, {"a": {"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}, "b": {"x": "s", "y": [2, 1]}}], "canonical": {"a": {"$secret": {"name": "odoo", "purpose": "erp", "scope": "firm"}}, "b": {"x": "s", "y": [2, 1]}}},
+  {"op": "value", "orders": [[{"q": 4, "p": 3}, {"p": 1, "q": 2}], [{"p": 3, "q": 4}, {"q": 2, "p": 1}]], "canonical": [{"p": 3, "q": 4}, {"p": 1, "q": 2}]},
+  {"op": "value", "orders": [{"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}], "canonical": {"$secret": {"name": "odoo", "purpose": "erp", "scope": "firm"}}},
+  {"op": "value", "orders": [{"on": true, "key": {"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}, "n": 3}, {"n": 3, "key": {"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}, "on": true}], "canonical": {"key": {"$secret": {"name": "odoo", "purpose": "erp", "scope": "firm"}}, "n": 3, "on": true}},
+  {"op": "value", "orders": [{"z": 1, "aa": 2, "a_": 3, "a0": 4}, {"a_": 3, "z": 1, "a0": 4, "aa": 2}], "canonical": {"a0": 4, "a_": 3, "aa": 2, "z": 1}}
 ]

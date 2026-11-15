@@ -32,7 +32,8 @@ language; the vector program instantiates them at `Sch` and `Val` below.
 | names were bound in, and schemas     | `canonical_both_comm`                       |
 | and histories                        |                                             |
 | a record's key order never reaches   | `record_perm` (flat records), and           |
-| identity, a list's order does        | `list_order_kept`                           |
+| identity, a list's order does        | `list_order_kept`; nested records, lists    |
+|                                      | and the secret's tag in `ConfigValue.lean`  |
 
 **Definedness.** Python raises; here an operation returns `Option`. Which refusal Python raises
 first can depend on dict order when several names clash at once, so the laws are about

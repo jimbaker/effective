@@ -138,7 +138,8 @@ class Secret:
 
 class Credentials(Protocol):
     """Resolves a reference to its credential, inside the handler call that needs it, for that
-    attempt. Providers (the environment, a file, a secret manager) plug in here."""
+    attempt. Providers (the environment, a file, a secret manager) plug in here;
+    `effective.config.stores` builds one from a config naming a store for each scope."""
 
     def __call__(self, ref: SecretRef) -> Secret: ...
 
