@@ -10,7 +10,7 @@ config, and the command runs on the config resolved.
 - `--models.critic gpt` sets a leaf by its dotted name: a string takes the text, a number or a
   list of scalars its parse;
 - an alias, such as `--odoo`, sets its bindings, here `erp="odoo"`;
-- `--show` prints each name's value, the layer that set it last and the layers before it, then
+- `--show` prints each name's value and the layers that set it, as `history` holds them, then
   the config's digest, and runs nothing. A config keeps the layers that set a name, not the
   values they set, so the earlier values are not shown.
 
@@ -256,13 +256,13 @@ def _switch(ident: str) -> inspect.Parameter:
 
 
 def _shown(config: Config) -> Any:
-    """The provenance table `--show` prints: each name, its value, the layer that set it last and
-    the layers before, then the digest."""
+    """The provenance table `--show` prints: each name, its value and the layers that set it, as
+    `history` holds them, `base` for none; then the digest."""
     rows = []
     for at in config.names():
         layers = config.histories.get(at, ())
         value = json.dumps(as_json(config.values[at])) if at in config.values else "unbound"
-        last = layers[-1] if layers else "base"
-        rows.append([t"{'.'.join(at):code}", t"{value:code}", last, ", ".join(layers[:-1])])
-    head = ["name", "value", "set by", "over"]
+        named = [layer or '""' for layer in layers] or ["base"]
+        rows.append([t"{'.'.join(at):code}", t"{value:code}", ", ".join(named)])
+    head = ["name", "value", "layers"]
     return t"{table(head, rows)}\n\ndigest {digest(config):code}"

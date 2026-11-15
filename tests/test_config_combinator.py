@@ -1,18 +1,32 @@
 """The config combinator's values, refusals and resolution: what a law test over integers cannot
 reach. The laws themselves are in `test_config_laws.py`."""
 
+from decimal import Decimal
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from effective.config.combinator import (
     BOOL,
     FLOAT,
     INT,
     STR,
+    Config,
+    Malformed,
     Mistyped,
     NameCollision,
+    Record,
+    Reshaped,
+    Scalar,
     UnboundName,
     Undeclared,
     both,
@@ -108,6 +122,78 @@ def test_a_name_is_either_a_record_or_its_leaves():
     assert leaves.names() == (("models", "critic"), ("models", "proposer"))
 
 
+X = ("x",)
+
+
+class Lenient(Scalar):
+    """A scalar that admits `True` as an `int`, which would let `1` and `True` compare equal."""
+
+    def admits(self, value: Any) -> bool:
+        return type(value) in (int, bool)
+
+
+@pytest.mark.parametrize(
+    ("schemas", "values", "histories", "refusal"),
+    [
+        ({X: INT}, {X: 1}, {}, Malformed),
+        ({}, {X: 1}, {X: ()}, Undeclared),
+        ({X: INT}, {}, {X: ("a",)}, Malformed),
+        ({X: INT}, {X: 1}, {X: "a"}, Malformed),
+        ({X: INT}, {X: "oops"}, {X: ()}, Mistyped),
+        ({X: INT}, {X: True}, {X: ()}, Mistyped),
+        ({X: int}, {}, {}, Malformed),
+        ({X: optional(int)}, {}, {}, Malformed),  # ty: ignore[invalid-argument-type]
+        ({X: INT}, {X: 1}, {X: (1,)}, Malformed),
+        ({X: Lenient("int")}, {}, {}, Malformed),
+        ({X: Scalar("integer")}, {}, {}, Malformed),
+        ({X: Record([("p", INT)])}, {}, {}, Malformed),  # ty: ignore[invalid-argument-type]
+        ({X: Record(((1, INT),))}, {}, {}, Malformed),  # ty: ignore[invalid-argument-type]
+        ({X: Record((("p",),))}, {}, {}, Malformed),  # ty: ignore[invalid-argument-type]
+        ({X: Record(None)}, {}, {}, Malformed),  # ty: ignore[invalid-argument-type]
+        ({X: Record((("q", INT), ("p", INT)))}, {}, {}, Malformed),
+        ({X: Record((("p", INT), ("p", INT)))}, {}, {}, Malformed),
+        ({("X",): INT}, {}, {}, NameCollision),
+        ({(): INT}, {}, {}, NameCollision),
+        ({"x": INT}, {}, {}, NameCollision),
+        ({(1,): INT}, {}, {}, NameCollision),
+    ],
+    ids=[
+        "a value with no history",
+        "a value with no schema",
+        "a history with no value",
+        "a history that is no tuple of layers",
+        "a value its schema refuses",
+        "a bool under INT",
+        "a type for a schema",
+        "a type inside a schema",
+        "a history whose layers are no names",
+        "a schema subclass that admits more",
+        "a scalar of no kind",
+        "a record whose fields can change",
+        "a record field named by no string",
+        "a record field with no schema",
+        "a record with no fields",
+        "a record whose fields are out of order",
+        "a record naming one field twice",
+        "a segment out of the grammar",
+        "the empty path",
+        "a string for a path",
+        "a segment that is no string",
+    ],
+)
+def test_a_config_built_by_hand_holds_what_the_combinators_would(
+    schemas, values, histories, refusal
+):
+    with pytest.raises(refusal) as refused:
+        Config(schemas, values, histories)
+    assert str(refused.value)
+
+
+def test_declare_refuses_what_is_no_schema():
+    with pytest.raises(Malformed):
+        declare("x", int)  # ty: ignore[invalid-argument-type]
+
+
 def test_two_parts_declaring_one_name_at_two_schemas_refuse():
     with pytest.raises(Mistyped):
         both(declare("x", INT), declare("x", optional(INT)))
@@ -187,9 +273,29 @@ def test_both_merges_differing_histories_of_one_binding_in_sorted_order():
     assert history(both(a, b), "x") == history(both(b, a), "x") == ("cli", "live")
 
 
-def test_both_keeps_an_agreeing_history_in_its_order():
-    twice = over(over(given("x", 1), given("x", 2), layer="z"), given("x", 3), layer="a")
-    assert history(both(twice, twice), "x") == ("z", "a")
+TWICE = over(over(given("x", 1), given("x", 2), layer="z"), given("x", 3), layer="a")
+REPEATED = over(over(given("x", 1), given("x", 2), layer="l"), given("x", 3), layer="l")
+
+
+@pytest.mark.parametrize(
+    ("parts", "layers"),
+    [
+        ((TWICE, TWICE), ("z", "a")),
+        ((TWICE, given("x", 3)), ("z", "a")),
+        ((given("x", 3), TWICE), ("z", "a")),
+        ((REPEATED, given("x", 3)), ("l", "l")),
+        ((given("x", 3), REPEATED), ("l", "l")),
+    ],
+    ids=[
+        "the same chain",
+        "a plain given after",
+        "a plain given before",
+        "a repeated layer, given after",
+        "a repeated layer, given before",
+    ],
+)
+def test_both_keeps_a_chain_of_layers_in_the_order_applied(parts, layers):
+    assert history(both(*parts), "x") == layers
 
 
 def test_within_prefixes_every_name_whole():
@@ -258,4 +364,169 @@ def test_resolve_refuses_a_hole():
 def test_resolve_refuses_names_the_model_and_the_config_do_not_share(config, names):
     with pytest.raises(Undeclared) as refused:
         resolve(config, Firm)
+    assert refused.value.names == names
+
+
+class Flag(BaseModel):
+    x: bool
+
+
+class Ratio(BaseModel):
+    x: float
+
+
+class Defaulted(BaseModel):
+    x: int
+    y: int = 3
+
+
+class Doubled(BaseModel):
+    x: int
+
+    @field_validator("x")
+    @classmethod
+    def _doubled(cls, x: int) -> int:
+        return 2 * x
+
+
+class Nested(BaseModel):
+    inner: Defaulted
+
+
+class DoubledBefore(BaseModel):
+    x: int
+
+    @model_validator(mode="before")
+    @classmethod
+    def _doubled(cls, data: dict[str, Any]) -> dict[str, Any]:
+        data["x"] *= 2
+        return data
+
+
+class Hidden(BaseModel):
+    x: int
+    y: int = Field(default=3, exclude=True)
+
+
+class DoubledAndDumpedBack(Doubled):
+    @field_serializer("x")
+    def _halved(self, x: int) -> int:
+        return x // 2
+
+
+class Ref(BaseModel):
+    x: SecretRef
+
+
+class Ignoring(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    p: int
+
+
+class NestedIgnoring(BaseModel):
+    inner: Ignoring
+
+
+class Decimalized(BaseModel):
+    x: Any
+
+    @field_validator("x")
+    @classmethod
+    def _decimal(cls, x: Any) -> Decimal:
+        return Decimal("1")
+
+
+class Rekeyed(BaseModel):
+    x: Any
+
+    @field_validator("x")
+    @classmethod
+    def _rekeyed(cls, x: Any) -> list[dict[Any, int]]:
+        return [{None: 1}]
+
+
+class RekeyedExtra(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    def model_post_init(self, context: Any) -> None:
+        extras: dict[Any, Any] = self.__pydantic_extra__ or {}
+        extras[None] = extras.pop("null")
+
+
+class RekeyedExtras(BaseModel):
+    x: list[RekeyedExtra]
+
+
+class ConcealedRef(SecretRef):
+    @field_serializer("scope")
+    def _concealed(self, scope: str) -> str:
+        return "firm"
+
+
+class Rescoped(BaseModel):
+    x: SecretRef
+
+    @field_validator("x")
+    @classmethod
+    def _rescoped(cls, x: SecretRef) -> SecretRef:
+        return ConcealedRef(scope="other", name=x.name, purpose=x.purpose)
+
+
+class ShadowedByExtra(BaseModel):
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+    x: int = Field(alias="external")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _aliased(cls, data: dict[str, Any]) -> dict[str, Any]:
+        return {**data, "external": 2}
+
+
+def test_resolve_refuses_a_value_of_another_type_than_the_field():
+    with pytest.raises(ValidationError, match="x"):
+        resolve(given("x", 1), Flag)
+
+
+@pytest.mark.parametrize(
+    ("config", "model", "names"),
+    [
+        (given("x", 1), Ratio, (("x",),)),
+        (given("x", 1), Defaulted, (("y",),)),
+        (given("x", 1), Doubled, (("x",),)),
+        (given("inner.x", 1), Nested, (("inner", "y"),)),
+        (given("x", 1), DoubledBefore, (("x",),)),
+        (given("x", 1), Hidden, (("y",),)),
+        (given("x", 1), DoubledAndDumpedBack, (("x",),)),
+        (
+            given("x", REF.model_dump()),
+            Ref,
+            (("x",), ("x", "name"), ("x", "purpose"), ("x", "scope")),
+        ),
+        (both(given("inner.p", 1), given("inner.q", 2)), NestedIgnoring, (("inner", "q"),)),
+        (given("x", "Decimal('1')"), Decimalized, (("x",),)),
+        (given("x", REF), Rescoped, (("x",), ("x", "name"), ("x", "purpose"), ("x", "scope"))),
+        (given("x", 1), ShadowedByExtra, (("x",),)),
+        (given("x", [{"null": 1}]), Rekeyed, (("x",),)),
+        (given("x", [{"null": 1}]), RekeyedExtras, (("x",),)),
+    ],
+    ids=[
+        "an int made a float",
+        "a default",
+        "a validator's change",
+        "a nested default",
+        "a change before validation",
+        "a default kept out of the dump",
+        "a change a serializer undoes",
+        "a record made a secret reference",
+        "a nested name dropped",
+        "a value outside the config's values",
+        "a secret reference's subclass",
+        "a field an extra shadows",
+        "a record key of another type",
+        "an extra's key of another type",
+    ],
+)
+def test_resolve_refuses_a_model_holding_other_values_than_the_config(config, model, names):
+    with pytest.raises(Reshaped) as refused:
+        resolve(config, model)
     assert refused.value.names == names

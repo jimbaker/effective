@@ -249,7 +249,27 @@ def test_two_flags_of_one_name_are_refused_when_the_command_is_built(config, pos
 def test_show_names_every_layer_a_name_passed_through():
     profiled = over(given("erp", "scripted"), given("erp", "live"), layer="profile")
     layered = over(profiled, given("erp", "odoo"), layer="env")
-    assert shown(layered, ["--erp", "x"])["erp"] == ['`"x"`', "cli", "profile, env"]
+    assert shown(layered, ["--erp", "x"])["erp"] == ['`"x"`', "profile, env, cli"]
+
+
+@pytest.mark.parametrize(
+    ("layers", "shown_as"),
+    [(("z", "a", "z"), "z, a, z"), (("",), '""')],
+    ids=["repeated", "empty"],
+)
+def test_show_prints_each_layer_as_applied(layers, shown_as):
+    config = given("x", 0)
+    for index, layer in enumerate(layers, start=1):
+        config = over(config, given("x", index), layer=layer)
+    assert shown(config, [])["x"] == [f"`{len(layers)}`", shown_as]
+
+
+def test_show_names_no_last_layer_for_two_parts_merged():
+    # Two parts reached one value through different layers: which applied last is not recorded,
+    # so `--show` lists the layers and names none of them the last.
+    live = over(given("erp", "scripted"), given("erp", "odoo"), layer="live")
+    pinned = over(given("erp", "scripted"), given("erp", "odoo"), layer="cli")
+    assert shown(both(live, pinned), [])["erp"] == ['`"odoo"`', "cli, live"]
 
 
 def test_configured_hands_the_run_the_layered_config_beside_its_model():

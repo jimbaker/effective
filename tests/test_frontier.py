@@ -375,7 +375,9 @@ RESEARCH = Shape(spellings={"frontier": research}, domain=Leads, answer=lambda: 
 def test_children_names_what_the_second_phase_scores(backend):
     outcome = run(backend, research, Leads())
     assert outcome.snap.result == SCORED
-    assert outcome.domain.calls == ["a", "worth:a0", "worth:a1"]
+    # The second phase scores its leads together, so the scheduler orders their calls.
+    expanded, *scored = outcome.domain.calls
+    assert (expanded, sorted(scored)) == ("a", ["worth:a0", "worth:a1"])
 
 
 def test_a_crash_after_every_step_of_the_scored_phase_converges(backend):

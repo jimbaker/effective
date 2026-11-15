@@ -45,6 +45,7 @@ from effective.api import direct_tool_key
 from effective.cancel import OpCancelled
 from effective.channels import Prompt, Repair, answer_model, answering, directives, render
 from effective.combinators import Answered, Deeper, Grantor, Level, descend
+from effective.config.secrets import refuse_credentialed
 from effective.domain import ASK_TOOL, AskLLM, CallTool, ToolRefused
 from effective.govern import ChildRefused, routable
 from effective.interrupts import Escape, Interrupt, Quiet, Redirect, Signal
@@ -551,6 +552,11 @@ class Tool[A, R]:
     result: type[R]
     observe: Callable[[R], str | Template]
 
+    def __post_init__(self) -> None:
+        """`observe` runs on each result a model's call returns, so it reaches no adapter that
+        holds credentials (`effective.config.secrets`)."""
+        refuse_credentialed({self.name: self.observe})
+
 
 @dataclass(slots=True)
 class ToolLog:
@@ -641,7 +647,9 @@ def typed_act(
     **`bind` supplies the arguments the workflow owns**, merged over the model's after they are
     validated, so a model cannot supply or override them. It is called per action: a workspace
     bound this way is the one the recorded results so far describe, and a replay derives the same
-    one."""
+    one. A `fallback` or `bind` that reaches an adapter holding credentials is refused, with
+    `CredentialedTool` (`effective.config.secrets`)."""
+    refuse_credentialed({"fallback": fallback, "bind": bind})
     dispatch = fallback if fallback is not None else default_act
 
     def act(request: ToolRequest, level: Level) -> Effect[ToolResult]:
@@ -996,6 +1004,9 @@ def _answering(
 ) -> _Answering | None:
     if contract is None:
         return None
+    # The contract runs on what a model's calls returned, so it reaches no adapter that holds
+    # credentials (`effective.config.secrets`).
+    refuse_credentialed({"answer": contract})
     model = answer_model(contract)
     tools = toolbox.tools if toolbox is not None else {}
     log = toolbox.log if toolbox is not None else ToolLog()
@@ -1369,6 +1380,19 @@ def _ran(
     grantor: Grantor | None,
     answering: _Answering | None,
 ) -> Effect[Ran]:
+    # Each callback the loop runs sees what a model chose, so none reaches an adapter that holds
+    # credentials (`effective.config.secrets`); refused before the first model call. Every entry
+    # (`run_agent`, `run_in`, `run_turns`, `smol`) comes through here.
+    refuse_credentialed(
+        {
+            "decide": decide,
+            "act": act,
+            "guard": guard,
+            "interrupt": interrupt,
+            "compact": compact,
+            "grantor": grantor,
+        }
+    )
     turn = partial(
         _turn,
         decide if decide is not None else default_decide,

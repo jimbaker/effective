@@ -44,6 +44,7 @@ import pydantic_monty as monty
 from pydantic_core import to_json
 
 from effective.code import ActionCall, CodeOutcome, canonical
+from effective.config.secrets import refuse_credentialed
 from effective.domain import CallTool
 
 
@@ -110,7 +111,9 @@ class MontyEngine:
     workflow's ``functions=("llm_query", ...)`` declaration is the contract,
     this registry is the implementation. Registering an ambient-looking name
     (e.g. ``"datetime.now"``) makes it a recorded effect: clock-as-effect.
-    ``limits`` applies Monty's ``ResourceLimits`` to every segment.
+    ``limits`` applies Monty's ``ResourceLimits`` to every segment. A function that
+    reaches an adapter holding credentials is refused, with ``CredentialedTool``
+    (``effective.config.secrets``): the code calling it is a model's.
     """
 
     def __init__(
@@ -120,6 +123,7 @@ class MontyEngine:
         limits: Any | None = None,
     ) -> None:
         self.functions: dict[str, Callable[..., Any]] = dict(functions or {})
+        refuse_credentialed(self.functions)
         self.limits = limits
 
     def execute(self, args: Mapping[str, Any]) -> CodeOutcome:

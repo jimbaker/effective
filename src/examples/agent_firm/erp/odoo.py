@@ -31,7 +31,7 @@ from enum import StrEnum
 from typing import Any, Literal, Protocol, assert_never
 from urllib.parse import urljoin
 
-from effective.config.secrets import Credentials, Secret, SecretRef
+from effective.config.secrets import Credentialed, Credentials, Secret, SecretRef
 
 from ..cases import Case
 from .port import (
@@ -188,7 +188,7 @@ def environ_credentials(ref: SecretRef) -> Secret:
     return Secret(ref, os.environ.get("EFFECTIVE_ODOO_PASSWORD", "admin"))
 
 
-class XmlRpc:
+class XmlRpc(Credentialed):
     """Odoo's XML-RPC API, from the standard library. The password is resolved through
     `credentials` at each call that sends it, never held, and a refusal names the operation and
     the fault's code or the error's type, since the server's text may echo what it was sent."""

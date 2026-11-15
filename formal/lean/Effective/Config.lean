@@ -77,51 +77,97 @@ theorem canonSet_ext {α : Type} [LinearOrder α] {l₁ l₂ : List α}
     exact (List.perm_ext_iff_of_nodup (List.nodup_dedup _) (List.nodup_dedup _)).2
       (fun a => by simp [List.mem_dedup, h a])
 
-/-- Two parts' histories of one binding: kept as is when they agree, else their layers sorted. -/
-def hjoin (x y : History) : History := if x = y then x else canonSet (x ++ y)
+/-- Two nonempty histories of one binding: kept as is when they agree, else their layers sorted. -/
+def hmerge (x y : History) : History := if x = y then x else canonSet (x ++ y)
 
-theorem hjoin_comm (x y : History) : hjoin x y = hjoin y x := by
-  unfold hjoin
+theorem hmerge_comm (x y : History) : hmerge x y = hmerge y x := by
+  unfold hmerge
   by_cases h : x = y
   · subst h; rfl
   · rw [if_neg h, if_neg (Ne.symm h)]
     exact canonSet_ext (fun a => by simp [or_comm])
 
-theorem hjoin_idem (x : History) : hjoin x x = x := by simp [hjoin]
+theorem hmerge_idem (x : History) : hmerge x x = x := by simp [hmerge]
 
-/-- The three-way join both groupings reach. -/
-def hjoin3 (x y z : History) : History := if x = y ∧ y = z then x else canonSet (x ++ y ++ z)
+/-- The three-way merge both groupings reach. -/
+def hmerge3 (x y z : History) : History := if x = y ∧ y = z then x else canonSet (x ++ y ++ z)
 
-theorem hjoin_left (x y z : History) : hjoin (hjoin x y) z = hjoin3 x y z := by
+theorem hmerge_left (x y z : History) : hmerge (hmerge x y) z = hmerge3 x y z := by
   by_cases hxy : x = y
   · subst hxy
     by_cases hxz : x = z
-    · subst hxz; simp [hjoin, hjoin3]
-    · rw [hjoin_idem]
-      simp only [hjoin, hjoin3, if_neg hxz, true_and]
+    · subst hxz; simp [hmerge, hmerge3]
+    · rw [hmerge_idem]
+      simp only [hmerge, hmerge3, if_neg hxz, true_and]
       exact canonSet_ext (fun a => by simp only [List.mem_append]; tauto)
   · have h3 : ¬ (x = y ∧ y = z) := fun h => hxy h.1
-    simp only [hjoin, hjoin3, if_neg hxy, if_neg h3]
+    simp only [hmerge, hmerge3, if_neg hxy, if_neg h3]
     split_ifs with hu
     · rw [← hu]; exact canonSet_ext (fun a => by simp only [List.mem_append, mem_canonSet]; tauto)
     · exact canonSet_ext (fun a => by simp only [List.mem_append, mem_canonSet])
 
-theorem hjoin_right (x y z : History) : hjoin x (hjoin y z) = hjoin3 x y z := by
+theorem hmerge_right (x y z : History) : hmerge x (hmerge y z) = hmerge3 x y z := by
   by_cases hyz : y = z
   · subst hyz
     by_cases hxy : x = y
-    · subst hxy; simp [hjoin, hjoin3]
-    · rw [hjoin_idem]
-      simp only [hjoin, hjoin3, and_true, if_neg hxy]
+    · subst hxy; simp [hmerge, hmerge3]
+    · rw [hmerge_idem]
+      simp only [hmerge, hmerge3, and_true, if_neg hxy]
       exact canonSet_ext (fun a => by simp only [List.mem_append]; tauto)
   · have h3 : ¬ (x = y ∧ y = z) := fun h => hyz h.2
-    simp only [hjoin, hjoin3, if_neg hyz, if_neg h3]
+    simp only [hmerge, hmerge3, if_neg hyz, if_neg h3]
     split_ifs with hu
     · rw [hu]; exact canonSet_ext (fun a => by simp only [List.mem_append, mem_canonSet]; tauto)
     · exact canonSet_ext (fun a => by simp only [List.mem_append, mem_canonSet]; tauto)
 
+theorem hmerge_assoc (x y z : History) : hmerge (hmerge x y) z = hmerge x (hmerge y z) := by
+  rw [hmerge_left, hmerge_right]
+
+theorem hmerge_ne_nil {x y : History} (hx : x ≠ []) : hmerge x y ≠ [] := by
+  unfold hmerge
+  split_ifs
+  · exact hx
+  · intro h
+    obtain ⟨a, ha⟩ := List.exists_mem_of_ne_nil x hx
+    have : a ∈ canonSet (x ++ y) := (mem_canonSet _ a).2 (List.mem_append_left _ ha)
+    rw [h] at this
+    exact List.not_mem_nil this
+
+/-- Two parts' histories of one binding. A plain `given`'s empty history is neutral, so merging
+    a chain of layers with it keeps the chain in the order applied; two nonempty histories merge
+    by `hmerge`. -/
+def hjoin (x y : History) : History :=
+  if x = [] then y else if y = [] then x else hmerge x y
+
+@[simp] theorem hjoin_nil_left (y : History) : hjoin [] y = y := by simp [hjoin]
+
+@[simp] theorem hjoin_nil_right (x : History) : hjoin x [] = x := by
+  unfold hjoin; split_ifs with h <;> simp_all
+
+theorem hjoin_ne_ne {x y : History} (hx : x ≠ []) (hy : y ≠ []) : hjoin x y = hmerge x y := by
+  simp [hjoin, hx, hy]
+
+theorem hjoin_comm (x y : History) : hjoin x y = hjoin y x := by
+  by_cases hx : x = []
+  · subst hx; simp
+  by_cases hy : y = []
+  · subst hy; simp
+  rw [hjoin_ne_ne hx hy, hjoin_ne_ne hy hx, hmerge_comm]
+
+theorem hjoin_idem (x : History) : hjoin x x = x := by
+  by_cases hx : x = []
+  · subst hx; simp
+  rw [hjoin_ne_ne hx hx, hmerge_idem]
+
 theorem hjoin_assoc (x y z : History) : hjoin (hjoin x y) z = hjoin x (hjoin y z) := by
-  rw [hjoin_left, hjoin_right]
+  by_cases hx : x = []
+  · subst hx; simp
+  by_cases hy : y = []
+  · subst hy; simp
+  by_cases hz : z = []
+  · subst hz; simp
+  rw [hjoin_ne_ne hx hy, hjoin_ne_ne hy hz, hjoin_ne_ne (hmerge_ne_nil hx) hz,
+    hjoin_ne_ne hx (hmerge_ne_nil hy), hmerge_assoc]
 
 /-! ## Entries and the pointwise operations -/
 
@@ -554,6 +600,8 @@ theorem canonical_both_comm (names : List Path) {a b c d : Config S V}
 /-! ## Finite configs: what the vector program evaluates
 
 A finite config lists its declared names with their entries; `lookupF` reads it as a `Config`.
+`Effective/ConfigRefine.lean` proves that `bothF`, `overF` and `withinF` compute `both`, `over`
+and `within` read that way.
 Each operation evaluates the pointwise `bothAt`/`overAt` the laws above are proved of, over the
 names its parts declare: at any other name both parts are `none`, where `bothAt none none` and
 `overAt _ _ none` are the identity (`bothAt_none`, `overAt_none`). A refusal lists every name that
@@ -578,29 +626,49 @@ def collisionsF (c : FConfig S V) : List (Path × Refusal) :=
 /-- The outcome of a finite operation: a config, or every name that refuses. -/
 abbrev Outcome (S V : Type) := Except (List (Path × Refusal)) (FConfig S V)
 
+/-- An outcome's entry, when it is defined and declares the name. -/
+def okSome : Except Refusal (Option (Entry S V)) → Option (Entry S V)
+  | .ok (some e) => some e
+  | _ => none
+
+/-- An outcome's refusal. -/
+def errOf : Except Refusal (Option (Entry S V)) → Option Refusal
+  | .error e => some e
+  | _ => none
+
+/-- The finite config over `names` holding each name `f` gives an entry, in `names`' order. -/
+def pick (names : List Path) (f : Path → Option (Entry S V)) : FConfig S V :=
+  names.filterMap fun q => (f q).map (q, ·)
+
+/-- Every name in `names` whose outcome refuses, with its refusal. -/
+def failsOf (names : List Path) (f : Path → Except Refusal (Option (Entry S V))) :
+    List (Path × Refusal) :=
+  names.filterMap fun q => (errOf (f q)).map (q, ·)
+
+/-- `both` at `p` over any number of parts, joined in part order from nothing. -/
+def joinF (parts : List (FConfig S V)) (p : Path) : Except Refusal (Option (Entry S V)) :=
+  parts.foldl (fun acc part => acc.bind (bothAt · (lookupF part p))) (.ok none)
+
 /-- `both` over any number of parts, as Python's variadic `both`: each name's entries joined in
     part order, then the prefix check on the result. -/
 def bothF (parts : List (FConfig S V)) : Outcome S V :=
   let names := canonSet (parts.flatMap (·.map (·.1)))
-  let joined := names.map fun p =>
-    (p, parts.foldl (fun (acc : Except Refusal (Option (Entry S V))) part =>
-      acc.bind (bothAt · (lookupF part p))) (.ok none))
-  let fails := joined.filterMap fun (p, r) =>
-    match r with | .error e => some (p, e) | .ok _ => none
-  let c := joined.filterMap fun (p, r) =>
-    match r with | .ok (some e) => some (p, e) | _ => none
+  let fails := failsOf names (joinF parts)
+  let c := pick names fun p => okSome (joinF parts p)
   if fails ≠ [] then .error fails
   else if collisionsF c ≠ [] then .error (collisionsF c) else .ok c
+
+/-- `over` at `p`, read from the finite configs. -/
+def overAtF (layer : Layer) (base change : FConfig S V) (p : Path) :
+    Except Refusal (Option (Entry S V)) :=
+  overAt admits layer (lookupF base p) (lookupF change p)
 
 /-- `over base change` at `layer`. -/
 def overF (layer : Layer) (base change : FConfig S V) : Outcome S V :=
   let names := canonSet (base.map (·.1) ++ change.map (·.1))
-  let joined : List (Path × Except Refusal (Option (Entry S V))) := names.map fun p =>
-    (p, overAt admits layer (lookupF base p) (lookupF change p))
-  let fails := joined.filterMap fun (p, r) =>
-    match r with | .error e => some (p, e) | .ok _ => none
+  let fails := failsOf names (overAtF admits layer base change)
   if fails ≠ [] then .error fails
-  else .ok (joined.filterMap fun (p, r) => match r with | .ok (some e) => some (p, e) | _ => none)
+  else .ok (pick names fun p => okSome (overAtF admits layer base change p))
 
 /-- `within head`: every name under `head`. -/
 def withinF (head : Path) (c : FConfig S V) : FConfig S V := c.map fun (p, e) => (head ++ p, e)

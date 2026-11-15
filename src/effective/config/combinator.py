@@ -13,12 +13,13 @@ the base declares. Pure: nothing here reads the environment, a file or the clock
 | `both(*parts)` | the union of compatible parts | `Conflict`, `Mistyped`, `NameCollision` |
 | `over(base, change, layer=L)` | `change` over `base`, checked | `Undeclared`, `Mistyped` |
 | `within(prefix, config)` | every name under `prefix` | `NameCollision` |
-| `resolve(config, model)` | the values as a pydantic model | `UnboundName`, `Undeclared` |
+| `resolve(config, model)` | the values as a model | `UnboundName`, `Undeclared`, `Reshaped` |
 
 Three notions are kept apart. `digest` is value identity: names and values only, what a run
 admits. `==` is config equality: names, schemas and values, since `x = 1` under `INT` and under
-`optional(INT)` accept different updates. `history` is provenance: the layers that set a name, in
-order, outside both.
+`optional(INT)` accept different updates. `history` is provenance, kept out of `==` and the
+digest: which layers set a name. It keeps no earlier value, and its order is the order of
+application only along one chain of `over`s (see `history`).
 
 A name is a dotted path at the API (`"models.critic"`) and a tuple of segments inside, `Path`.
 Refusals keep those paths and render dotted names in `__str__`. A record's keys are segments too,
@@ -40,9 +41,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from types import MappingProxyType
-from typing import Any, assert_never
+from typing import Any, Literal, assert_never
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, RootModel, ValidationError
 
 from effective.config.secrets import SecretRef
 from effective.handlers.base import content_digest
@@ -293,6 +294,19 @@ class UnboundName(CompositionRefused):
         return f"unbound {', '.join('.'.join(at) for at in self.names)}"
 
 
+class Reshaped(CompositionRefused):
+    """Names the resolved model holds at values other than the config's, or holds with no value
+    in the config, or drops."""
+
+    def __init__(self, names: Sequence[Path]) -> None:
+        super().__init__(names)
+        self.names = tuple(sorted(names))
+
+    def __str__(self) -> str:
+        named = ", ".join(".".join(at) or "<root>" for at in self.names)
+        return f"reshaped by the model: {named}"
+
+
 class NameCollision(CompositionRefused):
     """A name both declared and the prefix of another, or a name that is no dotted path."""
 
@@ -302,8 +316,58 @@ class NameCollision(CompositionRefused):
 
     def __str__(self) -> str:
         if self.declared is None:
-            return f"{'.'.join(self.at)} is not a dotted path of lower-case segments"
+            return f"{'.'.join(map(str, self.at))} is not a dotted path of lower-case segments"
         return f"{'.'.join(self.declared)} is declared, so {'.'.join(self.at)} cannot be"
+
+
+class Malformed(CompositionRefused):
+    """A config built by hand that the combinators could not have built: an invalid schema, a
+    value with no history, or a history with no value."""
+
+    def __init__(self, at: Path, reason: Literal["no schema", "no history", "no value"]) -> None:
+        super().__init__(at, reason)
+        self.at, self.reason = at, reason
+
+    def __str__(self) -> str:
+        return f"{'.'.join(self.at)} has {self.reason}"
+
+
+def _is_schema(candidate: Any) -> bool:
+    """Whether `candidate` is a schema of this module's closed language, exactly: a subclass could
+    admit more than its kind, so that values its schema should tell apart compare equal."""
+    if type(candidate) not in (Scalar, Secret, Optional, ListOf, Record):
+        return False
+    schema: Schema = candidate
+    match schema:
+        case Scalar(kind=kind):
+            return type(kind) is str and kind in ("bool", "int", "float", "str")
+        case Secret():
+            return True
+        case Optional(inner=inner):
+            return _is_schema(inner)
+        case ListOf(item=item):
+            return _is_schema(item)
+        case Record(fields=fields):
+            return _is_fields(fields)
+        case unreachable:
+            assert_never(unreachable)
+
+
+def _is_fields(fields: Any) -> bool:
+    """A record's fields as `record` builds them: a tuple of `(name, schema)` pairs, sorted by
+    name, each name a segment held once."""
+    if type(fields) is not tuple:
+        return False
+    if not all(type(pair) is tuple and len(pair) == 2 for pair in fields):
+        return False
+    names = [name for name, _ in fields]
+    if not all(type(name) is str and _SEGMENT.fullmatch(name) for name in names):
+        return False
+    return names == sorted(set(names)) and all(_is_schema(field) for _, field in fields)
+
+
+def _is_layers(history: Any) -> bool:
+    return type(history) is tuple and all(type(layer) is str for layer in history)
 
 
 # --- the config ----------------------------------------------------------------------------------
@@ -356,7 +420,13 @@ def _encoded(value: Value) -> str:
 class Config:
     """Declared names with their schemas, the values bound to some of them, and each bound name's
     history of layers. Build one with `declare`, `given`, `both`, `over` and `within`; read it
-    with `value`, `names`, `history`, `digest` and `resolve`."""
+    with `value`, `names`, `history`, `digest` and `resolve`.
+
+    Built by hand, it is checked to hold what those combinators would build: every name a dotted
+    path declared at a schema, every bound name with a history of layers and a value its schema
+    admits, and no history without a value. A schema is one of this module's classes exactly,
+    built as `record`, `optional` and `list_of` build it. That is the shape of the Lean model's
+    `Entry` (`formal/lean/Effective/Config.lean`), which its laws assume."""
 
     schemas: Mapping[Path, Schema]
     values: Mapping[Path, Value]
@@ -367,9 +437,7 @@ class Config:
         object.__setattr__(self, "schemas", MappingProxyType(dict(self.schemas)))
         object.__setattr__(self, "values", MappingProxyType(held))
         object.__setattr__(self, "histories", MappingProxyType(dict(self.histories)))
-        for name, after in pairwise(sorted(self.schemas)):
-            if after[: len(name)] == name:
-                raise NameCollision(after, name)
+        _check_shape(self)
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Config):
@@ -386,6 +454,36 @@ class Config:
     def names(self) -> tuple[Path, ...]:
         """Every declared name, sorted, bound or not."""
         return tuple(sorted(self.schemas))
+
+
+def _check_shape(config: Config) -> None:
+    """Refuse a config the combinators could not have built (see `Config`)."""
+    _check_declared(config.schemas)
+    if undeclared := set(config.values) - set(config.schemas):
+        raise Undeclared(tuple(undeclared), None)
+    for at, value in config.values.items():
+        if not _is_layers(config.histories.get(at)):
+            raise Malformed(at, "no history")
+        if not config.schemas[at].admits(_thawed(value)):
+            raise Mistyped(at, config.schemas[at], _thawed(value))
+    if unbound := set(config.histories) - set(config.values):
+        raise Malformed(min(unbound), "no value")
+
+
+def _check_declared(schemas: Mapping[Path, Schema]) -> None:
+    """Every declared name a dotted path at a schema, and none the prefix of another."""
+    for at, schema in schemas.items():
+        if (
+            type(at) is not tuple
+            or not at
+            or not all(type(seg) is str and _SEGMENT.fullmatch(seg) for seg in at)
+        ):
+            raise NameCollision(at)
+        if not _is_schema(schema):
+            raise Malformed(at, "no schema")
+    for name, after in pairwise(sorted(schemas)):
+        if after[: len(name)] == name:
+            raise NameCollision(after, name)
 
 
 def _canonical(config: Config) -> list[Any]:
@@ -414,8 +512,15 @@ def given(name: str, value: Value, schema: Schema | None = None) -> Config:
 
 def both(*parts: Config) -> Config:
     """The union of `parts`. A name declared in two parts must have one schema there, and a name
-    bound in two parts one value; its history is the parts' histories merged, kept as is when
-    they agree and sorted otherwise, so `both` stays commutative and idempotent."""
+    bound in two parts one value. Its history is the parts' histories merged, so that `both`
+    stays commutative, associative and idempotent:
+
+    | the two histories                  | the merged history         |
+    |------------------------------------|----------------------------|
+    | one empty, as a plain `given`'s    | the other                  |
+    | equal                              | that history               |
+    | nonempty and different             | their layers' sorted union |
+    """
     schemas: dict[Path, Schema] = {}
     values: dict[Path, Value] = {}
     histories: dict[Path, tuple[str, ...]] = {}
@@ -427,9 +532,16 @@ def both(*parts: Config) -> Config:
             if at in values and _encoded(values[at]) != _encoded(value):
                 raise Conflict(at, values[at], value)
             values[at] = value
-            held, new = histories.get(at), part.histories[at]
-            histories[at] = new if held in (None, new) else tuple(sorted({*held, *new}))
+            histories[at] = _merged(histories.get(at, ()), part.histories[at])
     return Config(schemas, values, histories)
+
+
+def _merged(held: tuple[str, ...], new: tuple[str, ...]) -> tuple[str, ...]:
+    if not held or held == new:
+        return new
+    if not new:
+        return held
+    return tuple(sorted({*held, *new}))
 
 
 def over(base: Config, change: Config, *, layer: str) -> Config:
@@ -466,16 +578,28 @@ def digest(config: Config) -> str:
 
 
 def history(config: Config, name: str) -> tuple[str, ...]:
-    """The layers that set `name`, in order; empty for a value bound by `given` and never
-    updated."""
+    """The layers that set `name`; empty for a value bound by `given` and never updated.
+
+    Along one chain of `over`s they are in the order applied, and a `both` with a plain `given`
+    of the same value keeps that chain: `x` set by `z`, then `a`, has `("z", "a")` either way. A
+    `both` of parts whose nonempty histories differ holds their union sorted, since `both` must
+    not depend on the order of its parts: the merged layers say which set the name, and not which
+    applied last. An `over` after the merge appends its layer at the end, and an `over` keeps the
+    base's history, not the change's."""
     return config.histories.get(path(name), ())
 
 
 def resolve[M: BaseModel](config: Config, model: type[M]) -> M:
-    """The config's values as `model`, a dotted name becoming a nested object. A declared name
-    with no value is `UnboundName`; a top-level name `model` has no field for, or a required field
-    the config lacks, is `Undeclared`. Below the top level the model's own validation decides, so
-    a nested model that must refuse extra names says `extra="forbid"`."""
+    """The config's values as `model`, a dotted name becoming a nested object, so that the run
+    receives exactly the values `digest` names. A declared name with no value is `UnboundName`;
+    a top-level name `model` has no field for, or a required field the config lacks, is
+    `Undeclared`. The model validates strictly, so `given("x", 1)` into a `bool` field raises
+    pydantic's `ValidationError`. A model that then holds other values than the config is
+    `Reshaped`: the config's values are read before validation, the model's from its attributes
+    and extras, past any serializer, and the two are compared as the digest spells them. So a
+    default the config does not bind, a validator's change, an `int` made a `float`, a record
+    made a `SecretRef`, a name a nested model drops, and a value of a type no config holds are
+    each refused."""
     if unbound := set(config.schemas) - set(config.values):
         raise UnboundName(tuple(unbound))
     data: dict[str, Any] = {}
@@ -488,4 +612,66 @@ def resolve[M: BaseModel](config: Config, model: type[M]) -> M:
     required = {name for name, field in fields.items() if field.is_required()}
     if undeclared := (set(data) - set(fields)) | (required - set(data)):
         raise Undeclared(tuple((name,) for name in undeclared), None)
-    return model.model_validate(data)
+    bound = _leaves(data)
+    resolved = model.model_validate(data, strict=True)
+    held = _leaves(_held(resolved))
+    if reshaped := {at for at in bound.keys() | held.keys() if bound.get(at) != held.get(at)}:
+        raise Reshaped(tuple(reshaped))
+    return resolved
+
+
+_FOREIGN = object()
+"""What `_held` reads in place of a value no config can hold: it matches no bound value."""
+
+
+def _held(value: Any) -> Any:
+    """What a resolved model holds, read from its attributes, past any serializer: a nested
+    model as a record of its fields and extras, an exact `SecretRef` kept as one, so a subclass
+    reads as the record of its fields. A name that is both a field and an extra, a record or a
+    model's extras with a key that is no string, and a value of a type no config holds read as
+    `_FOREIGN`."""
+    if type(value) is SecretRef:
+        return value
+    match value:
+        case RootModel():
+            return _held(value.root)
+        case BaseModel():
+            fields = {name: getattr(value, name) for name in type(value).model_fields}
+            extras = value.__pydantic_extra__ or {}
+            if not all(type(key) is str for key in extras):
+                return _FOREIGN
+            return {
+                key: _FOREIGN if key in fields and key in extras else _held(v)
+                for key, v in {**fields, **extras}.items()
+            }
+        case list() | tuple():
+            return [_held(v) for v in value]
+        case dict() if all(type(key) is str for key in value):
+            return {key: _held(v) for key, v in value.items()}
+        case _ if type(value) in (type(None), bool, int, float, str):
+            return value
+        case _:
+            return _FOREIGN
+
+
+def _leaves(tree: Any, at: Path = ()) -> dict[Path, str]:
+    """Each leaf of a tree of records under its path, spelled as the digest spells it: `1`,
+    `1.0` and `true` differ, and a secret reference differs from a record of its fields. A leaf
+    holding `_FOREIGN` is spelled `!foreign`, which no JSON text is."""
+    if type(tree) is dict and (tree or not at):
+        return {
+            leaf: spelling
+            for key, child in tree.items()
+            for leaf, spelling in _leaves(child, (*at, key)).items()
+        }
+    return {at: "!foreign" if _holds_foreign(tree) else json.dumps(_tagged(tree), sort_keys=True)}
+
+
+def _holds_foreign(value: Any) -> bool:
+    match value:
+        case list():
+            return any(_holds_foreign(v) for v in value)
+        case dict():
+            return any(_holds_foreign(v) for v in value.values())
+        case _:
+            return value is _FOREIGN

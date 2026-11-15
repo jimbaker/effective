@@ -19,6 +19,7 @@ from pydantic import BaseModel, ValidationError
 from effective import Effect, await_event, call_tool, compose_key, scoped
 from effective.code import canonical, run_code
 from effective.combinators import Level
+from effective.config.secrets import refuse_credentialed
 from effective.interrupts import Interrupted as Interrupted
 from effective.interrupts import tool_interrupt as tool_interrupt
 from effective.keys import Index, Key, Name
@@ -102,6 +103,7 @@ def code_act(
     Namespacing is the caller's, applied structurally by wrapping:
     ``scoped(compose_key(t"sub:{Name(name)}"), lambda: run_agent(..., act=code_act(...)))``.
     """
+    refuse_credentialed({"fallback": fallback})
     dispatch = fallback if fallback is not None else default_act
     fixed = dict(inputs or {})
 

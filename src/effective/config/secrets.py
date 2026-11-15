@@ -23,14 +23,45 @@ So a `Secret` that reaches a durable surface fails the write that would record i
 reaches a log reads as its reference. What no type can guard is the string `reveal` returns:
 only an adapter's handler calls it, at the moment it talks to the outside service, and the
 adapter carries the obligation not to return, raise or log that string, which its tests check.
-A `Credentials` is handed to that adapter, and never to the world a model or agent step reaches;
-that separation is the caller's to keep, and nothing here checks it.
+
+A `Credentials` is handed to that adapter, and the adapter is kept from what a model or agent
+step can call. An adapter says it holds one by subclassing `Credentialed`, and each place where a
+model's choice reaches a callable refuses one that `credentialed` finds an adapter in, with
+`CredentialedTool`, when the callable is registered:
+
+| where | what is checked |
+|---|---|
+| `effective.interpreters.tools.make_tool_runner` | an agent's tools and subagents |
+| `effective.monty.MontyEngine` | the host functions code a model writes can call |
+| `effective.react.Tool` | the observer that renders a typed tool's result |
+| `typed_act`, `code_act` | the fallback, and what `bind` supplies |
+| an agent run, by any entry | its loop's callbacks and `answer`, before its first model call |
+
+The search follows what turns an adapter into a callable and what holds it in the open:
+
+| it looks through | it reads |
+|---|---|
+| a bound method | its object and its function |
+| a function | its closure, its defaults and the function it wraps |
+| `functools.partial` | its function and its arguments |
+| a `list`, `tuple`, `set` or mapping; a dataclass | what each holds |
+| a pydantic model | its fields, extras and private attributes |
+
+Anything else is opaque to it, so these reach a credential unseen: an adapter that does not
+subclass `Credentialed`; a provider closed over bare; an adapter held by another kind of object
+(a callable object, a `functools.cache` wrapper, a `staticmethod` object, a `UserList`) or
+named as a module global; an adapter placed in a registered table or a captured object after the
+check; and a handler-side world, such as the agent firm's, that a model's tool call reaches when
+an agent runs under that world's interpreter.
 """
 
+import functools
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import fields, is_dataclass
 from string.templatelib import Template
-from typing import Any, Protocol
+from types import FunctionType, MethodType
+from typing import Any, Protocol, assert_never
 
 from pydantic import BaseModel, ConfigDict, GetCoreSchemaHandler
 from pydantic_core import core_schema
@@ -141,3 +172,80 @@ def held(value: Any) -> Secret | None:
             case _:
                 pass
     return None
+
+
+class Credentialed:
+    """An adapter that resolves credentials through a `Credentials`, to call an outside service.
+    Subclassing it keeps the adapter out of an agent's tools."""
+
+
+class CredentialedTool(Exception):
+    """An agent's tool that reaches a `Credentialed` adapter."""
+
+    def __init__(self, name: str, adapter: Credentialed) -> None:
+        super().__init__(name, adapter)
+        self.name, self.adapter = name, adapter
+
+    def __str__(self) -> str:
+        kind = type(self.adapter).__name__
+        return f"the tool {self.name!r} reaches {kind}, which resolves credentials"
+
+
+def credentialed(value: Any) -> Credentialed | None:
+    """A `Credentialed` adapter `value` reaches, whichever the walk finds first, through bound
+    methods, closures, defaults, wrapped functions, partials, containers, pydantic models and
+    dataclasses; `None` when it reaches none. Each object is visited once."""
+    pending, seen = [value], set()
+    while pending:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        match item:
+            case Credentialed():
+                return item
+            case str() | bytes() | int() | float() | None:
+                pass
+            case Mapping():
+                pending += [*item.keys(), *item.values()]
+            case list() | tuple() | set() | frozenset():
+                pending += item
+            case MethodType() | FunctionType() | functools.partial():
+                pending += _wrapped(item)
+            case BaseModel():
+                pending += [*vars(item).values(), *(item.__pydantic_extra__ or {}).values()]
+                pending += [*(item.__pydantic_private__ or {}).values()]
+            case _ if is_dataclass(item) and not isinstance(item, type):
+                pending += [getattr(item, field.name) for field in fields(item)]
+            case _:
+                pass
+    return None
+
+
+def refuse_credentialed(table: Mapping[str, Any]) -> None:
+    """Raise `CredentialedTool` for the first entry of `table` that reaches a `Credentialed`
+    adapter. One walk covers the whole table, so parts its entries share are read once."""
+    if credentialed(list(table.values())) is None:
+        return
+    for name, entry in table.items():
+        if (adapter := credentialed(entry)) is not None:
+            raise CredentialedTool(name, adapter)
+
+
+def _wrapped(tool: MethodType | FunctionType | functools.partial[Any]) -> list[Any]:
+    """What a callable turns into a tool: a bound method's object and function; a function's
+    closure, defaults and the function it wraps; a partial's function and arguments."""
+    match tool:
+        case MethodType():
+            return [tool.__self__, tool.__func__]
+        case FunctionType():
+            closed = []
+            for cell in tool.__closure__ or ():
+                with suppress(ValueError):  # a cell not yet filled
+                    closed.append(cell.cell_contents)
+            defaults = [*(tool.__defaults__ or ()), *(tool.__kwdefaults__ or {}).values()]
+            return [*closed, *defaults, getattr(tool, "__wrapped__", None)]
+        case functools.partial():
+            return [tool.func, *tool.args, *tool.keywords.values()]
+        case unreachable:
+            assert_never(unreachable)

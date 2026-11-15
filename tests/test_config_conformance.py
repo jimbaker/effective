@@ -15,7 +15,7 @@ and that `within` distributes over it.
 """
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -55,12 +55,19 @@ REFUSALS = {
 }
 
 
+class RepeatedName(ValueError):
+    """A row's config lists one name twice, which no `Config` can hold: the model's `lookupF`
+    reads the first entry, and a dict would keep the last."""
+
+
 def _config(entries: list[dict[str, Any]]) -> Config:
     """A config holding exactly these entries, histories included, built past the combinators so
     a row can start from any history."""
     schemas, values, histories = {}, {}, {}
     for entry in entries:
         at = path(entry["name"])
+        if at in schemas:
+            raise RepeatedName(entry["name"])
         schemas[at] = SCHEMAS[entry["schema"]]
         if "value" in entry:
             values[at] = entry["value"]
@@ -108,26 +115,46 @@ def _rows(op: str) -> list:
     return [pytest.param(row, id=f"{op}-{i}") for i, row in enumerate(rows)]
 
 
-def _over_all(row: dict[str, Any]) -> Config:
-    config = _config(row["base"])
-    for update in row["updates"]:
-        config = over(config, _config(update["change"]), layer=update["layer"])
-    return config
+def _over_all(row: dict[str, Any]) -> Callable[[], Config]:
+    """The row's chain of `over`s, its configs decoded first, so a config the decoder refuses
+    fails the test rather than standing in for the refusal under test."""
+    base = _config(row["base"])
+    changes = [(_config(update["change"]), update["layer"]) for update in row["updates"]]
+
+    def chain() -> Config:
+        config = base
+        for change, layer in changes:
+            config = over(config, change, layer=layer)
+        return config
+
+    return chain
+
+
+def test_a_row_naming_one_path_twice_is_refused():
+    with pytest.raises(RepeatedName):
+        _config(
+            [
+                {"name": "a", "schema": "int"},
+                {"name": "a", "schema": "int", "value": 1, "history": []},
+            ]
+        )
 
 
 @pytest.mark.parametrize("row", _rows("both"))
 def test_both_matches_the_model(row: dict[str, Any]):
-    _matches(row["outcome"], lambda: both(*map(_config, row["parts"])))
+    parts = [_config(part) for part in row["parts"]]
+    _matches(row["outcome"], lambda: both(*parts))
 
 
 @pytest.mark.parametrize("row", _rows("over"))
 def test_over_matches_the_model(row: dict[str, Any]):
-    _matches(row["outcome"], lambda: _over_all(row))
+    _matches(row["outcome"], _over_all(row))
 
 
 @pytest.mark.parametrize("row", _rows("within"))
 def test_within_matches_the_model(row: dict[str, Any]):
-    _matches(row["outcome"], lambda: within(row["prefix"], _config(row["config"])))
+    config = _config(row["config"])
+    _matches(row["outcome"], lambda: within(row["prefix"], config))
 
 
 @pytest.mark.parametrize("row", _rows("canonical"))

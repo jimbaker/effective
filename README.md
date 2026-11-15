@@ -379,16 +379,16 @@ both(FIRM, given("critic", False)) -> Conflict: critic is True in one part and F
 <!-- output: examples/configured_firm.py#show -->
 $ python -m examples.agent_firm sla-cap --no-critic --show
 
-| name              | value                                                 | set by | over |
-| ----------------- | ----------------------------------------------------- | ------ | ---- |
-| `approvers`       | `["controller"]`                                      | base   |      |
-| `budget`          | `null`                                                | base   |      |
-| `case`            | `"sla-cap"`                                           | cli    |      |
-| `critic`          | `false`                                               | cli    |      |
-| `erp`             | `"scripted"`                                          | base   |      |
-| `models.critic`   | `"scripted"`                                          | base   |      |
-| `models.proposer` | `"scripted"`                                          | base   |      |
-| `odoo.password`   | `{"scope": "firm", "name": "odoo", "purpose": "erp"}` | base   |      |
+| name              | value                                                 | layers |
+| ----------------- | ----------------------------------------------------- | ------ |
+| `approvers`       | `["controller"]`                                      | base   |
+| `budget`          | `null`                                                | base   |
+| `case`            | `"sla-cap"`                                           | cli    |
+| `critic`          | `false`                                               | cli    |
+| `erp`             | `"scripted"`                                          | base   |
+| `models.critic`   | `"scripted"`                                          | base   |
+| `models.proposer` | `"scripted"`                                          | base   |
+| `odoo.password`   | `{"scope": "firm", "name": "odoo", "purpose": "erp"}` | base   |
 
 digest `a5fb28507c69d5ae`
 <!-- /output -->

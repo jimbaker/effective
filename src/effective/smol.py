@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from effective.api import Effect, await_event, scoped
 from effective.combinators import Again, Chain, Done, Turn, respawn
+from effective.config.secrets import refuse_credentialed
 from effective.interrupts import Interrupt
 from effective.keys import Index, Run, compose_key
 from effective.react import Act, Decide, Guard, run_turns
@@ -56,7 +57,9 @@ def smol(
 
     Scoped under the conversation's run, so two conversations in one engine park on different
     names. Nothing may run before this call that must run once: a generation re-enters the
-    program from the top."""
+    program from the top. A callback that reaches an adapter holding credentials is refused
+    before the first user turn, with `CredentialedTool` (`effective.config.secrets`)."""
+    refuse_credentialed({"decide": decide, "act": act, "guard": guard, "interrupt": interrupt})
 
     def user_turn(
         conversation: Conversation, turn: Turn

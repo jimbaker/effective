@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Protocol, assert_never
 
 from effective.compose import subagent_task
+from effective.config.secrets import refuse_credentialed
 from effective.contexts import LocalCtx
 from effective.cost import LLMCall, MeteredInterpreter, ToolRunner, Usage
 from effective.domain import SPAWN_TOOL, CallTool, SpawnArgs, SpawnResult
@@ -66,9 +67,13 @@ def make_tool_runner(
     `agents` take precedence and receive the whole `CallTool` op (they need the args
     and may run a nested workflow); plain `tools` are pure `dict -> value` callables
     whose result is stringified into a `ToolResult`. An unknown name returns an error
-    observation rather than raising, so the loop can route around it.
+    observation rather than raising, so the loop can route around it. Both tables are copied
+    when the runner is built, and a tool that reaches an adapter holding credentials is refused
+    then, with `CredentialedTool` (`effective.config.secrets`).
     """
-    agents = agents or {}
+    tools, agents = dict(tools), dict(agents or {})
+    refuse_credentialed(tools)
+    refuse_credentialed(agents)
 
     def run(op: CallTool[Any]) -> ToolResult:
         if (agent := agents.get(op.name)) is not None:
@@ -102,10 +107,11 @@ def subagent_runner(
     child's final answer is returned as the parent's single `ToolResult`.
     """
 
+    runner = make_tool_runner(tools)
+
     def run(op: CallTool[Any]) -> ToolResult:
         subtask = str(op.args.get(task_key, ""))
         layers = [traced(sink, agent_name=agent_name)] if sink is not None else []
-        runner = make_tool_runner(tools)
         interp = MeteredInterpreter(llm=caller, tools=runner, domain_layers=layers)
         handler = DurableHandler(ctx=LocalCtx(), domain=interp)
         raw = handler.run(lambda: run_agent(subtask, max_iters=max_iters))

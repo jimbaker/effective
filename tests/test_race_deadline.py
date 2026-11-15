@@ -15,7 +15,6 @@ Two facts about a held clock, both of them why the rows below are shaped as they
 
 import asyncio
 import threading
-import time
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta, tzinfo
 from functools import partial
@@ -423,14 +422,12 @@ def test_a_branch_that_ended_late_says_so_even_where_the_clock_reads_early(monke
 
 
 UNTIL_THE_DEADLINE = 0.05
-"""The real seconds from the start of the one row below until its RUNNING clock reaches the
-deadline.
+"""How far before the deadline, in seconds, the clock of the row below stays until a wait the
+race bounded returns with no branch done; the clock then reads the deadline.
 
-Every other row holds the clock still, which cannot express the one property left: that the
-deadline WAKES a race whose branches are all still running. Nothing is ordered by this interval.
-Both branches are blocked until the choice lands, so the timeout wake is the only way the race
-can move at all, and a race that stopped bounding its wake hangs here and fails rather than
-answering differently."""
+The row shows that the deadline wakes a race whose branches are all still running. Both branches
+are blocked until the choice is saved, so the timeout is the only way the race can move, and a
+race that stopped bounding its wait hangs here and fails."""
 
 
 def test_the_deadline_wakes_a_race_whose_branches_are_all_still_running(monkeypatch):
@@ -438,7 +435,7 @@ def test_the_deadline_wakes_a_race_whose_branches_are_all_still_running(monkeypa
     ends the race. Both branches sit inside a domain call until the choice is saved, so no branch
     can return first and end the wait."""
     choice_landed = threading.Event()
-    offset = DEADLINE.timestamp() - time.time() - UNTIL_THE_DEADLINE
+    timed_out = threading.Event()
     read = base.Racing.read
 
     def reading(self: base.Racing, *args: Any) -> bool:
@@ -453,7 +450,14 @@ def test_the_deadline_wakes_a_race_whose_branches_are_all_still_running(monkeypa
 
     async def recording_wait(tasks: Any, **kw: Any) -> Any:
         waits.append(kw.get("timeout"))
-        return await real_wait(tasks, **kw)
+        done, pending = await real_wait(tasks, **kw)
+        if kw.get("timeout") is not None and not done:
+            timed_out.set()
+        return done, pending
+
+    def clock() -> float:
+        before = 0.0 if timed_out.is_set() else UNTIL_THE_DEADLINE
+        return DEADLINE.timestamp() - before
 
     monkeypatch.setattr(asyncio, "wait", recording_wait)
 
@@ -461,11 +465,10 @@ def test_the_deadline_wakes_a_race_whose_branches_are_all_still_running(monkeypa
         return (yield from race([_forever("a"), _forever("b")], deadline=DEADLINE))
 
     held = _Held(HeldClock(DEADLINE), {}, choice_landed, holds=("tool:a", "tool:b"))
-    answer, handler = _run(monkeypatch, lambda: time.time() + offset, program, held)
+    answer, handler = _run(monkeypatch, clock, program, held)
     assert answer == TimedOut((Stopped(0), Stopped(1)))
     assert [timeout for timeout in waits if timeout is not None], (
-        "no wake was bounded, so the row watched the deadline arrive before the race started "
-        "and measured nothing"
+        "no wake was bounded, so the race decided without waiting on its deadline"
     )
     assert ReplayHandler(handler.trace).run(program) == answer
 
