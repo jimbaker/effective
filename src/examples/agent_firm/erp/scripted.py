@@ -58,6 +58,7 @@ class _Move:
     state: str = "draft"
     reverses: int | None = None
     narration: str = ""
+    due: str | None = None
     terms: tuple[Decimal, ...] = (Decimal(1),)
     """The share of the total each installment's receivable line carries."""
 
@@ -74,6 +75,40 @@ class _Move:
     @property
     def debit(self) -> bool:
         return self.kind in DEBIT
+
+
+def _is_day(text: str) -> bool:
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+class NotAnswered(Unknown):
+    """A call the scripted Odoo refuses, as a live one would: the model, the method and what
+    it was given."""
+
+    def __init__(self, model: str, method: str, given: object = None) -> None:
+        super().__init__(model, method, given)
+        self.model, self.method, self.given = model, method, given
+
+    def __str__(self) -> str:
+        return f"the scripted Odoo does not answer {self.model}.{self.method} with {self.given!r}"
+
+
+@dataclass
+class _Payment:
+    """A customer's payment: a draft until posted, then `paid`, with the move it posted."""
+
+    id: int
+    partner: int
+    amount: Decimal
+    date: str
+    memo: str
+    reference: str
+    state: str = "draft"
+    move: int | None = None
 
 
 @dataclass
@@ -118,6 +153,13 @@ class ScriptedOdoo:
     moves: dict[int, _Move] = field(default_factory=dict)
     matches: dict[int, _Match] = field(default_factory=dict)
     keys: dict[str, int] = field(default_factory=dict)
+    named: dict[str, dict[str, int]] = field(default_factory=dict)
+    """Each other module's `ir.model.data` names, such as an issued invoice's document claim."""
+    models: dict[tuple[str, str], str] = field(default_factory=dict)
+    """The model each claim names, by its module and name, when it is not a move."""
+    claim_ids: dict[tuple[str, str], int] = field(default_factory=dict)
+    """Each claim's `ir.model.data` id, by its module and name, fixed when it is first read."""
+    payments: dict[int, _Payment] = field(default_factory=dict)
     claims: dict[tuple[Claim, str], int] = field(default_factory=dict)
     """The invoice each claim on an apply's key was written for, by what it records and the
     key's name."""
@@ -166,9 +208,11 @@ class ScriptedOdoo:
                 case "ir.actions.server", "run", ([int(action)],):
                     return self._run(action, kwargs.get("context", {}))
                 case _, str(read), _ if read in READS:
-                    if set(kwargs) - {"order"} or kwargs.get("order", "id") != "id":
+                    if set(kwargs) - {"order", "limit"} or kwargs.get("order", "id") != "id":
                         raise Unknown(f"the scripted Odoo answers in id order only, not {kwargs}")
-                    return self._query(model, method, args)
+                    found = self._query(model, method, args)
+                    limit = kwargs.get("limit")
+                    return found[:limit] if limit and isinstance(found, list) else found
                 case _:
                     return self._write(model, method, args)
 
@@ -235,8 +279,10 @@ class ScriptedOdoo:
         match model, method, args:
             case "account.move", "unlink", ([*moves],):
                 return self._unlink(moves)
-            case "ir.model.data", "create", ({"name": str(name), "res_id": int(move)},):
-                return self._claim(name, move)
+            case "ir.model.data", str(), _:
+                return self._write_claims(method, args)
+            case "account.payment", str(), _:
+                return self._write_payment(method, args)
             case "ir.actions.server", "create", ({"name": str(), "code": str()} as action,):
                 id = next(self.ids)
                 self.actions[id] = {"id": id, **action}
@@ -261,13 +307,100 @@ class ScriptedOdoo:
             raise Unknown("You cannot delete an entry which has been posted once.")
         for move in moves:
             del self.moves[move]
+        self._unclaim("account.move", moves)
         return True
 
-    def _claim(self, name: str, move: int) -> int:
-        if name in self.keys:
-            raise Unknown(f"Key (module, name)=({MODULE}, {name}) already exists.")
-        self.keys[name] = move
-        return move
+    def _unclaim(self, model: str, records: Sequence[int]) -> None:
+        """Delete the claims naming deleted records, as Odoo does."""
+        for module, names in ((MODULE, self.keys), *self.named.items()):
+            for name in [n for n, held in names.items() if held in records]:
+                if self.models.get((module, name), "account.move") == model:
+                    del names[name]
+                    self.claim_ids.pop((module, name), None)
+
+    def _write_payment(self, method: str, args: Sequence[Any]) -> Any:
+        match method, args:
+            case "create", (dict() as values,):
+                return self._pay(values)
+            case "action_post", ([*payments],):
+                for payment in payments:
+                    self._post_payment(self.payments[payment])
+                return False
+            case "unlink", ([*payments],):
+                return self._unlink_payments(payments)
+            case _:
+                raise NotAnswered("account.payment", method)
+
+    def _pay(self, values: Mapping[str, Any]) -> int:
+        match values:
+            case {
+                "payment_type": "inbound",
+                "partner_type": "customer",
+                "partner_id": int(partner),
+                "amount": float() | int() as amount,
+                "date": str(day),
+                "memo": str(memo),
+                "payment_reference": str(reference),
+            } if partner in self.partners and _is_day(day):
+                payment = _Payment(
+                    next(self.ids), partner, Decimal(str(amount)), day, memo, reference
+                )
+                self.payments[payment.id] = payment
+                return payment.id
+            case _:
+                raise NotAnswered("account.payment", "create", dict(values))
+
+    def _post_payment(self, payment: _Payment) -> None:
+        if payment.state != "draft":
+            raise NotAnswered(
+                "account.payment", "action_post", {"id": payment.id, "state": payment.state}
+            )
+        payment.move = self.posted(
+            "entry", payment.partner, payment.date, payment.memo, payment.amount
+        )
+        payment.state = "paid"
+
+    def _unlink_payments(self, payments: Sequence[int]) -> bool:
+        if missing := [p for p in payments if p not in self.payments]:
+            raise NotAnswered("account.payment", "unlink", {"missing": missing})
+        if any(self.payments[p].state != "draft" for p in payments):
+            raise Unknown("You cannot delete a payment which has been posted.")
+        for payment in payments:
+            del self.payments[payment]
+        self._unclaim("account.payment", payments)
+        return True
+
+    def _write_claims(self, method: str, args: Sequence[Any]) -> Any:
+        match method, args:
+            case "create", (
+                {"module": str(module), "name": str(name), "res_id": int(record)} as claim,
+            ):
+                return self._claim(module, name, record, claim.get("model", "account.move"))
+            case "unlink", ([*records],):
+                return self._unlink_claims(records)
+            case _:
+                raise NotAnswered("ir.model.data", method, list(args))
+
+    def _claim_id(self, module: str, name: str) -> int:
+        return self.claim_ids.setdefault((module, name), next(self.ids))
+
+    def _unlink_claims(self, records: Sequence[int]) -> bool:
+        for (module, name), record in list(self.claim_ids.items()):
+            if record in records:
+                held = self.keys if module == MODULE else self.named.get(module, {})
+                held.pop(name, None)
+                self.models.pop((module, name), None)
+                del self.claim_ids[(module, name)]
+        return True
+
+    def _claim(self, module: str, name: str, record: int, model: str) -> int:
+        held = self.keys if module == MODULE else self.named.setdefault(module, {})
+        if name in held:
+            raise Unknown(f"Key (module, name)=({module}, {name}) already exists.")
+        held[name] = record
+        self.models[(module, name)] = model
+        self.claim_ids[(module, name)] = next(self.ids)
+        return record
 
     def _query(self, model: str, method: str, args: Sequence[Any]) -> Any:
         rows = self._rows(model)
@@ -307,18 +440,41 @@ class ScriptedOdoo:
                 ]
             case "ir.model.data":
                 held = [(MODULE, name, move) for name, move in self.keys.items()]
+                held += [
+                    (module, name, move)
+                    for module, names in self.named.items()
+                    for name, move in names.items()
+                ]
                 held += [(str(kind), name, move) for (kind, name), move in self.claims.items()]
                 return [
-                    {"id": i, "module": module, "name": name, "model": "account.move"}
-                    | {"res_id": move}
-                    for i, (module, name, move) in enumerate(held, 1)
+                    {"id": self._claim_id(module, name), "module": module, "name": name}
+                    | {"res_id": record, "model": self.models.get((module, name), "account.move")}
+                    for module, name, record in held
                 ]
+            case "account.payment":
+                return [self._payment_row(payment) for payment in self.payments.values()]
+            case "account.journal":
+                return [{"id": 1, "type": "bank", "name": "Bank"}]
             case "ir.model":
                 return [{"id": 1, "model": "account.move"}]
             case "ir.actions.server":
                 return list(self.actions.values())
             case _:
                 raise Unknown(f"the scripted Odoo has no model {model}")
+
+    def _payment_row(self, payment: _Payment) -> dict[str, Any]:
+        return {
+            "id": payment.id,
+            "state": payment.state,
+            "payment_type": "inbound",
+            "partner_id": [payment.partner, self.partners[payment.partner]],
+            "amount": float(payment.amount),
+            "date": payment.date,
+            "memo": payment.memo,
+            "payment_reference": payment.reference,
+            "move_id": [payment.move, payment.memo] if payment.move is not None else False,
+            "journal_id": [1, "Bank"],
+        }
 
     def _move_row(self, move: _Move) -> dict[str, Any]:
         return {
@@ -328,6 +484,7 @@ class ScriptedOdoo:
             "state": move.state,
             "date": move.date,
             "invoice_date": move.date,
+            "invoice_date_due": move.due or move.date,
             "ref": move.ref,
             "narration": move.narration,
             "amount_total": float(sum(move.lines)),
@@ -353,8 +510,11 @@ class ScriptedOdoo:
 
     def _load(self, row: Mapping[str, str]) -> dict[str, Any]:
         name = row["id"].split(".", 1)[1] if row.get("id") else None
+        due = row.get("invoice_date_due") or None
         try:
             date.fromisoformat(row["invoice_date"])
+            if due is not None:
+                date.fromisoformat(due)
             amount = Decimal(row["invoice_line_ids/price_unit"])
         except ValueError, InvalidOperation:
             return _refused("the date or the amount does not validate")
@@ -378,6 +538,7 @@ class ScriptedOdoo:
             [amount],
             reverses=int(reverses) if reverses else None,
             narration=row["narration"],
+            due=due,
         )
         self.moves[move.id] = move
         if name is not None:

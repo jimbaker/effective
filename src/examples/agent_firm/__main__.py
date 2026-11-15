@@ -160,7 +160,7 @@ def books(
     if not odoo:
         return scripted(), MAIN
     transport, tag = XmlRpc.from_env(credentials, password), "".join(choices(ascii_lowercase, k=8))
-    return OdooErp(transport, seed(transport, [case], tag)), Round(tag)
+    return OdooErp(transport, seed(transport, [case], tag), tag), Round(tag)
 
 
 def run(

@@ -37,3 +37,20 @@ def test_overlapping_calls_under_one_key_reach_the_tool_once():
         thread.join()
     assert delivered == Counter(keys)
     assert world.calls["notify"] == THREADS * KEYS
+
+
+def test_an_operation_answers_from_the_whole_call_outside_the_worlds_lock():
+    """The operation receives the whole call, and the world's lock is free while it runs."""
+    seen: list[CallTool[Any]] = []
+    world: World
+
+    def spawn(op: CallTool[Any]) -> str:
+        seen.append(op)
+        assert world._lock.acquire(blocking=False), "the world's lock is held"
+        world._lock.release()
+        return "task-1"
+
+    world = World(operations={"spawn": spawn})
+    call = CallTool(name="spawn", args={"task": "collect"}, result_schema=str)
+    assert world.domain().run(call) == "task-1"
+    assert (seen, world.calls["spawn"]) == ([call], 1)

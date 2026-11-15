@@ -22,10 +22,12 @@ the first's claim.
 
 import hashlib
 import os
+import re
 import xmlrpc.client
 from collections.abc import Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from datetime import date
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Literal, Protocol, assert_never
@@ -42,10 +44,12 @@ from .port import (
     ErpOp,
     ErpResult,
     Found,
+    Issue,
     Kind,
     Posted,
     PostMemo,
     Read,
+    Receive,
     Refused,
     Reverse,
     Statement,
@@ -55,6 +59,9 @@ from .port import (
 )
 
 MODULE = "effective_keys"
+DOCUMENTS = "effective_documents"
+"""The `ir.model.data` module an issued invoice's document id is claimed under, apart from the
+idempotency keys, so that `keyed` counts keys only."""
 """The `ir.model.data` module the keys live under. An update of a module collects that module's
 rows, and this name is the port's alone, so its rows outlive every addon update."""
 
@@ -149,6 +156,7 @@ FIELDS = [
     "move_type",
     "partner_id/.id",
     "invoice_date",
+    "invoice_date_due",
     "ref",
     "narration",
     "reversed_entry_id/.id",
@@ -163,7 +171,14 @@ TRANSIENT = ("could not serialize", "deadlock detected")
 """What Odoo says, among a load's messages, when the database aborted it for a concurrent
 write: the load did not run, and may run again."""
 
-DESCRIBED = ("move_type", "partner_id", "amount_total", "reversed_entry_id")
+DESCRIBED = (
+    "move_type",
+    "partner_id",
+    "amount_total",
+    "reversed_entry_id",
+    "ref",
+    "invoice_date_due",
+)
 """The fields a keyed move is checked against the op by: a key names one move, and only it."""
 
 MIRROR = {"out_refund": "out_invoice", "out_invoice": "out_refund"}
@@ -242,6 +257,40 @@ class XmlRpc(Credentialed):
         raise Unknown(f"{model}.{method}: {reason}")
 
 
+class ClaimDiverged(Diverged):
+    """A claim, on a key or a document, names a record of a kind the port did not claim it for."""
+
+    def __init__(self, claimed: str, held: object) -> None:
+        super().__init__(claimed, held)
+        self.claimed, self.held = claimed, held
+
+    def __str__(self) -> str:
+        return f"the claim on {self.claimed} names {self.held!r}"
+
+
+class PaymentUnread(Unknown):
+    """A payment read back in a shape the port cannot answer from."""
+
+    def __init__(self, payment: int, held: object, what: str) -> None:
+        super().__init__(payment, held, what)
+        self.payment, self.held, self.what = payment, held, what
+
+    def __str__(self) -> str:
+        return f"payment {self.payment} {self.what} {self.held!r}"
+
+
+class ClaimUnread(Unknown):
+    """An issue's document claim could not be read back after this attempt sent it: whether the
+    claim landed is unknown, and a replay finds it."""
+
+    def __init__(self, document: str) -> None:
+        super().__init__(document)
+        self.document = document
+
+    def __str__(self) -> str:
+        return f"the claim on document {self.document} could not be read"
+
+
 class _NotAuthenticated(Exception):
     """The server did not accept the user and password; the call is refused, and the next one
     tries again."""
@@ -249,7 +298,11 @@ class _NotAuthenticated(Exception):
 
 @dataclass(frozen=True)
 class Row:
-    """A move to load: a memo, or with `reverses` set, the reversal of that move."""
+    """A move to load: an invoice, a memo, or with `reverses` set, the reversal of that move.
+
+    `reason` is the line's description. An invoice also names `document`, the reference it is
+    held by, and `due`, the day it falls due; a memo and a reversal are referenced by their
+    reason and fall due as Odoo computes."""
 
     kind: str
     partner: int
@@ -257,16 +310,24 @@ class Row:
     reason: str
     amount: Decimal
     reverses: int | None = None
+    document: str | None = None
+    due: str | None = None
 
     def described(self, held: Mapping[str, Any]) -> Row:
-        """The row that describes the move `held` reads as, with this row's date and reason."""
+        """The row that describes the move `held` reads as, with this row's date and reason; an
+        invoice's reference and due day are read too, so a key naming another invoice differs."""
         reverses = _ids([held["reversed_entry_id"]])
-        return replace(
+        described = replace(
             self,
             kind=held["move_type"],
             partner=held["partner_id"][0],
             amount=cents(held["amount_total"]),
             reverses=reverses[0] if reverses else None,
+        )
+        if self.document is None:
+            return described
+        return replace(
+            described, document=held["ref"] or None, due=held["invoice_date_due"] or None
         )
 
     def values(self, name: str) -> list[str]:
@@ -275,7 +336,8 @@ class Row:
             "move_type": self.kind,
             "partner_id/.id": str(self.partner),
             "invoice_date": self.date,
-            "ref": self.reason,
+            "invoice_date_due": self.due or "",
+            "ref": self.reason if self.document is None else self.document,
             "narration": name,
             "reversed_entry_id/.id": "" if self.reverses is None else str(self.reverses),
             "invoice_line_ids/name": self.reason,
@@ -286,9 +348,21 @@ class Row:
         return [row[column] for column in FIELDS]
 
 
+KEY_NAME = re.compile(r"k_[0-9a-f]{32}")
+"""A key's `ir.model.data` name, as a draft's narration carries it."""
+
+
 def name_of(key: str) -> str:
     """The `ir.model.data` name an idempotency key is held under."""
     return f"k_{hashlib.sha256(key.encode()).hexdigest()[:32]}"
+
+
+def document_name(books: str, document: str) -> str:
+    """The `ir.model.data` name an issued invoice's document id is claimed under, in `books`."""
+    digest = hashlib.sha256(books.encode())
+    digest.update(b"\0")
+    digest.update(document.encode())
+    return digest.hexdigest()[:32]
 
 
 def cents(amount: Any) -> Decimal:
@@ -300,31 +374,38 @@ class OdooErp:
     transport: Transport
     documents: Mapping[str, int]
     """The move of each invoice and payment the world holds, by the document's id."""
+    books: str = ""
+    """The books' name, which an issued invoice's document id is claimed under. A deployment keeps
+    one set of books in its database, under the empty name; runs that share one database keep
+    theirs apart by naming them."""
 
     def perform(self, op: ErpOp, key: str) -> ErpResult:
         match op:
-            case PostMemo() | Reverse():
+            case Issue() | PostMemo() | Reverse():
                 return self._keyed(key, op)
-            case Apply(entry=entry, invoice=invoice):
-                match self._pair(entry, invoice):
-                    case Refused() as refused:
-                        return refused
-                    case moved, owing:
+            case Receive():
+                return self._receipt(key, op)
+            case Apply() | Unapply():
+                return self._matching(op, key)
+            case Read(invoice=invoice) if self._held(invoice):
+                return Statement(owed=self.residual(invoice), entries=self.entries(invoice))
+            case Read(invoice=invoice):
+                return Refused(reason="no document the books hold", about={"invoice": invoice})
+            case unreachable:
+                assert_never(unreachable)
+
+    def _matching(self, op: Apply | Unapply, key: str) -> ErpResult:
+        match self._pair(op.entry, op.invoice):
+            case Refused() as refused:
+                return refused
+            case moved, owing:
+                match op:
+                    case Apply():
                         return self._apply(moved, owing, key)
-                    case unreachable:
-                        assert_never(unreachable)
-            case Unapply(entry=entry, invoice=invoice, undoes=undoes):
-                match self._pair(entry, invoice):
-                    case Refused() as refused:
-                        return refused
-                    case moved, owing:
+                    case Unapply(undoes=undoes):
                         return self._unapply(moved, owing, undoes)
                     case unreachable:
                         assert_never(unreachable)
-            case Read(invoice=invoice) if invoice in self.documents:
-                return Statement(owed=self.residual(invoice), entries=self.entries(invoice))
-            case Read(invoice=invoice):
-                return Refused(reason="no document the world holds", about={"invoice": invoice})
             case unreachable:
                 assert_never(unreachable)
 
@@ -345,15 +426,78 @@ class OdooErp:
         return self.transport.call("ir.model.data", "search_count", held)
 
     def _move(self, ref: str) -> int | None:
-        """The move a document id or an entry id names."""
+        """The move a document id or an entry id names: a document the world seeded, an entry's
+        own id, or an invoice the port issued under that document id."""
         held: int | None = self.documents.get(ref)
         match held:
             case int(move):
                 return move
+            case None if ref.isdigit():
+                return int(ref)
             case None:
-                return int(ref) if ref.isdigit() else None
+                return self._issued(ref)
             case unreachable:
                 assert_never(unreachable)
+
+    def _held(self, document: str) -> bool:
+        """Whether `document` names a document the books hold: one the world seeded, or an
+        invoice the port issued; an entry's own id names no document."""
+        return document in self.documents or self._issued(document) is not None
+
+    def _issued(self, document: str) -> int | None:
+        """The posted entry the port landed under `document` in these books, by its claim and
+        checked against it: an invoice issued under that id, or the move of a payment received
+        under it. A claim naming another record names no document."""
+        match self._claim(document_name(self.books, document), DOCUMENTS):
+            case None:
+                return None
+            case ("account.payment", int(payment)) if not self._exists("account.payment", payment):
+                return None
+            case ("account.move", int(move)) if not self._exists("account.move", move):
+                return None
+            case ("account.move", int(move)):
+                held = self._read(move, "state", "move_type", "ref")
+                issued = (held["state"], held["move_type"], held["ref"])
+                return move if issued == ("posted", "out_invoice", document) else None
+            case ("account.payment", int(payment)):
+                match self._payment(payment, "state", "memo", "move_id"):
+                    case {
+                        "state": "paid" | "reconciled",
+                        "memo": memo,
+                        "move_id": [int(move), *_],
+                    } if memo == document:
+                        return move
+                    case _:
+                        return None
+            case unexpected:
+                raise ClaimDiverged(document, unexpected)
+
+    def _exists(self, model: str, record: int) -> bool:
+        """Whether the record a claim names is still there: Odoo deletes a record's own claims
+        with it, but a claim made after the record was deleted names nothing."""
+        return bool(self.transport.call(model, "search", [("id", "=", record)]))
+
+    def _payment(self, payment: int, *fields: str) -> dict[str, Any]:
+        match self.transport.call("account.payment", "read", [payment], list(fields)):
+            case [dict() as row]:
+                return row
+            case unexpected:
+                raise PaymentUnread(payment, unexpected, "reads as")
+
+    def _customers(self) -> dict[str, list[int]]:
+        """The partners the books hold a document for, by name; two customers may share one."""
+        domain = [("id", "in", list(self.documents.values()))]
+        rows = self.transport.call("account.move", "search_read", domain, ["partner_id"])
+        named: dict[str, list[int]] = {}
+        for row in rows:
+            match row:
+                case {"partner_id": [int(partner), str(name)]} if partner not in named.get(
+                    name, []
+                ):
+                    named.setdefault(name, []).append(partner)
+                case _:
+                    pass
+        return named
 
     def _pair(self, entry: str, invoice: str) -> tuple[int, int] | Refused:
         """The entry and the invoice, when the entry is a posted credit on the account of the
@@ -415,10 +559,12 @@ class OdooErp:
             reverses=reverses,
         )
 
-    def _row(self, op: PostMemo | Reverse, fresh: bool) -> Row | Refused:
+    def _row(self, op: Issue | PostMemo | Reverse, fresh: bool) -> Row | Refused:
         """The move the op describes; a `fresh` op, not yet landed, is also checked to be one
         that can land."""
         match op:
+            case Issue():
+                return self._invoice(op, fresh)
             case PostMemo(amount=amount) if amount <= 0 or amount != amount.quantize(CENT):
                 return Refused(
                     reason="a memo is a positive amount in cents", about={"amount": str(amount)}
@@ -438,6 +584,38 @@ class OdooErp:
             case PostMemo(invoice=ref) | Reverse(entry=ref):
                 return Refused(reason="no document or entry is held", about={"ref": ref})
 
+    def _invoice(self, op: Issue, fresh: bool) -> Row | Refused:
+        """The invoice an issue describes, to a customer the books hold."""
+        if op.amount <= 0 or op.amount != op.amount.quantize(CENT):
+            return Refused(
+                reason="an invoice is a positive amount in cents", about={"amount": str(op.amount)}
+            )
+        if fresh and self._move(op.document) is not None:
+            return Refused(
+                reason="the books already hold the document", about={"document": op.document}
+            )
+        match self._customers():
+            case {op.customer: [int(partner)]}:
+                return Row(
+                    "out_invoice",
+                    partner,
+                    op.date,
+                    op.reason,
+                    op.amount,
+                    document=op.document,
+                    due=op.due,
+                )
+            case {op.customer: [_, _, *_]}:
+                return Refused(
+                    reason="two customers the books hold share the name",
+                    about={"customer": op.customer},
+                )
+            case _:
+                return Refused(
+                    reason="no customer the books hold an invoice for",
+                    about={"customer": op.customer},
+                )
+
     def _reversal(self, move: int, reason: str) -> Row | Refused:
         fields = ("move_type", "partner_id", "invoice_date", "amount_total", "state")
         match self._read(move, *fields):
@@ -453,17 +631,39 @@ class OdooErp:
             case unexpected:
                 raise Unknown(f"move {move} reads as {unexpected!r}")
 
-    def _resolved(self, name: str) -> int | None:
-        domain = [("module", "=", MODULE), ("name", "=", name)]
+    def _claim(self, name: str, module: str) -> tuple[str, int] | None:
+        """The model and record a claim names, or nothing when none is held."""
+        match self._held_claim(name, module):
+            case None:
+                return None
+            case (_, model, record):
+                return model, record
+            case unreachable:
+                assert_never(unreachable)
+
+    def _held_claim(self, name: str, module: str) -> tuple[int, str, int] | None:
+        """The claim held under `name`: its own id, and the model and record it names."""
+        domain = [("module", "=", module), ("name", "=", name)]
         match self.transport.call("ir.model.data", "search_read", domain, ["model", "res_id"]):
             case []:
                 return None
-            case [{"model": "account.move", "res_id": int(move)}]:
-                return move
+            case [{"id": int(claim), "model": str(model), "res_id": int(record)}]:
+                return claim, model, record
             case unexpected:
                 raise Diverged(f"key {name} names {unexpected!r}")
 
-    def _keyed(self, key: str, op: PostMemo | Reverse) -> ErpResult:
+    def _resolved(
+        self, name: str, module: str = MODULE, model: str = "account.move"
+    ) -> int | None:
+        match self._claim(name, module):
+            case None:
+                return None
+            case (held, int(record)) if held == model:
+                return record
+            case unexpected:
+                raise ClaimDiverged(name, unexpected)
+
+    def _keyed(self, key: str, op: Issue | PostMemo | Reverse) -> ErpResult:
         name = name_of(key)
         landed = self._resolved(name)
         match landed, self._row(op, fresh=landed is None):
@@ -483,21 +683,44 @@ class OdooErp:
                     case unreachable:
                         assert_never(unreachable)
 
-    def _claimed(self, name: str, row: Row) -> tuple[int, Found] | Refused:
-        """The move the key names once this attempt has claimed it, or lost it to another."""
+    def _draft(self, name: str, row: Row) -> tuple[int, Found] | Refused:
+        """The draft this attempt claims under the key's name: one an earlier attempt loaded and
+        did not claim, or a new one."""
         match self._orphan(name):
             case int(draft):
-                found = Found.EXISTING
+                return draft, Found.EXISTING
             case None:
                 match self._drafted(name, row):
                     case Refused() as refused:
                         return refused
                     case int(draft):
-                        found = Found.CREATED
+                        return draft, Found.CREATED
                     case unreachable:
                         assert_never(unreachable)
             case unreachable:
                 assert_never(unreachable)
+
+    def _claimed(self, name: str, row: Row) -> tuple[int, Found] | Refused:
+        """The move the key names once this attempt has claimed it, or lost it to another."""
+        match self._draft(name, row):
+            case Refused() as refused:
+                return refused
+            case (draft, _) if row.described(self._read(draft, *DESCRIBED)) != row:
+                # Checked however the draft was found: an orphan adopted, or one recovered after
+                # a load whose answer was lost, may be another attempt's under the same key.
+                return Refused(reason="the key names another move", about={"move": str(draft)})
+            case (draft, found):
+                pass
+            case unreachable:
+                assert_never(unreachable)
+        if row.document is not None:
+            match self._document(name, row, draft):
+                case Refused() as refused:
+                    return refused
+                case int(held):
+                    draft = held
+                case unreachable:
+                    assert_never(unreachable)
         claim = {"module": MODULE, "name": name, "model": "account.move", "res_id": draft}
         with suppress(Unknown):
             self.transport.call("ir.model.data", "create", claim)
@@ -509,6 +732,243 @@ class OdooErp:
                 return move, Found.EXISTING
             case None:
                 raise Unknown(f"key {name} was not claimed")
+
+    def _document(self, name: str, row: Row, draft: int) -> int | Refused:
+        """The draft that holds the invoice's document id once this attempt has claimed it: this
+        attempt's, or an earlier attempt's under the same key. A claim whose move is gone, or is a
+        draft whose key landed another move, is removed and claimed again; a document another key
+        holds is refused, and this attempt's draft deleted, since it never posted."""
+        document = row.document or ""
+        claimed = document_name(self.books, document)
+        claim = {"module": DOCUMENTS, "name": claimed, "model": "account.move", "res_id": draft}
+        for _ in range(2):
+            with suppress(Unknown):
+                self.transport.call("ir.model.data", "create", claim)
+            match self._held_claim(claimed, DOCUMENTS):
+                case (_, "account.move", int(held)) if held == draft:
+                    return draft
+                case (int(stale), "account.move", int(held)) if self._stale_move(held):
+                    self._release(stale)
+                case (_, "account.move", int(held)) if name in (
+                    self._read(held, "narration")["narration"] or ""
+                ):
+                    if row.described(self._read(held, *DESCRIBED)) != row:
+                        return Refused(
+                            reason="the key names another move", about={"move": str(held)}
+                        )
+                    return held
+                case None:
+                    raise ClaimUnread(document)
+                case _:
+                    break
+        with suppress(Unknown):
+            self.transport.call("account.move", "unlink", [draft])
+        return Refused(reason="the books already hold the document", about={"document": document})
+
+    def _stale_move(self, move: int) -> bool:
+        """Whether a document claim's move will never post: it is gone, or it is a draft whose
+        key has landed another move."""
+        if not self._exists("account.move", move):
+            return True
+        held = self._read(move, "state", "narration")
+        found = KEY_NAME.search(held["narration"] or "")
+        if held["state"] != "draft" or found is None:
+            return False
+        landed = self._resolved(found.group(0))
+        return landed is not None and landed != move
+
+    def _receipt(self, key: str, op: Receive) -> ErpResult:
+        """A customer's payment, landed as an issue is: a draft payment carrying the key's name
+        in its `payment_reference`, checked against the op, its document claimed, then its key,
+        then posted."""
+        name = name_of(key)
+        if (landed := self._resolved(name, model="account.payment")) is not None:
+            return self._received(landed, op, Found.EXISTING)
+        match self._payee(op):
+            case Refused() as refused:
+                if self._resolved(name, model="account.payment") is not None:
+                    return self._receipt(key, op)
+                return refused
+            case int(partner):
+                return self._pay(name, op, partner)
+            case unreachable:
+                assert_never(unreachable)
+
+    def _pay(self, name: str, op: Receive, partner: int) -> ErpResult:
+        """Draft the payment, claim its document and then its key, and post what the key names.
+        An attempt under the same key may land first and delete this attempt's draft, so a call
+        that fails once the key has landed answers from what landed."""
+        try:
+            return self._drafted_and_claimed(name, op, partner)
+        except Unknown:
+            if (landed := self._resolved(name, model="account.payment")) is None:
+                raise
+            return self._received(landed, op, Found.EXISTING)
+
+    def _drafted_and_claimed(self, name: str, op: Receive, partner: int) -> ErpResult:
+        draft, found = self._payment_draft(name, op, partner)
+        if not self._describes(draft, op):
+            return Refused(reason="the key names another payment", about={"payment": str(draft)})
+        match self._payment_document(name, op, draft):
+            case Refused() as refused:
+                return refused
+            case int(held):
+                draft = held
+            case unreachable:
+                assert_never(unreachable)
+        claim = {"module": MODULE, "name": name, "model": "account.payment", "res_id": draft}
+        with suppress(Unknown):
+            self.transport.call("ir.model.data", "create", claim)
+        match self._resolved(name, model="account.payment"):
+            case int(payment) if payment == draft:
+                return self._received(payment, op, found)
+            case int(payment):
+                return self._received(payment, op, Found.EXISTING)
+            case None:
+                raise ClaimUnread(op.document)
+
+    def _payment_document(self, name: str, op: Receive, draft: int) -> int | Refused:
+        """The draft payment that holds the document id once this attempt has claimed it: this
+        attempt's, or an earlier attempt's under the same key for the same payment. A claim whose
+        payment is gone, or is a draft whose key landed another payment, will never post, so it
+        is removed and claimed again; a document another key holds is refused, and this attempt's
+        draft deleted."""
+        claimed = document_name(self.books, op.document)
+        held = {"module": DOCUMENTS, "name": claimed, "model": "account.payment", "res_id": draft}
+        for _ in range(2):
+            with suppress(Unknown):
+                self.transport.call("ir.model.data", "create", held)
+            match self._held_claim(claimed, DOCUMENTS):
+                case (_, "account.payment", int(holder)) if holder == draft:
+                    return draft
+                case (int(stale), "account.payment", int(holder)) if self._stale(holder):
+                    self._release(stale)
+                case (_, "account.payment", int(holder)) if self._payment(
+                    holder, "payment_reference"
+                )["payment_reference"] == name and self._describes(holder, op):
+                    return holder
+                case None:
+                    raise ClaimUnread(op.document)
+                case _:
+                    break
+        with suppress(Unknown):
+            self.transport.call("account.payment", "unlink", [draft])
+        return Refused(
+            reason="the books already hold the document", about={"document": op.document}
+        )
+
+    def _stale(self, payment: int) -> bool:
+        """Whether a document claim's payment will never post: it is gone, or it is a draft whose
+        key has landed another payment."""
+        if not self._exists("account.payment", payment):
+            return True
+        held = self._payment(payment, "state", "payment_reference")
+        if held["state"] != "draft" or not held["payment_reference"]:
+            return False
+        landed = self._resolved(held["payment_reference"], model="account.payment")
+        return landed is not None and landed != payment
+
+    def _release(self, claim: int) -> None:
+        """Remove the stale document claim judged, by its own id, so the document can be claimed
+        again; a replacement another attempt made since is a claim of its own, and stands."""
+        with suppress(Unknown):
+            self.transport.call("ir.model.data", "unlink", [claim])
+
+    def _payee(self, op: Receive) -> int | Refused:
+        """The customer a fresh receipt is from, when it can land."""
+        if not _is_day(op.date):
+            return Refused(reason="a payment's date is a day", about={"date": op.date})
+        if op.amount <= 0 or op.amount != op.amount.quantize(CENT):
+            return Refused(
+                reason="a payment is a positive amount in cents", about={"amount": str(op.amount)}
+            )
+        if self._move(op.document) is not None:
+            return Refused(
+                reason="the books already hold the document", about={"document": op.document}
+            )
+        match self._customers():
+            case {op.customer: [int(partner)]}:
+                return partner
+            case {op.customer: [_, _, *_]}:
+                return Refused(
+                    reason="two customers the books hold share the name",
+                    about={"customer": op.customer},
+                )
+            case _:
+                return Refused(
+                    reason="no customer the books hold an invoice for",
+                    about={"customer": op.customer},
+                )
+
+    def _payment_draft(self, name: str, op: Receive, partner: int) -> tuple[int, Found]:
+        """A draft payment under the key's name: one an earlier attempt created and did not
+        claim, or a new one."""
+        domain = [("payment_reference", "=", name), ("state", "=", "draft")]
+        match self.transport.call("account.payment", "search", domain, order="id"):
+            case [int(draft), *_]:
+                return draft, Found.EXISTING
+            case _:
+                pass
+        (bank,) = self.transport.call(
+            "account.journal", "search", [("type", "=", "bank")], limit=1
+        )
+        values = {
+            "payment_type": "inbound",
+            "partner_type": "customer",
+            "partner_id": partner,
+            "amount": float(op.amount),
+            "date": op.date,
+            "journal_id": bank,
+            "memo": op.document,
+            "payment_reference": name,
+        }
+        try:
+            return self.transport.call("account.payment", "create", values), Found.CREATED
+        except Unknown:
+            match self.transport.call("account.payment", "search", domain, order="id"):
+                case [int(draft), *_]:
+                    return draft, Found.EXISTING
+                case _:
+                    raise
+
+    def _describes(self, payment: int, op: Receive) -> bool:
+        """Whether the payment is the one the op asks for: from the op's customer, of its amount,
+        on its day, under its document id."""
+        held = self._payment(payment, "partner_id", "amount", "date", "memo", "payment_type")
+        partner = held["partner_id"][0] if held["partner_id"] else None
+        return partner in self._customers().get(op.customer, []) and (
+            cents(held["amount"]),
+            held["date"],
+            held["memo"],
+            held["payment_type"],
+        ) == (op.amount, op.date, op.document, "inbound")
+
+    def _received(self, payment: int, op: Receive, found: Found) -> Posted | Refused:
+        """The payment the key names, checked against the op and posted, as the entry it posted."""
+        if not self._describes(payment, op):
+            return Refused(reason="the key names another payment", about={"payment": str(payment)})
+        held = self._payment(payment, "state")
+        if held["state"] == "draft":
+            with suppress(Unknown):
+                self.transport.call("account.payment", "action_post", [payment])
+        self._reap_payments(payment)
+        match self._payment(payment, "state", "move_id"):
+            case {"state": "paid" | "reconciled", "move_id": [int(move), *_]}:
+                return Posted(entry=str(move), amount=op.amount, period=op.date[:7], found=found)
+            case unexpected:
+                raise PaymentUnread(payment, unexpected, "did not post:")
+
+    def _reap_payments(self, kept: int) -> None:
+        """Delete every draft payment under the kept one's key name but the kept one."""
+        reference = self._payment(kept, "payment_reference")["payment_reference"]
+        domain = [
+            ("payment_reference", "=", reference),
+            ("state", "=", "draft"),
+            ("id", "!=", kept),
+        ]
+        for draft in self.transport.call("account.payment", "search", domain, order="id"):
+            with suppress(Unknown):
+                self.transport.call("account.payment", "unlink", [draft])
 
     def _reap(self, name: str, kept: int) -> None:
         """Delete every draft loaded under the key's name but the move the key names: a loser's
@@ -697,6 +1157,15 @@ def _unmatchable(entry: int, lines: list[int], invoice: int, against: list[int])
         reason="an apply matches one receivable line against one or more",
         about=_moves(entry, invoice) | {"lines": str(len(lines)), "against": str(len(against))},
     )
+
+
+def _is_day(text: str) -> bool:
+    """Whether `text` is a calendar day in ISO form."""
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _moves(entry: int | None = None, invoice: int | None = None) -> dict[str, str]:

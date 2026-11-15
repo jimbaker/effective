@@ -15,6 +15,7 @@ makes, before the call or after the server committed it.
 | matches move            | the fence reads the matches as it acts, not as the adapter read them |
 | a shared match          | an undo removes a match at the last release only, and says which     |
 | installments            | a payment applies across an invoice's installments, and unapplies    |
+| an issued invoice       | is a document the port reads, applies to and refuses to issue twice  |
 """
 
 import re
@@ -31,12 +32,13 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from _odoo import ERPS, another_invoice, faulted, opened
+from _odoo import ERPS, another_customer, another_invoice, faulted, opened
 from _turns import Turns, schedules
 from _witness import WatchedLock
 
 from examples.agent_firm.cases import CLEAN, SLA_CAP
 from examples.agent_firm.erp.odoo import (
+    DOCUMENTS,
     FENCE,
     FENCE_NAME,
     FIELDS,
@@ -45,6 +47,7 @@ from examples.agent_firm.erp.odoo import (
     Row,
     Transport,
     XmlRpc,
+    document_name,
     name_of,
 )
 from examples.agent_firm.erp.port import (
@@ -53,10 +56,12 @@ from examples.agent_firm.erp.port import (
     ErpOp,
     ErpResult,
     Found,
+    Issue,
     Kind,
     Posted,
     PostMemo,
     Read,
+    Receive,
     Refused,
     Reverse,
     Statement,
@@ -71,6 +76,20 @@ CLEAN_INVOICE = CLEAN.invoice.id
 TIMEOUT = 10.0
 """How long a thread of a test waits on another before the test fails."""
 MEMO = PostMemo(invoice=INVOICE, amount=Decimal(1000), date="2026-09-28", reason="clause 4.2")
+ISSUE = Issue(
+    document="INV-2001",
+    customer=SLA_CAP.invoice.customer,
+    amount=Decimal(100000),
+    date="2026-10-01",
+    due="2026-10-31",
+    reason="October service",
+)
+RECEIVE = Receive(
+    document="PAY-2001",
+    customer=SLA_CAP.invoice.customer,
+    amount=Decimal(18000),
+    date="2026-10-15",
+)
 
 
 def fresh(label: str) -> str:
@@ -139,6 +158,23 @@ def _reversed(erp: OdooErp, op: ErpOp) -> None:
     assert (erp.keyed(INVOICE), erp.residual(memo.id), erp.residual(reversal.id)) == (2, 0, 0)
 
 
+def _issued(erp: OdooErp, op: ErpOp) -> None:
+    invoices = [e.amount for e in erp.entries(INVOICE) if e.kind is Kind.INVOICE]
+    assert (invoices, erp.residual(ISSUE.document), erp.keyed(INVOICE)) == (
+        [Decimal(100000), Decimal(100000)],
+        Decimal(100000),
+        1,
+    )
+
+
+def _received(erp: OdooErp, op: ErpOp) -> None:
+    payments = [e.amount for e in erp.entries(INVOICE) if e.kind is Kind.PAYMENT]
+    assert (payments, erp.residual(RECEIVE.document)) == (
+        [Decimal(97000), Decimal(18000)],
+        Decimal(18000),
+    )
+
+
 def _applied(erp: OdooErp, op: ErpOp) -> None:
     assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (0, 3000)
 
@@ -153,6 +189,8 @@ def _unapplied(erp: OdooErp, op: ErpOp) -> None:
 
 OPS = {
     "post": Scenario(lambda erp: MEMO, _posted),
+    "issue": Scenario(lambda erp: ISSUE, _issued),
+    "receive": Scenario(lambda erp: RECEIVE, _received),
     "reverse": Scenario(_reversal, _reversed),
     "apply": Scenario(lambda erp: Apply(entry=PAYMENT, invoice=INVOICE), _applied),
     "unapply": Scenario(_unapplying, _unapplied),
@@ -176,12 +214,12 @@ def test_an_op_lands_once_whatever_a_fault_interrupts(arm, op):
     open_, case = opened(arm, [SLA_CAP]), OPS[op]
 
     def run(at: int | None, position: Position) -> list[str]:
-        transport, documents = open_()
-        erp = OdooErp(transport, documents)
+        transport, documents, books = open_()
+        erp = OdooErp(transport, documents, books)
         asked = case.setup(erp)
         faulting, key = Faulting(transport, at, position), fresh("the op")
         try:
-            answer = OdooErp(faulting, documents).perform(asked, key)
+            answer = OdooErp(faulting, documents, books).perform(asked, key)
         except Unknown:
             answer = None
         if answer is not None:
@@ -216,6 +254,19 @@ REFUSED = {
     "an unapply of nothing": Unapply(entry=PAYMENT, invoice="INV-9999", undoes="an apply"),
     "a payment unapplied from itself": Unapply(entry=PAYMENT, invoice=PAYMENT, undoes="an apply"),
     "a read of an invoice nobody holds": Read(invoice="INV-9999"),
+    "an invoice to a customer the books do not hold": ISSUE.model_copy(
+        update={"customer": "Nobody Ltd"}
+    ),
+    "an invoice the books already hold": ISSUE.model_copy(update={"document": INVOICE}),
+    "a zero invoice": ISSUE.model_copy(update={"amount": Decimal(0)}),
+    "an invoice of a part of a cent": ISSUE.model_copy(update={"amount": Decimal("0.004")}),
+    "a payment from a customer the books do not hold": RECEIVE.model_copy(
+        update={"customer": "Nobody Ltd"}
+    ),
+    "a payment the books already hold": RECEIVE.model_copy(update={"document": PAYMENT}),
+    "a zero payment": RECEIVE.model_copy(update={"amount": Decimal(0)}),
+    "a payment of a part of a cent": RECEIVE.model_copy(update={"amount": Decimal("0.004")}),
+    "a payment on a day that is no date": RECEIVE.model_copy(update={"date": "not-a-date"}),
 }
 
 
@@ -234,6 +285,275 @@ def test_a_refusal_is_an_answer_and_writes_nothing(arm, op):
     assert (_memos(erp), erp.keyed(INVOICE)) == ([], 0)
     assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (0, 3000)
     assert (erp.residual(CLEAN_INVOICE), erp.residual(CLEAN.payment.id)) == (50000, 50000)
+
+
+@pytest.mark.conformance
+@pytest.mark.parametrize("arm", ERPS)
+def test_an_issued_invoice_is_a_document_the_port_settles(arm):
+    """An invoice the port issued is read, credited and paid by its own id, as a seeded one is."""
+    erp = OdooErp(*opened(arm, [SLA_CAP])())
+    assert _found(erp.perform(ISSUE, fresh("the issue"))) is Found.CREATED
+    memo = ISSUE.model_copy(update={"amount": Decimal(12000)})
+    match erp.perform(
+        PostMemo(invoice=ISSUE.document, **memo.model_dump(include={"amount", "date", "reason"})),
+        fresh("the memo"),
+    ):
+        case Posted(entry=credit):
+            pass
+        case unexpected:
+            raise AssertionError(unexpected)
+    erp.perform(Apply(entry=credit, invoice=ISSUE.document), fresh("the credit's apply"))
+    match erp.perform(Read(invoice=ISSUE.document), fresh("the read")):
+        case Statement(owed=owed):
+            assert owed == Decimal(88000)
+        case unexpected:
+            raise AssertionError(unexpected)
+    assert erp.residual(INVOICE) == Decimal(100000)
+
+
+DOCUMENT_OPS = {
+    "issue": (ISSUE, "INV-2002", Kind.INVOICE),
+    "receive": (RECEIVE, "PAY-2002", Kind.PAYMENT),
+}
+"""Each op that lands a document the books then hold: the op, another document's id, and the
+kind of entry it posts."""
+ANOTHER = {"issue": "the key names another move", "receive": "the key names another payment"}
+"""What each op answers when its key names a record it does not describe."""
+
+
+def _writes_a_draft(model: str, method: str) -> bool:
+    """Whether a call writes an op's draft: an invoice's load, or a payment's create."""
+    return method == "load" or (model, method) == ("account.payment", "create")
+
+
+@dataclass
+class Interleaved:
+    """A transport that runs `meanwhile` once, just before its first draft goes out, so another
+    attempt lands between this attempt's checks and its write."""
+
+    inner: Transport
+    meanwhile: Callable[[], object]
+    ran: bool = False
+
+    def call(self, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
+        if _writes_a_draft(model, method) and not self.ran:
+            self.ran = True
+            self.meanwhile()
+        return self.inner.call(model, method, *args, **kwargs)
+
+
+def _held_as(erp: OdooErp, kind: Kind, amount: Decimal) -> int:
+    return sum(1 for e in erp.entries(INVOICE) if (e.kind, e.amount) == (kind, amount))
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("arm", ERPS)
+@pytest.mark.parametrize("op", DOCUMENT_OPS)
+def test_of_two_keys_landing_one_document_one_lands(arm, op):
+    """The second key lands the document after the first checked it was free and before the
+    first wrote it: the document's claim, not the check, decides."""
+    asked, _, kind = DOCUMENT_OPS[op]
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp = OdooErp(transport, documents, books)
+    before = _held_as(erp, kind, asked.amount)
+    first = OdooErp(
+        Interleaved(transport, lambda: erp.perform(asked, fresh("the second"))), documents, books
+    )
+    match first.perform(asked, fresh("the first")):
+        case Refused(reason=reason):
+            assert reason == "the books already hold the document"
+        case unexpected:
+            raise AssertionError(unexpected)
+    assert (_held_as(erp, kind, asked.amount) - before, erp.residual(asked.document)) == (
+        1,
+        asked.amount,
+    )
+
+
+@dataclass
+class DiesAtClaim:
+    """A transport that raises `Unknown` before its `at`th `ir.model.data` create: the attempt
+    dies after writing its draft, or after claiming the document and before claiming its key."""
+
+    inner: Transport
+    at: int
+    claims: int = 0
+
+    def call(self, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
+        if (model, method) == ("ir.model.data", "create"):
+            self.claims += 1
+            if self.claims == self.at:
+                raise Unknown("the attempt died")
+        return self.inner.call(model, method, *args, **kwargs)
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("arm", ERPS)
+@pytest.mark.parametrize("op", DOCUMENT_OPS)
+@pytest.mark.parametrize("dies", [1, 2], ids=["before the document's claim", "before the key's"])
+def test_a_key_reused_after_a_crash_names_no_other_document(arm, op, dies):
+    """A request for another document under a key whose first attempt died adopts nothing and
+    claims nothing, so the second document never reads as the first."""
+    asked, other_id, _ = DOCUMENT_OPS[op]
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp, key = OdooErp(transport, documents, books), fresh("the op")
+    with pytest.raises(Unknown):
+        OdooErp(DiesAtClaim(transport, dies), documents, books).perform(asked, key)
+    other = asked.model_copy(update={"document": other_id})
+    match erp.perform(other, key):
+        case Refused(reason=reason):
+            assert reason == ANOTHER[op]
+        case unexpected:
+            raise AssertionError(unexpected)
+    assert _found(erp.perform(asked, key)) is Found.EXISTING
+    assert erp.perform(Read(invoice=other_id), fresh("the read")) == Refused(
+        reason="no document the books hold", about={"invoice": other_id}
+    )
+    assert _found(erp.perform(other, fresh("the other's own key"))) is Found.CREATED
+
+
+@dataclass
+class LosesItsDraft:
+    """A transport whose first draft waits for `meanwhile`, then commits and loses its answer."""
+
+    inner: Transport
+    meanwhile: Callable[[], object]
+    ran: bool = False
+
+    def call(self, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
+        if not _writes_a_draft(model, method) or self.ran:
+            return self.inner.call(model, method, *args, **kwargs)
+        self.ran = True
+        self.meanwhile()
+        self.inner.call(model, method, *args, **kwargs)
+        raise Unknown("the draft's answer was lost")
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("arm", ERPS)
+@pytest.mark.parametrize("op", DOCUMENT_OPS)
+def test_a_draft_recovered_after_a_lost_answer_is_checked_before_its_claims(arm, op):
+    """While the second document's draft is under way, the first's attempt under the same key
+    writes its draft and dies; the second recovers a draft after losing its answer, finds the
+    first's, and claims nothing on it. The first then lands under its key, once."""
+    asked, other_id, _ = DOCUMENT_OPS[op]
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp, key = OdooErp(transport, documents, books), fresh("the op")
+    other = asked.model_copy(update={"document": other_id})
+
+    def first_dies() -> None:
+        with suppress(Unknown):
+            OdooErp(DiesAtClaim(transport, 1), documents, books).perform(asked, key)
+
+    match OdooErp(LosesItsDraft(transport, first_dies), documents, books).perform(other, key):
+        case Refused(reason=reason):
+            assert reason == ANOTHER[op]
+        case unexpected:
+            raise AssertionError(unexpected)
+    assert _found(erp.perform(asked, key))
+    assert erp.residual(asked.document) == asked.amount
+    assert erp.perform(asked, fresh("a second")) == Refused(
+        reason="the books already hold the document", about={"document": asked.document}
+    )
+    assert _found(erp.perform(other, fresh("the other's own key"))) is Found.CREATED
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("arm", ERPS)
+@pytest.mark.parametrize("op", DOCUMENT_OPS)
+def test_books_opened_on_fewer_documents_still_hold_a_landed_one(arm, op):
+    """The books' name is theirs, not their documents', so an adapter that holds fewer of them
+    finds the landed document and refuses to land it again."""
+    asked, _, _ = DOCUMENT_OPS[op]
+    transport, documents, books = opened(arm, [SLA_CAP, CLEAN])()
+    landed = asked.model_copy(update={"customer": CLEAN.invoice.customer})
+    assert _found(OdooErp(transport, documents, books).perform(landed, fresh("the op")))
+    fewer = {
+        doc: move for doc, move in documents.items() if doc in (CLEAN_INVOICE, CLEAN.payment.id)
+    }
+    erp = OdooErp(transport, fewer, books)
+    assert erp.residual(landed.document) == landed.amount
+    match erp.perform(landed, fresh("again")):
+        case Refused(reason=reason):
+            assert reason == "the books already hold the document"
+        case unexpected:
+            raise AssertionError(unexpected)
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("arm", ERPS)
+@pytest.mark.parametrize("op", DOCUMENT_OPS)
+def test_a_key_reused_for_another_document_is_refused(arm, op):
+    asked, other_id, _ = DOCUMENT_OPS[op]
+    erp, key = OdooErp(*opened(arm, [SLA_CAP])()), fresh("the op")
+    assert _found(erp.perform(asked, key)) is Found.CREATED
+    match erp.perform(asked.model_copy(update={"document": other_id}), key):
+        case Refused(reason=reason):
+            assert reason == ANOTHER[op]
+        case unexpected:
+            raise AssertionError(unexpected)
+    assert erp.perform(Read(invoice=other_id), fresh("the read")) == Refused(
+        reason="no document the books hold", about={"invoice": other_id}
+    )
+
+
+@pytest.mark.conformance
+@pytest.mark.parametrize("arm", ERPS)
+@pytest.mark.parametrize("op", DOCUMENT_OPS)
+def test_a_document_to_a_name_two_customers_share_is_refused(arm, op):
+    asked, _, _ = DOCUMENT_OPS[op]
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    other = another_customer(transport, SLA_CAP.invoice.customer)
+    erp = OdooErp(transport, documents | {"INV-OTHER": other}, books)
+    match erp.perform(asked, fresh("the op")):
+        case Refused(reason=reason):
+            assert reason == "two customers the books hold share the name"
+        case unexpected:
+            raise AssertionError(unexpected)
+
+
+@pytest.mark.conformance
+@pytest.mark.parametrize("arm", ERPS)
+def test_a_received_payment_settles_an_invoice(arm):
+    erp = OdooErp(*opened(arm, [SLA_CAP])())
+    assert _found(erp.perform(RECEIVE, fresh("the receipt"))) is Found.CREATED
+    erp.perform(Apply(entry=RECEIVE.document, invoice=INVOICE), fresh("the apply"))
+    assert (erp.residual(RECEIVE.document), erp.residual(INVOICE)) == (0, Decimal(82000))
+
+
+@pytest.mark.conformance
+@pytest.mark.parametrize("arm", ERPS)
+def test_an_issued_invoice_falls_due_when_its_terms_say(arm):
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp = OdooErp(transport, documents, books)
+    match erp.perform(ISSUE, fresh("the issue")):
+        case Posted(entry=move):
+            (held,) = transport.call("account.move", "read", [int(move)], ["invoice_date_due"])
+            assert held["invoice_date_due"] == ISSUE.due
+        case unexpected:
+            raise AssertionError(unexpected)
+
+
+@pytest.mark.conformance
+@pytest.mark.parametrize("arm", ERPS)
+def test_a_reversal_whose_reason_is_a_document_id_is_no_invoice_of_it(arm):
+    erp = OdooErp(*opened(arm, [SLA_CAP])())
+    erp.perform(ISSUE, fresh("the issue"))
+    match erp.perform(MEMO, fresh("the memo")):
+        case Posted(entry=memo):
+            erp.perform(Reverse(entry=memo, reason=ISSUE.document), fresh("the reversal"))
+        case unexpected:
+            raise AssertionError(unexpected)
+    match erp.perform(Read(invoice=ISSUE.document), fresh("the read")):
+        case Statement(owed=owed):
+            assert owed == ISSUE.amount
+        case unexpected:
+            raise AssertionError(unexpected)
 
 
 @pytest.mark.conformance
@@ -414,8 +734,8 @@ def test_an_undo_answers_its_removal_beside_a_match_it_never_held(arm):
 def test_the_last_release_removes_a_match_a_person_made(arm):
     """A compensation undoes the books to what they were before the claims, and the ERP cannot
     tell an adopted match's history from its own."""
-    transport, documents = opened(arm, [SLA_CAP])()
-    erp, key = OdooErp(transport, documents), fresh("the apply")
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp, key = OdooErp(transport, documents, books), fresh("the apply")
     _matched_by_a_person(erp)
     assert _found(erp.perform(Apply(entry=PAYMENT, invoice=INVOICE), key)) is Found.EXISTING
     undo = Unapply(entry=PAYMENT, invoice=INVOICE, undoes=key)
@@ -441,8 +761,12 @@ class BeforeRun:
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
 def test_an_apply_whose_found_match_is_undone_before_its_fence_runs_matches_itself(arm):
-    transport, documents = opened(arm, [SLA_CAP])()
-    erp, first, second = OdooErp(transport, documents), fresh("the apply"), fresh("a later apply")
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp, first, second = (
+        OdooErp(transport, documents, books),
+        fresh("the apply"),
+        fresh("a later apply"),
+    )
     undo = Unapply(entry=PAYMENT, invoice=INVOICE, undoes=_applied_under_key(erp, first))
     later = OdooErp(
         BeforeRun(transport, lambda: erp.perform(undo, fresh("the unapply"))), documents
@@ -455,8 +779,8 @@ def test_an_apply_whose_found_match_is_undone_before_its_fence_runs_matches_itse
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
 def test_an_undo_removes_the_apply_that_lands_before_its_fence_runs(arm):
-    transport, documents = opened(arm, [SLA_CAP])()
-    erp, key = OdooErp(transport, documents), fresh("the apply")
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp, key = OdooErp(transport, documents, books), fresh("the apply")
     apply = Apply(entry=PAYMENT, invoice=INVOICE)
     earlier = OdooErp(BeforeRun(transport, lambda: erp.perform(apply, key)), documents)
     undo = Unapply(entry=PAYMENT, invoice=INVOICE, undoes=key)
@@ -484,8 +808,8 @@ def test_an_earlier_rounds_undo_leaves_the_match_a_later_round_adopted(arm):
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
 def test_an_apply_that_finds_another_keys_match_claims_its_own_key(arm):
-    transport, documents = opened(arm, [SLA_CAP])()
-    erp, key = OdooErp(transport, documents), fresh("the apply")
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp, key = OdooErp(transport, documents, books), fresh("the apply")
     _applied_under(erp, fresh("another apply"))
     erp.perform(Apply(entry=PAYMENT, invoice=INVOICE), key)
     domain = [("module", "=", Claim.APPLIED.value), ("name", "=", name_of(key))]
@@ -536,8 +860,8 @@ def _fenced_by(action: int, op: str, key: str, documents: Mapping[str, int], lin
 
 
 def _live() -> tuple[Transport, OdooErp, dict[str, int], int]:
-    transport, documents = opened("odoo", [SLA_CAP])()
-    erp = OdooErp(transport, documents)
+    transport, documents, books = opened("odoo", [SLA_CAP])()
+    erp = OdooErp(transport, documents, books)
     (line,) = erp._receivables(documents[PAYMENT])
     return transport, erp, documents, line
 
@@ -688,8 +1012,8 @@ def test_a_payment_applies_across_an_invoices_installments(arm):
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
 def test_of_two_equal_memos_applying_the_second_is_not_the_first(arm):
-    transport, documents = opened(arm, [SLA_CAP])()
-    erp = OdooErp(transport, documents)
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp = OdooErp(transport, documents, books)
     first, second = (erp.perform(MEMO, fresh(key)) for key in ("the first", "the second"))
     assert isinstance(first, Posted)
     assert isinstance(second, Posted)
@@ -792,8 +1116,8 @@ def test_an_applied_memo_is_unapplied_before_it_is_reversed(arm):
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
 def test_a_draft_is_neither_reversed_nor_applied(arm):
-    transport, documents = opened(arm, [SLA_CAP])()
-    erp = OdooErp(transport, documents)
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp = OdooErp(transport, documents, books)
     customer = transport.call("account.move", "read", [documents[INVOICE]], ["partner_id"])
     row = Row("out_refund", customer[0]["partner_id"][0], "2026-09-28", "draft", Decimal(1000))
     (draft,) = transport.call("account.move", "load", FIELDS, [row.values("a draft")])["ids"]
@@ -833,15 +1157,15 @@ def test_an_op_lands_once_when_its_replay_overlaps_it(arm, op):
     open_, case = opened(arm, [SLA_CAP]), OPS[op]
 
     def run(at: int | None) -> list[str]:
-        transport, documents = open_()
-        erp = OdooErp(transport, documents)
+        transport, documents, books = open_()
+        erp = OdooErp(transport, documents, books)
         asked, key, answers = case.setup(erp), fresh("the op"), []
 
         def replay() -> None:
             answers.append(_found(erp.perform(asked, key)))
 
         interleaving = Interleaving(transport, at, replay)
-        answers.append(_found(OdooErp(interleaving, documents).perform(asked, key)))
+        answers.append(_found(OdooErp(interleaving, documents, books).perform(asked, key)))
         assert all(answers), (at, answers)
         case.landed(erp, asked)
         return interleaving.methods
@@ -857,8 +1181,8 @@ def test_two_attempts_at_once_land_one_entry_on_odoo(op):
     open_, case = opened("odoo", [SLA_CAP]), OPS[op]
 
     def trial() -> None:
-        transport, documents = open_()
-        erp = OdooErp(transport, documents)
+        transport, documents, books = open_()
+        erp = OdooErp(transport, documents, books)
         asked, key = case.setup(erp), fresh("the op")
         answers: list[Found | Unknown | None] = []
 
@@ -897,8 +1221,8 @@ def test_two_attempts_land_once_in_every_schedule_of_their_calls(op):
     every order with at most three switches between them."""
     open_, case, explored = opened("scripted", [SLA_CAP]), OPS[op], 0
     for turns in schedules(["a", "b"], switches=3):
-        transport, documents = open_()
-        erp = OdooErp(transport, documents)
+        transport, documents, books = open_()
+        erp = OdooErp(transport, documents, books)
         asked, key = case.setup(erp), fresh("the op")
         answers = turns.run(
             {
@@ -911,6 +1235,88 @@ def test_two_attempts_land_once_in_every_schedule_of_their_calls(op):
         case.landed(erp, asked)
         explored += 1
     assert explored > 1
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("op", DOCUMENT_OPS)
+def test_two_documents_under_one_key_leave_the_loser_usable_in_every_schedule(op):
+    """On the scripted Odoo, two requests for different documents under one key, interleaved
+    call by call in every order with at most three switches: one lands, the other is refused,
+    and the refused document lands afterwards under a key of its own, whatever the winner's
+    reaping did to the loser's draft and its claims."""
+    asked, other_id, _ = DOCUMENT_OPS[op]
+    other = asked.model_copy(update={"document": other_id})
+    open_, explored = opened("scripted", [SLA_CAP]), 0
+    for turns in schedules(["a", "b"], switches=3):
+        transport, documents, books = open_()
+        erp, key = OdooErp(transport, documents, books), fresh("the op")
+        requests = {"a": asked, "b": other}
+        answers = turns.run(
+            {
+                name: partial(_turned, turns, name, transport, documents, requests[name], key)
+                for name in turns.names
+            }
+        )
+        landed = [name for name, answer in answers.items() if _found(answer)]
+        assert len(landed) == 1, (turns.choices, answers)
+        (loser,) = set(requests) - set(landed)
+        assert isinstance(answers[loser], Refused), (turns.choices, answers)
+        assert _found(erp.perform(requests[loser], fresh("its own key"))) is Found.CREATED, (
+            turns.choices,
+            answers,
+        )
+        explored += 1
+    assert explored > 1
+
+
+MODELS = {"issue": "account.move", "receive": "account.payment"}
+"""The model each document op claims its document for."""
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("op", DOCUMENT_OPS)
+def test_two_keys_recovering_one_stale_claim_land_the_document_once_in_every_schedule(op):
+    """On the scripted Odoo, a document's claim names a record that is gone, and two keys land
+    the document at once, interleaved in every order with at most three switches: each may judge
+    the claim stale and remove it, and only the claim it judged goes, so one lands, the other is
+    refused, and the claim that landed stands."""
+    asked, _, kind = DOCUMENT_OPS[op]
+    open_, explored = opened("scripted", [SLA_CAP]), 0
+    for turns in schedules(["a", "b"], switches=3):
+        transport, documents, books = open_()
+        erp = OdooErp(transport, documents, books)
+        stale = {"module": DOCUMENTS, "name": document_name(books, asked.document)}
+        transport.call("ir.model.data", "create", stale | {"model": MODELS[op], "res_id": 999_999})
+        before = _held_as(erp, kind, asked.amount)
+        answers = turns.run(
+            {
+                name: partial(_turned, turns, name, transport, documents, asked, fresh(name))
+                for name in turns.names
+            }
+        )
+        landed = [name for name, answer in answers.items() if _found(answer)]
+        assert len(landed) == 1, (turns.choices, answers)
+        assert _held_as(erp, kind, asked.amount) - before == 1, (turns.choices, answers)
+        assert erp.residual(asked.document) == asked.amount, (turns.choices, answers)
+        explored += 1
+    assert explored > 1
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("arm", ERPS)
+@pytest.mark.parametrize("op", DOCUMENT_OPS)
+def test_a_key_reused_for_another_customer_is_refused(arm, op):
+    asked, _, _ = DOCUMENT_OPS[op]
+    erp, key = OdooErp(*opened(arm, [SLA_CAP, CLEAN])()), fresh("the op")
+    assert _found(erp.perform(asked, key)) is Found.CREATED
+    match erp.perform(asked.model_copy(update={"customer": CLEAN.invoice.customer}), key):
+        case Refused(reason=reason):
+            assert reason == ANOTHER[op]
+        case unexpected:
+            raise AssertionError(unexpected)
 
 
 @pytest.mark.conformance
@@ -947,10 +1353,10 @@ class Aborting:
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
 def test_a_load_the_database_aborted_is_unknown_and_lands_on_replay(arm):
-    transport, documents = opened(arm, [SLA_CAP])()
-    erp, key = OdooErp(transport, documents), fresh("the memo")
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp, key = OdooErp(transport, documents, books), fresh("the memo")
     with pytest.raises(Unknown):
-        OdooErp(Aborting(transport), documents).perform(MEMO, key)
+        OdooErp(Aborting(transport), documents, books).perform(MEMO, key)
     assert _found(erp.perform(MEMO, key)) is Found.CREATED
     _posted(erp, MEMO)
 
@@ -972,8 +1378,8 @@ def _left(transport: Transport, documents: Any, key: str) -> None:
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
 def test_a_replay_adopts_the_draft_a_crash_left_unclaimed(arm):
-    transport, documents = opened(arm, [SLA_CAP])()
-    erp, key = OdooErp(transport, documents), fresh("the memo")
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp, key = OdooErp(transport, documents, books), fresh("the memo")
     _left(transport, documents, key)
     (draft,) = _drafts(transport, key)
     match erp.perform(MEMO, key):
@@ -989,8 +1395,8 @@ def test_a_replay_adopts_the_draft_a_crash_left_unclaimed(arm):
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
 def test_a_replay_deletes_a_draft_its_key_does_not_name(arm):
-    transport, documents = opened(arm, [SLA_CAP])()
-    erp, key = OdooErp(transport, documents), fresh("the memo")
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp, key = OdooErp(transport, documents, books), fresh("the memo")
     erp.perform(MEMO, key)
     _left(transport, documents, key)
     assert _found(erp.perform(MEMO, key)) is Found.EXISTING
@@ -1025,8 +1431,12 @@ def test_two_divergent_memos_under_one_key_post_one_in_every_schedule():
     open_, explored = opened("scripted", [SLA_CAP]), 0
     other = MEMO.model_copy(update={"amount": Decimal(3000)})
     for turns in schedules(["a", "b"], switches=3):
-        transport, documents = open_()
-        erp, key, asked = OdooErp(transport, documents), fresh("the memo"), {"a": MEMO, "b": other}
+        transport, documents, books = open_()
+        erp, key, asked = (
+            OdooErp(transport, documents, books),
+            fresh("the memo"),
+            {"a": MEMO, "b": other},
+        )
         answers = turns.run(
             {
                 name: partial(_turned, turns, name, transport, documents, asked[name], key)

@@ -2,14 +2,16 @@
 
 | op         | what it asks                                                   | answered by |
 |------------|----------------------------------------------------------------|-------------|
+| `Issue`    | post an invoice, named by its document id, to a customer       | `Posted`    |
+| `Receive`  | post a customer's payment, named by its document id            | `Posted`    |
 | `PostMemo` | post a credit memo to the invoice's customer                   | `Posted`    |
 | `Reverse`  | post the entry that reverses an entry, matched against it      | `Posted`    |
 | `Apply`    | match a payment or a memo against an invoice                   | `Applied`   |
 | `Unapply`  | release that match, removing it when no other apply holds it   | `Unapplied` |
 | `Read`     | what the invoice owes, and the entries on its customer's account | `Statement` |
 
-A post or a reversal lands once per idempotency key: the key names the one entry it made, and a
-replay answers that entry with `found` set to `EXISTING`. An apply lands once per key and an
+An issue, a post or a reversal lands once per idempotency key: the key names the one entry it made,
+and a replay answers that entry with `found` set to `EXISTING`. An apply lands once per key and an
 unapply once per apply it `undoes`: each claims the apply's key, committed with the match it makes
 or removes, and an op that finds its claim answers from it and moves nothing. An apply refused
 because the entry has nothing left or the invoice owes nothing claims the key as refused, so it is
@@ -24,8 +26,12 @@ the ERP holds for a record that is no entry raises `Diverged`. An adapter answer
 read, and raises `Unknown` when it could not read whether a call landed. A refusal is an answer,
 `Refused`, and the books are as they were.
 
-An entry is named by the id its adapter gives it, or by the id of a document the world holds, such
-as an invoice or a payment.
+An entry is named by the id its adapter gives it, or by the id of a document the books hold, such
+as an invoice or a payment. An issued invoice is held by its document id from then on: the document
+is claimed before the key, so of two keys issuing one document one lands and the other is
+`Refused`, and a key reused for another document is `Refused` as a key naming another entry. An
+issue's customer is one the books already hold an invoice for: issuing an invoice creates no
+customer.
 """
 
 from decimal import Decimal
@@ -58,6 +64,30 @@ class Entry(BaseModel):
 class Found(StrEnum):
     CREATED = "created"
     EXISTING = "existing"
+
+
+class Issue(BaseModel):
+    op: Literal["issue"] = "issue"
+    document: str
+    """The invoice's id, as the books will hold it."""
+    customer: str
+    amount: Decimal
+    date: str
+    due: str
+    """The day the invoice falls due, as the contract's payment terms set it."""
+    reason: str
+    """The invoice line's description."""
+
+
+class Receive(BaseModel):
+    """A payment received from a customer, held from then on by its document id. Like an issue,
+    it is claimed by its document before its key."""
+
+    op: Literal["receive"] = "receive"
+    document: str
+    customer: str
+    amount: Decimal
+    date: str
 
 
 class PostMemo(BaseModel):
@@ -95,7 +125,9 @@ class Read(BaseModel):
     invoice: str
 
 
-type ErpOp = Annotated[PostMemo | Reverse | Apply | Unapply | Read, Field(discriminator="op")]
+type ErpOp = Annotated[
+    Issue | Receive | PostMemo | Reverse | Apply | Unapply | Read, Field(discriminator="op")
+]
 
 
 class Posted(BaseModel):

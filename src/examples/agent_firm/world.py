@@ -31,9 +31,10 @@ class World:
 
     A tool honors its idempotency key, as a service taking an `Idempotency-Key` header does: the
     first answer under a key is the answer to every later call under it. Gather branches call
-    from their own threads, so one lock serializes every tool call, the ERP's included, which is
-    what makes the first answer the one kept; a tool that waits on another branch would deadlock.
-    The models run outside the lock, so a scripted model that keeps state guards it itself."""
+    from their own threads, so the built-in tools and `tools` run under the world's lock, the
+    ERP's included, which is what makes the first answer the one kept; a tool that waits on
+    another branch would deadlock. Registered `operations` run outside the lock and honor the
+    call's key themselves, and the models run outside it and guard their own state."""
 
     erp: Erp = field(default_factory=scripted)
     llm: Callable[[AskLLM[Any]], Any] = lambda op: {}
@@ -41,6 +42,9 @@ class World:
     critiques: frozenset[type] = frozenset()
     judge: Callable[[Judge[Any]], Mapping[str, Any]] = lambda op: {}
     tools: Mapping[str, Callable[[Mapping[str, Any]], Any]] = field(default_factory=dict)
+    operations: Mapping[str, Callable[[CallTool[Any]], Any]] = field(default_factory=dict)
+    """Tools handed the whole call, such as the engine's spawn. Each runs outside the world's lock,
+    since it may wait on the engine, and honors the call's idempotency key itself."""
     price: Mapping[str, float] = field(
         default_factory=lambda: {"llm": 0.01, "judge": 0.002, "tool": 0.0}
     )
@@ -70,6 +74,10 @@ class World:
         return self.llm(op), Usage(cost=self.price["llm"])
 
     def _tool(self, op: CallTool[Any]) -> Any:
+        if (operation := self.operations.get(op.name)) is not None:
+            with self._lock:
+                self.calls[op.name] += 1
+            return operation(op)
         with self._lock:
             self.calls[op.name] += 1
             match op.name, op.args.get("idempotency_key"):

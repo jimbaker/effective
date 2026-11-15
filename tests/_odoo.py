@@ -45,8 +45,9 @@ def odoo() -> XmlRpc:
             pytest.skip(f"{reason}; `just odoo-up` starts one")
 
 
-type Opened = tuple[Transport, dict[str, int]]
-"""An Odoo, and the move of each invoice and payment it holds by the document's id."""
+type Opened = tuple[Transport, dict[str, int], str]
+"""An Odoo, the move of each invoice and payment it holds by the document's id, and the books'
+name: a live Odoo keeps every run's books in one database."""
 
 
 def opened(arm: str, cases: Sequence[Case]) -> Callable[[], Opened]:
@@ -56,12 +57,17 @@ def opened(arm: str, cases: Sequence[Case]) -> Callable[[], Opened]:
 
             def scripted() -> Opened:
                 odoo = ScriptedOdoo.seeded(cases)
-                return odoo, odoo.documents
+                return odoo, odoo.documents, ""
 
             return scripted
         case "odoo":
             transport = odoo()
-            return lambda: (transport, seed(transport, cases, uuid4().hex[:8]))
+
+            def live() -> Opened:
+                tag = uuid4().hex[:8]
+                return transport, seed(transport, cases, tag), tag
+
+            return live
         case _:
             raise ValueError(f"no ERP arm {arm!r}")
 
@@ -127,7 +133,7 @@ TERMS = "30% Now, Balance 60 Days"
 def another_invoice(arm: str, amount: Decimal, installments: bool = False) -> tuple[OdooErp, str]:
     """`SLA_CAP`'s books holding a second invoice of `amount` for its customer, due at once or,
     with `installments`, under `TERMS`, and the new invoice's move."""
-    transport, documents = opened(arm, [SLA_CAP])()
+    transport, documents, books = opened(arm, [SLA_CAP])()
     match transport:
         case ScriptedOdoo() as odoo:
             customer = odoo.moves[documents[SLA_CAP.invoice.id]].partner
@@ -149,7 +155,34 @@ def another_invoice(arm: str, amount: Decimal, installments: bool = False) -> tu
                 invoice["invoice_payment_term_id"] = terms
             move = transport.call("account.move", "create", invoice)
             transport.call("account.move", "action_post", [move])
-    return OdooErp(transport, documents), str(move)
+    return OdooErp(transport, documents, books), str(move)
+
+
+def another_customer(transport: Transport, name: str) -> int:
+    """A second customer named `name`, with an invoice posted on its account; returns the
+    invoice's move."""
+    match transport:
+        case ScriptedOdoo() as odoo:
+            partner = next(odoo.ids)
+            odoo.partners[partner] = name
+            return odoo.posted("out_invoice", partner, "2026-09-01", "INV-OTHER", Decimal(10))
+        case _:
+            partner = transport.call(
+                "res.partner", "create", {"name": name, "ref": uuid4().hex[:8]}
+            )
+            line = {"name": "Platform fee", "quantity": 1, "price_unit": 10.0, "tax_ids": []}
+            move = transport.call(
+                "account.move",
+                "create",
+                {
+                    "move_type": "out_invoice",
+                    "partner_id": partner,
+                    "invoice_date": "2026-09-01",
+                    "invoice_line_ids": [(0, 0, line)],
+                },
+            )
+            transport.call("account.move", "action_post", [move])
+            return move
 
 
 def fresh_round() -> Round:
