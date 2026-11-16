@@ -62,7 +62,9 @@ FORMAL_CHECKS=(
     "verify cash_ownership.qnt --invariant=holderNotRefused --max-steps=24 --backend=tlc"
     # A write-off across its collector's death, the dead collector's late ERP calls, a later
     # episode's collector and a settlement's credit. TLC exhausts the model within the steps.
-    "verify write_off.qnt --main=write_off_all --invariant=safe --max-steps=200 --backend=tlc"
+    # Lean proves its safety for any number of deaths; here TLC checks `safe` and the Lean
+    # invariant's clauses with one death. `scripts/formal_checks_slow.sh` checks two.
+    "verify write_off.qnt --main=write_off_one --invariant=safeAndInv --max-steps=200 --backend=tlc"
     "verify write_off.qnt --main=write_off_one --temporal=liveness --max-steps=200 --backend=tlc"
 )
 
@@ -133,6 +135,7 @@ FORMAL_EXPECT_VIOLATION=(
     "write_off.qnt|--main=write_off_all --invariant=neverUnpostedAfterWriteOff --max-steps=200 --backend=tlc|a credit's attempt finds its obligation written off"
     "write_off.qnt|--main=write_off_all --invariant=neverTookBack --max-steps=200 --backend=tlc|a successor finds a posted memo another collector left to take back"
     "write_off.qnt|--main=write_off_all --invariant=neverLate --max-steps=200 --backend=tlc|a dead collector's ERP call lands late"
+    "write_off.qnt|--main=write_off_all --invariant=neverLateLedger --max-steps=200 --backend=tlc|a dead collector's ledger write lands late"
     "write_off.qnt|--main=write_off_all --invariant=neverSuperseded --max-steps=200 --backend=tlc|a collector of an older episode stops at a reopened obligation"
     "write_off.qnt|--main=write_off_all --invariant=neverStrandedMemo --max-steps=200 --backend=tlc|a posted memo the ERP will not take back stands under a breached head"
 )
@@ -216,5 +219,6 @@ FORMAL_TEETH=(
     "write_off.qnt|retireKey: true|retireKey: false|--main=write_off_all --invariant=memosAccounted --max-steps=200 --backend=tlc|a lookup that leaves an unused key open must let a late memo land after it"
     "write_off.qnt|keepOnResidual: true|keepOnResidual: false|--main=write_off_all --invariant=memosAccounted --max-steps=200 --backend=tlc|a write-off kept with its memo left to match must leave the memo unmatched"
     "write_off.qnt|keepOnStatement: true|keepOnStatement: false|--main=write_off_all --invariant=writeOffsRecorded --max-steps=200 --backend=tlc|a write-off kept on a statement still owing must record a written-off debt as owed"
-    "write_off.qnt|watchEpisode: true|watchEpisode: false|--main=write_off_all --invariant=accounted --max-steps=200 --backend=tlc|an older episode's collector working beside the new one's must let one take back the other's live write-off"
+    "write_off.qnt|watchEpisode: true|watchEpisode: false|--main=write_off_none --invariant=withinBound --max-steps=200 --backend=tlc|an older episode's collector working beside the new one's must take back the other's write-offs until the chain runs out of room"
+    "write_off.qnt|reclaimFirst: true|reclaimFirst: false|--main=write_off_all --invariant=writtenOffHeld --max-steps=200 --backend=tlc|a successor taking a write-off back on the head as it stands must let a late keep land over the memo it reversed"
 )

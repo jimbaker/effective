@@ -48,6 +48,7 @@ from .erp.port import (
     PostMemo,
     Read,
     Refused,
+    Retired,
     Statement,
     Unapplied,
     Unapply,
@@ -192,6 +193,8 @@ def performed(name: str, op: ErpOp, fact: Named) -> Effect[Outcome]:
             return Landed(value=entry)
         case Applied() | Unapplied():
             return Landed()
+        case Retired(entry=entry):
+            return Landed(value=entry)
         case Statement() as statement:
             return Landed(value=statement)
         case Refused(reason=reason):

@@ -6,18 +6,29 @@ names its subject, the condition that discharges it, the office answerable for i
 falls due, and the evidence of its last observation, and each transition is a new revision on the
 ledger.
 
-| transition    | from       | to          | who may make it                        | barred when |
-|---------------|------------|-------------|----------------------------------------|-------------|
-| `opened`      |            | open        | the office creating the debt           |             |
-| `observed`    | open       | open        | the accountable office                 | none owed   |
-| `extended`    | open       | open        | the accountable office                 |             |
-| `offered`     | open       | offered     | the accountable office                 | to itself   |
-| `accepted`    | offered    | open        | the office offered to                  | by another  |
-| `declined`    | offered    | open        | the supervisor, on expiry or bad reply |             |
-| `discharged`  | open       | discharged  | the accountable office                 | money owed  |
-| `reopened`    | discharged | open        | the office that discharged it          | none owed   |
-| `written_off` | open       | written-off | the accountable office, ruled on       | money owed  |
-| `breached`    | open       | breached    | the accountable office                 |             |
+| transition    | from        | to          | who may make it                        | barred if  |
+|---------------|-------------|-------------|----------------------------------------|------------|
+| `opened`      |             | open        | the office creating the debt           |            |
+| `observed`    | open        | open        | the accountable office                 | none owed  |
+| `extended`    | open        | open        | the accountable office                 |            |
+| `offered`     | open        | offered     | the accountable office                 | to itself  |
+| `accepted`    | offered     | open        | the office offered to                  | by another |
+| `declined`    | offered     | open        | the supervisor, on expiry or bad reply |            |
+| `discharged`  | open        | discharged  | the accountable office                 | money owed |
+| `reopened`    | discharged  | open        | the office that discharged it          | none owed  |
+| `writing_off` | open        | writing-off | the accountable office, ruled on       |            |
+| `held_again`  | writing-off | writing-off | the accountable office                 |            |
+| `written_off` | writing-off | written-off | the accountable office                 | money owed |
+| `taken_back`  | writing-off | open        | the accountable office                 |            |
+| `taken_back`  | writing-off | discharged  | the accountable office                 |            |
+| `breached`    | open        | breached    | the accountable office                 |            |
+| `breached`    | writing-off | breached    | the accountable office                 |            |
+
+Approval of revision `r` lands a `writing-off` revision `w` on it, which holds the write-off while
+its memo is posted and applied under keys derived from `w`: kept, it is `written_off`; otherwise
+`taken_back` to what the statement then shows owed, open, or discharged when nothing is. A
+successor `held_again` it, keyed as `w`, before taking it back. A reopening starts a new episode of
+the obligation, which each revision carries.
 
 A transition the state or the office does not permit raises `IllegalTransition`, naming its bar.
 An offer does not move accountability: the offering office answers for the obligation until the
@@ -49,6 +60,7 @@ OBLIGATION = "obligation"
 class State(StrEnum):
     OPEN = "open"
     OFFERED = "offered"
+    WRITING_OFF = "writing-off"
     DISCHARGED = "discharged"
     WRITTEN_OFF = "written-off"
     BREACHED = "breached"
@@ -91,6 +103,11 @@ class Obligation(BaseModel):
     due: date
     state: State = State.OPEN
     revision: int = 0
+    episode: int = 0
+    """How many times the obligation reopened after it was discharged, as of this revision."""
+    keys: int | None = None
+    """The revision whose keys a write-off under way sends its ERP steps under: the `writing-off`
+    revision that began it, which a successor's hold keeps."""
     owed: Annotated[Cents, Field(ge=0)]
     """What the last observation found owed, in cents."""
     evidence: dict[str, str]
@@ -160,14 +177,42 @@ class Obligation(BaseModel):
     def discharged(
         self, by: str, owed: Cents, evidence: dict[str, str], note: str, detail: dict[str, str]
     ) -> Obligation:
-        return self._closed("discharged", State.DISCHARGED, by, owed, evidence, note, detail)
+        self._open_and_held("discharged", by)
+        return self._nothing_owed("discharged", State.DISCHARGED, by, owed, evidence, note, detail)
+
+    def writing_off(self, by: str, note: str, detail: dict[str, str]) -> Obligation:
+        """The write-off of this revision, approved, under way: what is owed stands until it is
+        kept or taken back."""
+        self._open_and_held("writing_off", by)
+        return self._next(by, note, detail, state=State.WRITING_OFF, keys=self.revision + 1)
+
+    def held_again(self, by: str, note: str, detail: dict[str, str]) -> Obligation:
+        """A successor's hold on the write-off under way, before it takes it back: a revision the
+        supervisor that began it was landing follows a head that has moved, and lands nothing."""
+        self._require("held_again", by, State.WRITING_OFF)
+        self._accountable("held_again", by)
+        return self._next(by, note, detail)
 
     def written_off(
         self, by: str, owed: Cents, evidence: dict[str, str], note: str, detail: dict[str, str]
     ) -> Obligation:
-        return self._closed("written_off", State.WRITTEN_OFF, by, owed, evidence, note, detail)
+        self._require("written_off", by, State.WRITING_OFF)
+        self._accountable("written_off", by)
+        return self._nothing_owed(
+            "written_off", State.WRITTEN_OFF, by, owed, evidence, note, detail
+        )
 
-    def _closed(
+    def taken_back(
+        self, by: str, owed: Cents, evidence: dict[str, str], note: str, detail: dict[str, str]
+    ) -> Obligation:
+        """The write-off under way undone: the obligation is open for what the statement shows
+        owed, or discharged when it shows nothing."""
+        self._require("taken_back", by, State.WRITING_OFF)
+        self._accountable("taken_back", by)
+        state = State.OPEN if owed > 0 else State.DISCHARGED
+        return self._next(by, note, detail, state=state, owed=owed, evidence=evidence)
+
+    def _nothing_owed(
         self,
         transition: str,
         state: State,
@@ -177,7 +222,6 @@ class Obligation(BaseModel):
         note: str,
         detail: dict[str, str],
     ) -> Obligation:
-        self._open_and_held(transition, by)
         if owed != 0:
             raise IllegalTransition(self.id, transition, Bar.STILL_OWED, self.state, by)
         return self._next(by, note, detail, state=state, owed=owed, evidence=evidence)
@@ -191,10 +235,19 @@ class Obligation(BaseModel):
         self._accountable("reopened", by)
         if owed <= 0:
             raise IllegalTransition(self.id, "reopened", Bar.NOTHING_OWED, self.state, by)
-        return self._next(by, note, detail, state=State.OPEN, owed=owed, evidence=evidence)
+        return self._next(
+            by,
+            note,
+            detail,
+            state=State.OPEN,
+            owed=owed,
+            evidence=evidence,
+            episode=self.episode + 1,
+        )
 
     def breached(self, by: str, note: str, detail: dict[str, str]) -> Obligation:
-        self._open_and_held("breached", by)
+        self._require("breached", by, State.OPEN, State.WRITING_OFF)
+        self._accountable("breached", by)
         return self._next(by, note, detail, state=State.BREACHED)
 
 
@@ -271,7 +324,7 @@ def settled(obligation: Obligation) -> bool:
     match obligation.state:
         case State.DISCHARGED | State.WRITTEN_OFF | State.BREACHED:
             return True
-        case State.OPEN | State.OFFERED:
+        case State.OPEN | State.OFFERED | State.WRITING_OFF:
             return False
         case unreachable:
             assert_never(unreachable)
@@ -289,12 +342,13 @@ def chains(rows: Iterable[Mapping[str, Any]]) -> dict[str, list[Obligation]]:
 
 def links(revisions: Iterable[Obligation]) -> list[Link]:
     """An obligation's chain for `effective.graph.view.to_chain`: each revision by its state, with
-    who answers for it, what it found owed, what that rests on, and who wrote it."""
+    its episode, who answers for it, what it found owed, what that rests on, and who wrote it."""
     return [
         Link(
             title=revision.state,
             facts=(
                 ("revision", str(revision.revision)),
+                ("episode", str(revision.episode)),
                 ("office", revision.office),
                 *((("offered to", revision.offered_to),) if revision.offered_to else ()),
                 ("owed", str(amount(revision.owed))),

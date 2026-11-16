@@ -85,7 +85,7 @@ theorem hmerge_comm (x y : History) : hmerge x y = hmerge y x := by
   unfold hmerge
   by_cases h : x = y
   · subst h; rfl
-  · rw [if_neg h, if_neg (Ne.symm h)]
+  · rw [ite_eq_right h, ite_eq_right (Ne.symm h)]
     exact canonSet_ext (fun a => by simp [or_comm])
 
 theorem hmerge_idem (x : History) : hmerge x x = x := by simp [hmerge]
@@ -99,10 +99,10 @@ theorem hmerge_left (x y z : History) : hmerge (hmerge x y) z = hmerge3 x y z :=
     by_cases hxz : x = z
     · subst hxz; simp [hmerge, hmerge3]
     · rw [hmerge_idem]
-      simp only [hmerge, hmerge3, if_neg hxz, true_and]
+      simp only [hmerge, hmerge3, ite_eq_right hxz, true_and]
       exact canonSet_ext (fun a => by simp only [List.mem_append]; tauto)
   · have h3 : ¬ (x = y ∧ y = z) := fun h => hxy h.1
-    simp only [hmerge, hmerge3, if_neg hxy, if_neg h3]
+    simp only [hmerge, hmerge3, ite_eq_right hxy, ite_eq_right h3]
     split_ifs with hu
     · rw [← hu]; exact canonSet_ext (fun a => by simp only [List.mem_append, mem_canonSet]; tauto)
     · exact canonSet_ext (fun a => by simp only [List.mem_append, mem_canonSet])
@@ -113,10 +113,10 @@ theorem hmerge_right (x y z : History) : hmerge x (hmerge y z) = hmerge3 x y z :
     by_cases hxy : x = y
     · subst hxy; simp [hmerge, hmerge3]
     · rw [hmerge_idem]
-      simp only [hmerge, hmerge3, and_true, if_neg hxy]
+      simp only [hmerge, hmerge3, and_true, ite_eq_right hxy]
       exact canonSet_ext (fun a => by simp only [List.mem_append]; tauto)
   · have h3 : ¬ (x = y ∧ y = z) := fun h => hyz h.2
-    simp only [hmerge, hmerge3, if_neg hyz, if_neg h3]
+    simp only [hmerge, hmerge3, ite_eq_right hyz, ite_eq_right h3]
     split_ifs with hu
     · rw [hu]; exact canonSet_ext (fun a => by simp only [List.mem_append, mem_canonSet]; tauto)
     · exact canonSet_ext (fun a => by simp only [List.mem_append, mem_canonSet]; tauto)
@@ -434,10 +434,10 @@ theorem overD_overwrites (B C : Layer) {x y z mp dp ep : Option (Entry S V)}
   all_goals (try (by_cases ha : admits sb v₂ = true))
   all_goals (try (by_cases hc : admits sb v₃ = true))
   all_goals (simp [overD, overAt, Except.toOption, *] at h1 h3 covers)
-  all_goals (try subst h1)
-  all_goals (try subst h3)
+  all_goals subst h1
+  all_goals subst h3
   all_goals (simp [overD, overAt, Except.toOption, *] at h2)
-  all_goals (try subst h2)
+  all_goals subst h2
   all_goals simp_all
 
 /-- Two updates in turn, at a name the second binds whenever the first does: the value is the one

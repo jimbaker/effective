@@ -5,6 +5,7 @@ The engine's clock is held, so a deadline passes when the test moves it; the ERP
 Odoo, and each remittance is received by it before the bank's event names it."""
 
 import json
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -13,20 +14,26 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from _cash import CONTROLLER, driven, fresh, world
+from _cash import CONTROLLER, driven, fresh, gate, settlement, world
 from _clock import HeldClock
+from _conformance import Fault, FaultPosition, SqliteBackend
+from _firm import replayed
 
+from effective import MeteredInterpreter
 from effective.api import claim_ledger
+from effective.domain import CallTool
 from effective.engines.sqlite import SqliteApp, SqliteLedger
 from effective.govern import Exceeded, GateState, Proceed, govern, refuse
 from effective.handlers.durable import DurableHandler
 from effective.keys import Segment, Subject, compose_key
 from effective.layers import op_layer
 from effective.ledgerread import sqlite_payloads
-from effective.ops import AppendLedgerRow, LedgerRow, Step
+from effective.ops import AppendLedgerRow, LedgerRow, Named, Step
 from effective.parked import answer
+from examples.agent_firm.ar import key_of
 from examples.agent_firm.cases import SLA_CAP
 from examples.agent_firm.erp.port import (
+    OPS,
     Apply,
     Issue,
     Kind,
@@ -42,6 +49,7 @@ from examples.agent_firm.qtc.collect import (
     DISPUTED,
     STRANDED,
     STRANDED_KIND,
+    SUPERSEDED,
     WRITE_OFF,
     WRITE_OFF_KIND,
     Collected,
@@ -57,8 +65,17 @@ from examples.agent_firm.qtc.events import (
     offer_event,
     remit_event,
 )
-from examples.agent_firm.qtc.obligation import Obligation, State, chains, opened, written
+from examples.agent_firm.qtc.obligation import (
+    OBLIGATION,
+    Obligation,
+    State,
+    chains,
+    head,
+    opened,
+    written,
+)
 from examples.agent_firm.resolve import ASKED, announced, bindings, ruled
+from examples.agent_firm.settle import Billed, _owed, _supervisor
 from examples.agent_firm.world import World
 
 AR, COLLECTIONS, LEAD, ALICE = "accounts-receivable", "collections", "collections-lead", "alice"
@@ -116,14 +133,22 @@ class Desk:
             if params.get("extend"):
                 return handler.run(lambda: written(self.chain()[-1].extended(AR, DUE, "agreed")))
             if params.get("stranded"):
+                writing = self.chain()[-1].writing_off(AR, "write-off approved", {})
                 row = LedgerRow(
-                    event_id=stranded_of(INVOICE, 0),
+                    event_id=stranded_of(INVOICE, writing.revision),
                     kind=STRANDED_KIND,
                     obligation=INVOICE,
-                    revision=0,
+                    revision=writing.revision,
                     memo="MEMO-LEFT",
                 )
-                return handler.run(lambda: claim_ledger(row))
+                return handler.run(lambda: _both_rows(writing, row))
+            if params.get("reopen"):
+                paid = self.chain()[-1].discharged(AR, 0, {"source": "erp-statement"}, "paid", {})
+                again = paid.reopened(AR, 1_800_000, {}, "a chargeback", {})
+                return handler.run(lambda: _both(paid, again))
+            if params.get("settle"):
+                billed = Billed(id=INVOICE, issued=date(2026, 10, 1), due=DUE, amount=1_800_000)
+                return handler.run(lambda: _owed(billed, "a credit's settlement", 3))
             if params.get("dispute"):
                 return handler.run(lambda: disputes.opened(INVOICE, PENDING))
             if (credited := params.get("credited")) is not None:
@@ -146,7 +171,7 @@ class Desk:
                     paid = owed.discharged(AR, 0, {"source": "erp-statement"}, "paid", {})
                     return handler.run(lambda: _both(owed, paid))
                 return handler.run(lambda: written(owed))
-            return handler.run(lambda: collect(INVOICE, INVOICE, 0, supervision))
+            return handler.run(lambda: collect(INVOICE, INVOICE, 0, supervision, 0))
 
         self.app.register_task("desk", default_max_attempts=1)(task)
         self.drained(self.app.spawn("desk", {"open": True}))
@@ -230,6 +255,11 @@ class Desk:
 def _both(first: Obligation, second: Obligation) -> Any:
     yield from written(first)
     return (yield from written(second))
+
+
+def _both_rows(revision: Obligation, row: LedgerRow) -> Any:
+    yield from written(revision)
+    return (yield from claim_ledger(row))
 
 
 @pytest.fixture
@@ -359,6 +389,8 @@ def test_a_write_off_after_a_revision_moved_under_the_watch_is_asked_of_the_late
     assert asked == ["1200000"]
 
 
+TIMEOUT = 10.0
+"""How long a thread of a test waits on another before the test fails."""
 TOP = SUPERVISION.model_copy(update={"ladder": ()})
 """A process with no office to offer to: the write-off is asked at the due date."""
 
@@ -418,6 +450,72 @@ def test_a_write_off_whose_application_is_refused_is_undone_and_asked_again(sqli
     assert set(desk.memos_left()) == {Decimal(0)}
 
 
+def test_a_write_off_whose_memo_is_refused_is_taken_back_and_asked_again(sqlite_app):
+    """The ERP refuses to post the approved write-off's memo: nothing stands to undo, so the
+    obligation is taken back to the $18,000 owed rather than breached, and the write-off asked
+    again, approved and posted."""
+    desk = Desk(sqlite_app, supervision=TOP, layers=(refusing("write-off-memo"),))
+    desk.after(DUE)
+    desk.rule("approve", ALICE)
+    desk.rule("approve", ALICE)
+    assert desk.asked() == ["1800000", "1800000"]
+    assert State.BREACHED not in [revision.state for revision in desk.chain()]
+    assert (desk.chain()[-1].state, desk.owed()) == (State.WRITTEN_OFF, 0)
+
+
+class HeldLoad:
+    """The ERP's transport, holding the first memo load until released, as an expired attempt's
+    call still in flight, and refusing the second, as the ERP's own validation would."""
+
+    def __init__(self, transport: Any) -> None:
+        self.transport, self.loads = transport, 0
+        self.sent, self.release = threading.Event(), threading.Event()
+
+    def call(self, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
+        if (model, method) == ("account.move", "load"):
+            self.loads += 1
+            if self.loads == 1:
+                self.sent.set()
+                assert self.release.wait(TIMEOUT)
+            elif self.loads == 2:
+                return {"ids": False, "messages": [{"message": "the period is locked"}]}
+        return self.transport.call(model, method, *args, **kwargs)
+
+
+class Workers(World):
+    """A World whose every worker holds one of its own over the one ERP, as two processes would,
+    so one worker's call does not wait on another's lock."""
+
+    def domain(self) -> MeteredInterpreter:
+        return World(erp=self.erp).domain()
+
+
+def test_a_refused_memo_leaves_no_key_for_its_expired_attempt_to_post_under(sqlite_app):
+    """Alice approves the write-off and the collector's memo post stalls past its lease; its retry
+    posts under the same key and the ERP refuses. The write-off is taken back and approved again,
+    and the stalled post, landing last, posts nothing: no $18,000 memo stands unmatched."""
+    desk = Desk(sqlite_app, supervision=TOP)
+    desk.world = Workers(erp=desk.erp)
+    desk.app.conn.execute("UPDATE tasks SET max_attempts=2 WHERE task_id=?", (str(desk.task),))
+    load = HeldLoad(desk.erp.transport)
+    desk.erp.transport = load
+    desk.after(DUE)
+    stalled = threading.Thread(target=lambda: desk.rule("approve", ALICE))
+    stalled.start()
+    try:
+        assert load.sent.wait(TIMEOUT)
+        desk.clock.advance(timedelta(days=1))
+        desk.drained()
+        assert stalled.is_alive()
+        assert desk.chain()[-1].state == State.OPEN
+        desk.rule("approve", ALICE)
+        assert (desk.chain()[-1].state, desk.owed()) == (State.WRITTEN_OFF, 0)
+    finally:
+        load.release.set()
+        stalled.join(TIMEOUT)
+    assert set(desk.memos_left()) == {Decimal(0)}
+
+
 PENDING = compose_key(t"test-ruling:{Subject(INVOICE)}")
 """Where the dispute a test opens on the invoice would be resolved."""
 
@@ -462,7 +560,7 @@ def test_a_write_off_approved_while_a_dispute_opened_holds_on_either_engine(back
 
     def program(run: str) -> Any:
         yield from written(owed)
-        return (yield from collect(invoice, invoice, 0, terms))
+        return (yield from collect(invoice, invoice, 0, terms, 0))
 
     run = driven(backend, scripted, program, rulers=(), finished=False)
     (park,) = backend.parked(run.task_id)
@@ -624,10 +722,12 @@ def test_a_write_off_memo_the_erp_will_not_reverse_breaches_the_obligation(sqlit
     assert desk.asked() == ["1800000"]
 
 
-def test_a_stranded_write_off_memo_stops_every_supervisor_though_its_revision_moved(backend):
+def test_a_stranded_write_off_memo_is_breached_though_another_writer_tries_to_move_it(backend):
     """A credit of $6,000 lands before the approved write-off's memo is applied, and as the memo
-    is reversed another writer records the $12,000 left; the ERP refuses the reversal. The
-    supervisor breaches the latest revision and stops stranded, and its successor asks nothing."""
+    is reversed another writer tries to record the $12,000 left on the revision the write-off was
+    approved at; the ERP refuses the reversal. The write-off's revision holds the obligation, so
+    the other writer lands nothing; the supervisor breaches the write-off and stops stranded, and
+    its successor asks nothing."""
     bob = fresh(SLA_CAP)
     bob = bob.model_copy(
         update={"invoice": bob.invoice.model_copy(update={"amount": Decimal(18000)})}
@@ -658,7 +758,7 @@ def test_a_stranded_write_off_memo_stops_every_supervisor_though_its_revision_mo
         return driven(
             backend,
             scripted,
-            lambda _: collect(invoice, invoice, 0, TOP),
+            lambda _: collect(invoice, invoice, 0, TOP, 0),
             inner=layers,
             rulers=(),
             finished=False,
@@ -673,17 +773,402 @@ def test_a_stranded_write_off_memo_stops_every_supervisor_though_its_revision_mo
     assert moved
     stopped = Collected.model_validate(done.result)
     assert (stopped.cause, stopped.obligation.state) == (STRANDED, State.BREACHED)
+    assert (stopped.obligation.revision, stopped.obligation.owed) == (2, 1_800_000), (
+        "opened, writing off, breached: the other writer's revision landed nothing"
+    )
     successor = supervised()
     assert Collected.model_validate(successor.snapshot.result).cause == State.BREACHED
     assert backend.parked(successor.task_id) == []
 
 
-def test_a_write_off_memo_left_standing_stops_a_supervisor_of_the_open_obligation(sqlite_app):
-    """A write-off memo of the obligation is on record as left standing while the obligation is
-    still open: its supervisor, at the top of the ladder, asks no write-off and stops stranded."""
+def test_a_successor_breaches_a_write_off_its_predecessor_left_stranded(sqlite_app):
+    """A collector recorded its write-off's memo as left standing and died before breaching the
+    obligation: the collector that next reads the obligation breaches it, asks no write-off, and
+    stops stranded."""
     desk = Desk(sqlite_app, supervision=TOP)
     desk.drained(desk.app.spawn("desk", {"stranded": True}))
     desk.after(DUE)
     collected = desk.collected()
     assert collected is not None
-    assert (collected.cause, desk.asked(), desk.owed()) == (STRANDED, [], Decimal(18000))
+    assert (collected.cause, desk.chain()[-1].state) == (STRANDED, State.BREACHED)
+    assert (desk.asked(), desk.owed()) == ([], Decimal(18000))
+
+
+def after_apply(act: Callable[[], None]) -> Any:
+    """An op layer that runs `act` once, as the write-off's memo has just been applied."""
+    done: list[bool] = []
+
+    @op_layer
+    def layer(op: Any) -> Any:
+        result = yield op
+        if isinstance(op, Step) and op.name == "apply-write-off" and not done:
+            done.append(True)
+            act()
+        return result
+
+    return layer
+
+
+def test_the_settlement_records_nothing_over_a_write_off_in_flight(sqlite_app):
+    """A credit's settlement reads the obligation and the statement as the approved write-off's
+    memo has just been applied, the invoice owing nothing: it ends at the write-off under way,
+    writing no revision over it, and the write-off is kept."""
+    settled: list[Any] = []
+    settles = after_apply(
+        lambda: settled.append(desk.drained(desk.app.spawn("desk", {"settle": True})))
+    )
+    desk = Desk(sqlite_app, supervision=TOP, layers=(settles,))
+    desk.after(DUE)
+    desk.rule("approve", ALICE)
+    ((done,),) = [settled]
+    assert done.state == "completed", done
+    (left, owed) = done.result
+    assert (Obligation.model_validate(left).state, owed) == (State.WRITING_OFF, 0)
+    assert [o.state for o in desk.chain()] == [State.OPEN, State.WRITING_OFF, State.WRITTEN_OFF]
+    assert desk.owed() == 0
+
+
+def before_claim(act: Callable[[], None]) -> Any:
+    """An op layer that runs `act` once, as an approved write-off's revision is about to land."""
+    done: list[bool] = []
+
+    @op_layer
+    def layer(op: Any) -> Any:
+        writing = isinstance(op, AppendLedgerRow) and op.row.kind == OBLIGATION
+        if writing and op.row.get("state") == State.WRITING_OFF and not done:
+            done.append(True)
+            act()
+        return (yield op)
+
+    return layer
+
+
+def test_a_write_off_lands_only_on_the_revision_approved(sqlite_app):
+    """A credit of $6,000 is recorded after Alice's approval was checked and before the write-off
+    lands: the approved write-off of $18,000 lands nothing and posts no memo, and the write-off of
+    the $12,000 left is asked, approved and kept."""
+
+    def credited() -> None:
+        desk.credit(6000)
+        desk.drained(desk.app.spawn("desk", {"credited": 600_000}))
+
+    desk = Desk(sqlite_app, supervision=TOP, layers=(before_claim(credited),))
+    desk.after(DUE)
+    desk.rule("approve", ALICE)
+    assert (desk.memos_left(), desk.asked()) == ([Decimal(0)], ["1800000", "1200000"])
+    desk.rule("approve", ALICE)
+    assert (desk.chain()[-1].state, desk.owed()) == (State.WRITTEN_OFF, 0)
+
+
+def test_a_collector_of_an_earlier_episode_stops_once_the_obligation_reopens(sqlite_app):
+    """The obligation is paid and reopened while its collector waits on Alice's approval: the
+    reopening is another episode's, so her approval posts nothing and the collector stops
+    superseded, the $18,000 left to the episode's own collector."""
+    desk = Desk(sqlite_app, supervision=TOP)
+    desk.after(DUE)
+    desk.drained(desk.app.spawn("desk", {"reopen": True}))
+    desk.rule("approve", ALICE)
+    collected = desk.collected()
+    assert collected is not None
+    assert (collected.settled, collected.cause) == (False, SUPERSEDED)
+    assert (desk.memos_left(), desk.owed()) == ([], Decimal(18000))
+
+
+@dataclass
+class Dies:
+    """An op layer under which a collector dies at every op `at` matches, before sending it: its
+    task fails once its attempts are spent. A step it dies at is kept, to land late."""
+
+    at: Callable[[Any], bool]
+    sent: list[Step] = field(default_factory=list)
+
+    def layer(self) -> Any:
+        @op_layer
+        def dying(op: Any) -> Any:
+            if self.at(op):
+                if isinstance(op, Step) and not self.sent:
+                    self.sent.append(op)
+                raise RuntimeError("the collector died")
+            return (yield op)
+
+        return dying
+
+
+def _step(name: str) -> Callable[[Any], bool]:
+    return lambda op: isinstance(op, Step) and op.name == name
+
+
+def _revision(note: str) -> Callable[[Any], bool]:
+    return lambda op: (
+        isinstance(op, AppendLedgerRow)
+        and op.row.kind == OBLIGATION
+        and op.row.get("note") == note
+    )
+
+
+DEATHS: dict[str, tuple[Callable[[Any], bool], bool]] = {
+    "before its memo": (_step("write-off-memo"), False),
+    "before its memo's application": (_step("apply-write-off"), False),
+    "before the write-off is kept": (_revision("written off"), False),
+    "before the memo is unapplied": (_step("unapply-write-off"), True),
+    "before the memo is reversed": (_step("reverse-write-off"), True),
+    "before what is owed is recorded": (_revision("write-off undone"), True),
+}
+"""Where a collector dies in its approved write-off of $18,000, and whether a credit of $6,000
+lands before the memo's application, so the write-off is taken back."""
+
+
+@dataclass
+class Collection:
+    """Bob's invoice of $18,000 on the scripted Odoo, its obligation opened, and collectors of it
+    run as tasks on `backend`, each write-off they ask approved by the controller."""
+
+    backend: Any
+
+    def __post_init__(self) -> None:
+        bob = fresh(SLA_CAP)
+        bob = bob.model_copy(
+            update={"invoice": bob.invoice.model_copy(update={"amount": Decimal(18000)})}
+        )
+        self.invoice = bob.invoice.id
+        self.world = world(self.backend, [bob])
+        owed = opened(
+            self.invoice,
+            self.invoice,
+            "the invoice owes nothing",
+            AR,
+            DUE,
+            1_800_000,
+            {},
+            "opened",
+        )
+        driven(self.backend, self.world, lambda _: written(owed))
+
+    def credit(self) -> None:
+        """A credit memo of $6,000 posted and applied outside the collector."""
+        memo = self.world.erp.perform(
+            PostMemo(
+                invoice=self.invoice, amount=Decimal(6000), date="2026-10-30", reason="credit"
+            ),
+            "credit",
+        )
+        assert isinstance(memo, Posted)
+        self.world.erp.perform(Apply(entry=memo.entry, invoice=self.invoice), "apply-credit")
+
+    def collector(self, *layers: Any, fault: Fault | None = None) -> tuple[Any, Any]:
+        """A collector's task run to its end, every write-off it asks approved."""
+        backend = self.backend
+        run = driven(
+            backend,
+            self.world,
+            lambda _: collect(self.invoice, self.invoice, 0, TOP, 0),
+            inner=layers,
+            fault=fault,
+            rulers=(),
+            finished=False,
+        )
+        while parked := backend.parked(run.task_id):
+            for park in parked:
+                bound = bindings(backend.ledger_payloads(run.run_id), park.wake_event)
+                approve = {"decision": "approve", "effect": bound[WRITE_OFF]}
+                answer(backend.engine, park, {"answers": {WRITE_OFF: approve}}, by=CONTROLLER)
+            backend.run_until_result(run.task_id)
+        return backend.run_until_result(run.task_id), run
+
+    def asked(self, run: Any) -> list[str]:
+        rows = self.backend.ledger_payloads(run.run_id)
+        return [row["detail"][0]["amount"] for row in rows if row["kind"] == ASKED]
+
+    def memos_left(self) -> set[Decimal]:
+        """What each credit memo on the invoice's account has left to match."""
+        erp = self.world.erp
+        return {
+            erp.residual(e.id) for e in erp.entries(self.invoice) if e.kind == Kind.CREDIT_MEMO
+        }
+
+    def owed(self) -> Decimal:
+        read = self.world.erp.perform(Read(invoice=self.invoice), "read")
+        assert isinstance(read, Statement)
+        return read.owed
+
+    def latest(self) -> Obligation:
+        snapshot = driven(self.backend, self.world, lambda _: head(self.invoice)).snapshot
+        return Obligation.model_validate(snapshot.result)
+
+
+@pytest.mark.parametrize("death", DEATHS)
+def test_a_successor_takes_back_a_dead_collectors_write_off_and_its_late_call_lands_nothing(
+    backend, death
+):
+    """A collector dies, for good, partway through its approved write-off. Its successor takes
+    the write-off back, whatever it had done, and asks again of what is owed; that write-off is
+    approved and kept. The ERP call the dead collector was sending then lands: it moves nothing,
+    and every write-off memo is matched in full or reversed."""
+    at, credited = DEATHS[death]
+    books, dies = Collection(backend), Dies(at)
+    dead, _ = books.collector(*((at_apply(books.credit),) if credited else ()), dies.layer())
+    assert dead.state == "failed", dead
+    done, run = books.collector()
+    assert done.state == "completed", done
+    assert books.asked(run) == ["1200000" if credited else "1800000"]
+    assert (books.latest().state, books.owed()) == (State.WRITTEN_OFF, 0)
+    for late in dies.sent:
+        assert isinstance(late.op, CallTool)
+        assert isinstance(late.idempotency_key, Named)
+        books.world.erp.perform(OPS.validate_python(late.op.args), key_of(late.idempotency_key))
+    assert (books.owed(), books.memos_left()) == (0, {Decimal(0)})
+
+
+CRASHES = [
+    "ledger;obligation:",
+    "step;tool:write-off-memo",
+    "step;tool:apply-write-off",
+    "step;tool:unapply-write-off",
+    "step;tool:reverse-write-off",
+]
+"""The ops of a write-off taken back and asked again an engine crashes a collector at: its
+`writing-off` revision, then each ERP step."""
+
+
+@pytest.mark.parametrize("position", list(FaultPosition))
+@pytest.mark.parametrize("target", CRASHES)
+def test_a_collector_crashed_at_a_write_off_op_resumes_its_own_write_off(
+    backend, position, target
+):
+    """A credit of $6,000 lands before the approved write-off's memo is applied, and the engine
+    crashes the collector at one op of the write-off, before the op or after it committed: the
+    collector's next attempt finishes its own write-off where its journal left off, takes it back,
+    and the write-off of the $12,000 left is kept. A replay of the finished run calls nothing."""
+    books, fault = Collection(backend), Fault(on_name=target, position=position)
+    done, run = books.collector(at_apply(books.credit), fault=fault)
+    assert fault.fired == 1, target
+    assert done.state == "completed", done
+    assert books.asked(run) == ["1800000", "1200000"]
+    assert (books.latest().state, books.owed(), books.memos_left()) == (
+        State.WRITTEN_OFF,
+        0,
+        {Decimal(0)},
+    )
+    replayed(backend, run, lambda: collect(books.invoice, books.invoice, 0, TOP, 0), gated=gate)
+
+
+def test_a_collector_past_its_lease_lands_nothing_over_its_successors_take_back(sqlite_app):
+    """Alice approves the write-off of $18,000; its memo is applied, the invoice owes nothing,
+    and the collector pauses before keeping it while its lease runs out and its task fails. Its
+    successor holds the write-off with a revision of its own and takes it back. The first
+    collector then sends its keep: it lands on the revision the successor holds, so nothing, and
+    the successor records the $18,000 owed again."""
+    keeping, closing = threading.Event(), threading.Event()
+    keep, close = threading.Event(), threading.Event()
+
+    @op_layer
+    def paused(op: Any) -> Any:
+        if isinstance(op, AppendLedgerRow) and op.row.kind == OBLIGATION:
+            if op.row.get("note") == "written off":
+                keeping.set()
+                assert keep.wait(TIMEOUT)
+            elif op.row.get("note") == "write-off undone":
+                closing.set()
+                assert close.wait(TIMEOUT)
+        return (yield op)
+
+    desk = Desk(sqlite_app, supervision=TOP, layers=(paused,))
+    desk.after(DUE)
+    first = threading.Thread(target=lambda: desk.rule("approve", ALICE))
+    first.start()
+    successor = None
+    try:
+        assert keeping.wait(TIMEOUT)
+        desk.clock.advance(timedelta(days=1))
+        desk.app.work_batch()
+        expired = desk.app.fetch_task_result(desk.task)
+        assert expired is not None
+        assert expired.state == "failed"
+        desk.task = desk.app.spawn("desk", {})
+        successor = threading.Thread(target=desk.drained)
+        successor.start()
+        assert closing.wait(TIMEOUT)
+        assert desk.owed() == Decimal(18000), "the successor reversed the memo"
+        keep.set()
+        first.join(TIMEOUT)
+        close.set()
+        successor.join(TIMEOUT)
+    finally:
+        keep.set()
+        close.set()
+        first.join(TIMEOUT)
+        if successor is not None:
+            successor.join(TIMEOUT)
+    latest = desk.chain()[-1]
+    assert (latest.state, latest.owed, desk.owed()) == (State.OPEN, 1_800_000, Decimal(18000))
+    assert "written off" not in {o.note for o in desk.chain()}
+
+
+def test_a_collector_started_late_watches_the_episode_it_was_spawned_for():
+    """The first episode's collector is spawned and held back. The obligation is paid and reopened,
+    and the second episode's collector applies its approved write-off's memo and pauses before
+    keeping it. The held-back collector then starts: it stops superseded, touching nothing, and
+    the write-off is kept."""
+    backend = SqliteBackend()
+    keeping, keep = threading.Event(), threading.Event()
+    threads: list[threading.Thread] = []
+    try:
+        books = Collection(backend)
+        initial = books.latest()
+        billed = Billed(id=books.invoice, issued=DUE, due=DUE, amount=1_800_000)
+
+        @op_layer
+        def paused(op: Any) -> Any:
+            if isinstance(op, AppendLedgerRow) and op.row.get("note") == "written off":
+                keeping.set()
+                assert keep.wait(TIMEOUT)
+            return (yield op)
+
+        def collecting(params: dict[str, Any], ctx: Any) -> Any:
+            with backend.ledger(str(ctx.task_id)) as ledger:
+                layers = (gate(str(ctx.task_id)), paused)
+                handler = DurableHandler(
+                    ctx, books.world.domain(), ledger=ledger, op_layers=layers
+                )
+                watched = params["obligation"], params["invoice"], params["remitted"]
+                return handler.run(lambda: collect(*watched, TOP, params["episode"]))
+
+        backend.register_body("collect", collecting)
+
+        def supervised(obligation: Obligation) -> UUID:
+            def spawned(run: str) -> Any:
+                process = settlement(run).model_copy(update={"supervision": TOP})
+                return _supervisor(obligation, billed, process)
+
+            return UUID(driven(backend, books.world, spawned).result)
+
+        held_back = supervised(initial)
+        backend.app.conn.execute(
+            "UPDATE tasks SET available_at=? WHERE task_id=?", (1e20, str(held_back))
+        )
+        paid = initial.discharged(initial.office, 0, {}, "paid", {})
+        reopened = paid.reopened(initial.office, initial.owed, {}, "a chargeback", {})
+        driven(backend, books.world, lambda _: _both(paid, reopened))
+        current = supervised(reopened)
+        backend.run_until_result(current)
+        (park,) = backend.parked(current)
+        bound = bindings(backend.ledger_payloads(str(current)), park.wake_event)
+        approve = {"decision": "approve", "effect": bound[WRITE_OFF]}
+        answer(backend.engine, park, {"answers": {WRITE_OFF: approve}}, by=CONTROLLER)
+        threads.append(threading.Thread(target=lambda: backend.run_until_result(current)))
+        threads[-1].start()
+        assert keeping.wait(TIMEOUT)
+        backend.app.conn.execute(
+            "UPDATE tasks SET available_at=0 WHERE task_id=?", (str(held_back),)
+        )
+        late = backend.run_until_result(held_back)
+        assert Collected.model_validate(late.result).cause == SUPERSEDED
+        keep.set()
+        threads[-1].join(TIMEOUT)
+        assert (books.latest().state, books.owed()) == (State.WRITTEN_OFF, 0)
+        assert books.memos_left() == {Decimal(0)}
+    finally:
+        keep.set()
+        for thread in threads:
+            thread.join(TIMEOUT)
+        backend.close()

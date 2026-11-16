@@ -51,6 +51,8 @@ OWED = opened(
 )
 """The paper's $18,000 left to collect from Bob after the $12,000 credit."""
 OFFERED = OWED.offered(AR, COLLECTIONS, date(2026, 11, 2), "overdue")
+WRITING = OWED.writing_off(AR, "write-off approved", {"approved": "0"})
+"""A write-off of the $18,000 approved, its memo not yet posted."""
 
 
 def test_an_offer_leaves_the_offerer_accountable_until_the_offeree_accepts():
@@ -79,18 +81,62 @@ def test_each_revision_follows_the_last_and_says_who_made_it():
     assert not settled(later)
 
 
-def test_a_discharged_obligation_reopens_on_evidence_of_money_owed():
+def test_a_discharged_obligation_reopens_on_evidence_of_money_owed_in_an_episode_of_its_own():
     paid = OWED.discharged(AR, 0, READ, "paid", {})
     again = paid.reopened(AR, 500_000, READ, "a chargeback", {"payment": "PAY-BOB-60"})
     assert (again.state, again.office, again.owed) == (State.OPEN, AR, 500_000)
+    assert [o.episode for o in (OWED, paid, again)] == [0, 0, 1]
+
+
+@pytest.mark.parametrize(
+    ("ended", "state", "owed"),
+    [
+        (lambda: WRITING.written_off(AR, 0, READ, "written off", {}), State.WRITTEN_OFF, 0),
+        (lambda: WRITING.taken_back(AR, 600_000, READ, "undone", {}), State.OPEN, 600_000),
+        (lambda: WRITING.taken_back(AR, 0, READ, "undone", {}), State.DISCHARGED, 0),
+        (lambda: WRITING.breached(AR, "memo not taken back", {}), State.BREACHED, 1_800_000),
+    ],
+    ids=["kept", "taken back owing", "taken back owing nothing", "breached"],
+)
+def test_a_write_off_in_flight_holds_its_revision_until_it_is_kept_or_taken_back(
+    ended, state, owed
+):
+    """The approved write-off's revision is unsettled, and ends kept, taken back to what the
+    statement then shows, or breached, in the episode it began in."""
+    assert (WRITING.state, settled(WRITING), WRITING.owed) == (State.WRITING_OFF, False, 1_800_000)
+    after = ended()
+    assert (after.state, after.owed, after.episode) == (state, owed, 0)
 
 
 ILLEGAL: dict[str, tuple[Callable[[], Obligation], str, Bar]] = {
     "discharged-while-owed": (lambda: OWED.discharged(AR, 100, READ, "x", {}), AR, Bar.STILL_OWED),
     "written-off-while-owed": (
-        lambda: OWED.written_off(AR, 100, READ, "x", {}),
+        lambda: WRITING.written_off(AR, 100, READ, "x", {}),
         AR,
         Bar.STILL_OWED,
+    ),
+    "written-off-unapproved": (lambda: OWED.written_off(AR, 0, READ, "x", {}), AR, Bar.STATE),
+    "writing-off-by-another-office": (
+        lambda: OWED.writing_off(COLLECTIONS, "x", {}),
+        COLLECTIONS,
+        Bar.OFFICE,
+    ),
+    "writing-off-while-offered": (lambda: OFFERED.writing_off(AR, "x", {}), AR, Bar.STATE),
+    "taken-back-while-open": (lambda: OWED.taken_back(AR, 100, READ, "x", {}), AR, Bar.STATE),
+    "taken-back-by-another-office": (
+        lambda: WRITING.taken_back(COLLECTIONS, 100, READ, "x", {}),
+        COLLECTIONS,
+        Bar.OFFICE,
+    ),
+    "observed-while-writing-off": (
+        lambda: WRITING.observed(AR, 100, READ, "x", {}),
+        AR,
+        Bar.STATE,
+    ),
+    "discharged-while-writing-off": (
+        lambda: WRITING.discharged(AR, 0, READ, "x", {}),
+        AR,
+        Bar.STATE,
     ),
     "observed-with-nothing-owed": (
         lambda: OWED.observed(AR, 0, READ, "x", {}),
@@ -207,13 +253,13 @@ def test_the_chain_draws_each_revision_with_its_office_owed_and_evidence():
     drawn = to_chain(links([OWED, OFFERED, took]))
     assert drawn.splitlines() == [
         "graph LR",
-        '  c0["open<br/>revision: 0<br/>office: accounts-receivable<br/>owed: 18000.00'
-        "<br/>due: 2026-10-30<br/>evidence: erp-statement<br/>by: accounts-receivable"
-        '<br/>note: the settlement left $18,000"]',
-        '  c1["offered<br/>revision: 1<br/>office: accounts-receivable<br/>offered to: collections'
+        '  c0["open<br/>revision: 0<br/>episode: 0<br/>office: accounts-receivable'
         "<br/>owed: 18000.00<br/>due: 2026-10-30<br/>evidence: erp-statement"
-        '<br/>by: accounts-receivable<br/>note: overdue"]',
-        '  c2["open<br/>revision: 2<br/>office: collections<br/>owed: 18000.00'
+        '<br/>by: accounts-receivable<br/>note: the settlement left $18,000"]',
+        '  c1["offered<br/>revision: 1<br/>episode: 0<br/>office: accounts-receivable'
+        "<br/>offered to: collections<br/>owed: 18000.00<br/>due: 2026-10-30"
+        '<br/>evidence: erp-statement<br/>by: accounts-receivable<br/>note: overdue"]',
+        '  c2["open<br/>revision: 2<br/>episode: 0<br/>office: collections<br/>owed: 18000.00'
         "<br/>due: 2026-10-30<br/>evidence: erp-statement<br/>by: collections"
         '<br/>note: accepted"]',
         "  c0 --> c1",
@@ -287,6 +333,7 @@ def test_midnight_is_the_first_instant_of_the_given_day_in_utc():
     [
         (State.OPEN, False),
         (State.OFFERED, False),
+        (State.WRITING_OFF, False),
         (State.DISCHARGED, True),
         (State.WRITTEN_OFF, True),
         (State.BREACHED, True),

@@ -8,6 +8,7 @@
 | `Reverse`  | post the entry that reverses an entry, matched against it      | `Posted`    |
 | `Apply`    | match a payment or a memo against an invoice                   | `Applied`   |
 | `Unapply`  | release that match, removing it when no other apply holds it   | `Unapplied` |
+| `Retire`   | the entry a post's key landed, or the key held void            | `Retired`   |
 | `Read`     | what the invoice owes, and the entries on its customer's account | `Statement` |
 
 An issue, a post or a reversal lands once per idempotency key: the key names the one entry it made,
@@ -25,6 +26,12 @@ one case may disagree on what the key names, and the first resolution may have b
 the ERP holds for a record that is no entry raises `Diverged`. An adapter answers only what it
 read, and raises `Unknown` when it could not read whether a call landed. A refusal is an answer,
 `Refused`, and the books are as they were.
+
+A retire answers the entry its key's post landed, and whether it stands unreversed. A key that has
+landed nothing is held void by the retire, and an op sent under it later is `Refused`, so a post an
+expired attempt sent lands nothing once its key is retired. The retire and the post claim the key
+the same way, so of the two overlapping on one key, either the post lands and the retire answers
+it, or the retire holds the key and the post is refused.
 
 An entry is named by the id its adapter gives it, or by the id of a document the books hold, such
 as an invoice or a payment. An issued invoice is held by its document id from then on: the document
@@ -118,6 +125,14 @@ class Unapply(BaseModel):
     """The key of the apply whose holds this releases."""
 
 
+class Retire(BaseModel):
+    """Retire the key of a post, an issue or a reversal: the key it is asked under names
+    nothing."""
+
+    op: Literal["retire"] = "retire"
+    retires: str
+
+
 class Read(BaseModel):
     """A read lands nothing, so the key it is asked under names nothing."""
 
@@ -126,7 +141,8 @@ class Read(BaseModel):
 
 
 type ErpOp = Annotated[
-    Issue | Receive | PostMemo | Reverse | Apply | Unapply | Read, Field(discriminator="op")
+    Issue | Receive | PostMemo | Reverse | Apply | Unapply | Retire | Read,
+    Field(discriminator="op"),
 ]
 
 
@@ -156,6 +172,17 @@ class Unapplied(BaseModel):
     removed: bool
 
 
+class Retired(BaseModel):
+    """What a retired key names: the entry its post landed, and whether that entry stands
+    unreversed, or `None` when it landed nothing. `found` is `CREATED` when this retire held the
+    key void."""
+
+    result: Literal["retired"] = "retired"
+    entry: str | None
+    standing: bool
+    found: Found
+
+
 class Refused(BaseModel):
     """Why the op cannot land, and the values that sentence is about, by role."""
 
@@ -174,7 +201,7 @@ class Statement(BaseModel):
 
 
 type ErpResult = Annotated[
-    Posted | Applied | Unapplied | Statement | Refused, Field(discriminator="result")
+    Posted | Applied | Unapplied | Retired | Statement | Refused, Field(discriminator="result")
 ]
 
 OPS: TypeAdapter[ErpOp] = TypeAdapter(ErpOp)

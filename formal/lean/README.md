@@ -27,6 +27,7 @@ while Quint owns reachability and interleavings.
 | C3 | a value's canonical form, nested records and lists and the secret's tag: `tag_record_perm`, `tag_record_congr`, `tag_list_congr`, `tag_list_order_kept`, `tag_record_ne_secret`, `tag_secret_inj`; vectors `ConfigVectors.lean`'s `value` rows | `List.Perm.eq_of_pairwise'` + `simp` | `propext`, `Classical.choice`, `Quot.sound` | `Effective/ConfigValue.lean` |
 | F1 | the agent firm's entitlement, for any contract and telemetry: `lines_sum_eq_entitlement`, `entitlement_mono`, `entitlement_le_cap` (the contract's cap of the covered fee) and its corollary `entitlement_le_half`, `lines_nonneg`; vectors `FirmVectors.lean` | `omega` over integer cents | `propext`, `Quot.sound` | `AgentFirm/Entitlement.lean` |
 | F2 | the agent firm's credit chain, for any entitlement and filings: `granted_le_entitlement`, `paid_le_entitlement`, `paid_le_entitlement_of_nonnegative`, `granted_is_the_largest_total`, `a_claim_filed_twice_is_credited_once`, `reordered_filings_credit_alike`, `split_filing_credits_no_more_than_filing_once`, `a_restatement_credits_what_it_adds`, `a_total_filed_repeatedly_grants_it_once`; witness `a_negative_claim_refills_the_ungated_chain`; vectors `FirmVectors.lean`'s `cap` | induction on the filings + `omega` | `propext`, `Classical.choice`, `Quot.sound` | `AgentFirm/Cap.lean` |
+| F3 | the agent firm's write-off across its collector's death, its successors and a credit's settlement, a transition system that takes every step `formal/quint/write_off.qnt` takes, and a few more, for any number of collectors, deaths, revisions, refusals and retries: `Inv.init`, `Inv.step`, `Reachable.inv` (the invariant holds of every reachable state), and from it the model's `memosAccounted`, `writeOffsRecorded`, `writtenOffHeld`, `approvedWriteOffs`, `nothingAfterWriteOff`; `Inv.one_memo_stands`; proved with a collector watching its episode or not | case analysis on the step + `grind only`, one theorem per clause | `propext`, `Classical.choice`, `Quot.sound` | `AgentFirm/WriteOff.lean` |
 | S1 | the secret flow: `write_excludes`, `exclusion` (no credential atom in any recorded or logged output, under the trust hypothesis `NoRevealed`), `held_refused`, `replay_asks_nothing`, `replay_independent_of_provider`, `live_equal_under_equal_responses`; witnesses `revealed_leaks`, `live_differs_without_equal_responses`; vectors `SecretVectors.lean` | structural induction + `simp` | `propext`, `Quot.sound` | `Effective/Secrets.lean` |
 | L3.5 | `L_not_function_of_C` / `C_not_function_of_L` — bookkeepers independent (modest direction) | witnesses | `propext` | `Effective/Ledger.lean` |
 
@@ -37,7 +38,7 @@ in T2/T3.
 
 ## Build
 
-Pinned: **Lean `v4.33.1`** (`lean-toolchain`), **Mathlib `v4.33.1`**
+Pinned: **Lean `v4.36.0`** (`lean-toolchain`), **Mathlib `v4.36.0`**
 (`lakefile.toml`, exact deps in `lake-manifest.json`).
 
 ```sh

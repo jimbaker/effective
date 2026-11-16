@@ -912,7 +912,7 @@ def test_a_credit_left_unposted_when_its_invoice_is_written_off_ends_the_settlem
     collector = driven(
         backend,
         scripted,
-        lambda _: collect(invoice, invoice, 1, process.supervision),
+        lambda _: collect(invoice, invoice, 1, process.supervision, 0),
         rulers=(),
         finished=False,
     )

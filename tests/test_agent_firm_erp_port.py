@@ -16,6 +16,7 @@ makes, before the call or after the server committed it.
 | a shared match          | an undo removes a match at the last release only, and says which     |
 | installments            | a payment applies across an invoice's installments, and unapplies    |
 | an issued invoice       | is a document the port reads, applies to and refuses to issue twice  |
+| a retired key           | names the entry its post landed, or lands nothing after it           |
 """
 
 import re
@@ -63,6 +64,8 @@ from examples.agent_firm.erp.port import (
     Read,
     Receive,
     Refused,
+    Retire,
+    Retired,
     Reverse,
     Statement,
     Unapplied,
@@ -189,8 +192,15 @@ def _unapplied(erp: OdooErp, op: ErpOp) -> None:
     assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (PAID, BILLED)
 
 
+def _retired(erp: OdooErp, op: ErpOp) -> None:
+    assert isinstance(op, Retire)
+    assert isinstance(erp.perform(MEMO, op.retires), Refused)
+    assert (_memos(erp), erp.keyed(INVOICE)) == ([], 0)
+
+
 OPS = {
     "post": Scenario(lambda erp: MEMO, _posted),
+    "retire": Scenario(lambda erp: Retire(retires=fresh("the memo")), _retired),
     "issue": Scenario(lambda erp: ISSUE, _issued),
     "receive": Scenario(lambda erp: RECEIVE, _received),
     "reverse": Scenario(_reversal, _reversed),
@@ -202,7 +212,12 @@ OPS = {
 def _found(answer: ErpResult) -> Found | None:
     """How an op that landed found its write, or nothing for a refusal."""
     match answer:
-        case Posted(found=found) | Applied(found=found) | Unapplied(found=found):
+        case (
+            Posted(found=found)
+            | Applied(found=found)
+            | Unapplied(found=found)
+            | Retired(found=found)
+        ):
             return found
         case Refused():
             return None
@@ -1505,5 +1520,105 @@ def test_two_divergent_memos_under_one_key_post_one_in_every_schedule():
         assert kinds == ["Posted", "Refused"], (turns.choices, answers)
         assert len(_memos(erp)) == 1, turns.choices
         assert not transport.call("account.move", "search", [("state", "=", "draft")])
+        explored += 1
+    assert explored > 1
+
+
+def _reversed_memo(erp: OdooErp, key: str) -> str:
+    match erp.perform(MEMO, key):
+        case Posted(entry=entry):
+            erp.perform(Reverse(entry=entry, reason="reversal"), fresh("the reversal"))
+            return entry
+        case unexpected:
+            raise AssertionError(unexpected)
+
+
+def _standing_memo(erp: OdooErp, key: str) -> str:
+    match erp.perform(MEMO, key):
+        case Posted(entry=entry):
+            return entry
+        case unexpected:
+            raise AssertionError(unexpected)
+
+
+def _received_payment(erp: OdooErp, key: str) -> str:
+    match erp.perform(RECEIVE, key):
+        case Posted(entry=entry):
+            return entry
+        case unexpected:
+            raise AssertionError(unexpected)
+
+
+RETIRED: dict[str, tuple[Callable[[OdooErp, str], str | None], bool]] = {
+    "a key that landed nothing": (lambda erp, key: None, False),
+    "a key whose memo stands": (_standing_memo, True),
+    "a key whose memo was reversed": (_reversed_memo, False),
+    "a key whose payment was received": (_received_payment, True),
+}
+"""What a retired key's post landed before it was retired, and whether that entry stands."""
+
+
+@pytest.mark.conformance
+@pytest.mark.parametrize("arm", ERPS)
+@pytest.mark.parametrize("before", RETIRED)
+def test_a_retired_key_answers_what_its_post_landed_and_lands_nothing_new(arm, before):
+    """A key retired answers the entry its post or receipt landed, and whether it stands
+    unreversed; one that landed nothing is held void, so a post sent under it lands nothing.
+    Retired again, it answers the same."""
+    erp, key = OdooErp(*opened(arm, [SLA_CAP])()), fresh("the memo")
+    landed, standing = RETIRED[before]
+    entry = landed(erp, key)
+    memos = _memos(erp)
+    answer = erp.perform(Retire(retires=key), fresh("the retire"))
+    assert answer == Retired(
+        entry=entry, standing=standing, found=Found.EXISTING if entry else Found.CREATED
+    )
+    again = erp.perform(Retire(retires=key), fresh("again"))
+    assert again == answer.model_copy(update={"found": Found.EXISTING})
+    if entry is None:
+        assert isinstance(erp.perform(MEMO, key), Refused)
+    assert _memos(erp) == memos
+
+
+RETIRING: dict[str, tuple[ErpOp, Callable[[OdooErp], int]]] = {
+    "memo": (MEMO, lambda erp: len(_memos(erp))),
+    "issue": (ISSUE, lambda erp: _held_as(erp, Kind.INVOICE, ISSUE.amount)),
+    "receipt": (RECEIVE, lambda erp: _held_as(erp, Kind.PAYMENT, RECEIVE.amount)),
+}
+"""Each op a retire can overlap, and how many entries of its kind and amount the books hold."""
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("op", RETIRING)
+def test_a_post_and_the_retire_of_its_key_agree_in_every_schedule(op):
+    """On the scripted Odoo, a post and the retire of its key, interleaved call by call in every
+    order with at most three switches: the post lands exactly when the retire names it, and no
+    draft is left."""
+    open_, explored = opened("scripted", [SLA_CAP]), 0
+    asked_op, held = RETIRING[op]
+    for turns in schedules(["post", "retire"], switches=SWITCHES):
+        transport, documents, books = open_()
+        erp, key = OdooErp(transport, documents, books), fresh("the post")
+        before = held(erp)
+        asked: dict[str, tuple[ErpOp, str]] = {
+            "post": (asked_op, key),
+            "retire": (Retire(retires=key), fresh("the retire")),
+        }
+        answers = turns.run(
+            {
+                name: partial(_turned, turns, name, transport, documents, *asked[name])
+                for name in turns.names
+            }
+        )
+        match answers["post"], answers["retire"]:
+            case Posted(entry=entry), Retired(entry=named, standing=True):
+                assert (named, held(erp) - before) == (entry, 1), turns.choices
+            case Refused(), Retired(entry=None):
+                assert held(erp) == before, turns.choices
+            case unexpected:
+                raise AssertionError((turns.choices, unexpected))
+        assert not transport.call("account.move", "search", [("state", "=", "draft")])
+        assert not transport.call("account.payment", "search", [("state", "=", "draft")])
         explored += 1
     assert explored > 1

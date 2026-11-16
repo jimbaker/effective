@@ -4,11 +4,15 @@
 |-----------------------|---------------------------------------------|---------------------------|
 | `PostMemo`, `Reverse` | `load` a draft; claim the key; post         | the key; the move's state |
 | `Apply`, `Unapply`    | `FENCE`: claim the key; match or unlink     | the claim                 |
+| `Retire`              | claim the key void, or post the move it names | the claim               |
 
 A key is claimed by creating its `ir.model.data` row, whose module and name are unique, so of two
 attempts that overlap exactly one claims it: the other deletes its own draft, which never posted,
 and posts the winner's. A draft carries its key's name in `narration`, so a replay after a crash
-between the draft and the claim adopts that draft. Nothing loads into a move that exists, since a
+between the draft and the claim adopts that draft. A retire creates the same row naming no move,
+`RETIRED`, so of a retire and a post, whichever creates the row first holds the key: a post that
+finds the key void deletes its drafts and is refused, and a retire that finds a move posts it, if
+it is still a draft, and answers it. Nothing loads into a move that exists, since a
 second `load` appends its line to a draft. After a write raises, the adapter reads the state: Odoo
 commits before it answers, and a method that returns nothing raises after it commits.
 
@@ -24,12 +28,13 @@ import hashlib
 import os
 import re
 import xmlrpc.client
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
+from functools import partial
 from typing import Any, Literal, Protocol, assert_never
 from urllib.parse import urljoin
 
@@ -51,6 +56,8 @@ from .port import (
     Read,
     Receive,
     Refused,
+    Retire,
+    Retired,
     Reverse,
     Statement,
     Unapplied,
@@ -59,6 +66,8 @@ from .port import (
 )
 
 MODULE = "effective_keys"
+RETIRED = "effective.retired"
+"""The model a retired key's claim names, with no record: no move lands under the key."""
 DOCUMENTS = "effective_documents"
 """The `ir.model.data` module an issued invoice's document id is claimed under, apart from the
 idempotency keys, so that `keyed` counts keys only."""
@@ -268,6 +277,28 @@ class ClaimDiverged(Diverged):
         return f"the claim on {self.claimed} names {self.held!r}"
 
 
+class KeyRetired(Exception):
+    """A key a retire holds void: an op under it lands nothing."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.name = name
+
+    def __str__(self) -> str:
+        return f"key {self.name} was retired"
+
+
+class RetireUnread(Unknown):
+    """A retire whose claim on the key, or the move its claim names, did not read as landed."""
+
+    def __init__(self, name: str, held: object) -> None:
+        super().__init__(name, held)
+        self.name, self.held = name, held
+
+    def __str__(self) -> str:
+        return f"the retire of key {self.name} reads as {self.held!r}"
+
+
 class PaymentUnread(Unknown):
     """A payment read back in a shape the port cannot answer from."""
 
@@ -382,17 +413,75 @@ class OdooErp:
     def perform(self, op: ErpOp, key: str) -> ErpResult:
         match op:
             case Issue() | PostMemo() | Reverse():
-                return self._keyed(key, op)
+                return self._unretired(key, partial(self._keyed, key, op))
             case Receive():
-                return self._receipt(key, op)
+                return self._unretired(key, partial(self._receipt, key, op))
             case Apply() | Unapply():
                 return self._matching(op, key)
+            case Retire(retires=retires):
+                return self._retire(retires)
             case Read(invoice=invoice) if self._held(invoice):
                 return Statement(owed=self.residual(invoice), entries=self.entries(invoice))
             case Read(invoice=invoice):
                 return Refused(reason="no document the books hold", about={"invoice": invoice})
             case unreachable:
                 assert_never(unreachable)
+
+    def _unretired(self, key: str, landed: Callable[[], ErpResult]) -> ErpResult:
+        """What `landed` answers, or a refusal when the key is retired: no draft under the key's
+        name will post, so each is deleted."""
+        try:
+            return landed()
+        except KeyRetired as retired:
+            self._reap(retired.name, 0)
+            self._reap_payments_named(retired.name)
+            return Refused(reason="the key was retired", about={"key": retired.name})
+
+    def _retire(self, key: str) -> Retired:
+        """The entry the key names, a move or a received payment's, posted if it is still a
+        draft, or the key held void."""
+        name, found = name_of(key), Found.EXISTING
+        if self._claim(name, MODULE) is None:
+            void = {"module": MODULE, "name": name, "model": RETIRED, "res_id": 0}
+            try:
+                self.transport.call("ir.model.data", "create", void)
+                found = Found.CREATED
+            except Unknown:
+                pass
+        match self._claim(name, MODULE):
+            case (model, _) if model == RETIRED:
+                return Retired(entry=None, standing=False, found=found)
+            case ("account.move", int(move)):
+                return self._retired_entry(self._posted_move(name, move))
+            case ("account.payment", int(payment)):
+                return self._retired_entry(self._posted_payment(name, payment))
+            case None:
+                raise RetireUnread(name, None)
+            case unexpected:
+                raise ClaimDiverged(name, unexpected)
+
+    def _retired_entry(self, move: int) -> Retired:
+        return Retired(entry=str(move), standing=not self._reversed(move), found=Found.EXISTING)
+
+    def _posted_move(self, name: str, move: int) -> int:
+        """The move a retired key names, posted if it is still a draft."""
+        if self._read(move, "state")["state"] == "draft":
+            with suppress(Unknown):
+                self.transport.call("account.move", "action_post", [move])
+        if (state := self._read(move, "state")["state"]) != "posted":
+            raise RetireUnread(name, {"move": move, "state": state})
+        return move
+
+    def _posted_payment(self, name: str, payment: int) -> int:
+        """The entry of the payment a retired key names, posted if it is still a draft."""
+        if self._payment(payment, "state")["state"] == "draft":
+            with suppress(Unknown):
+                self.transport.call("account.payment", "action_post", [payment])
+        match self._payment(payment, "state", "move_id"):
+            case {"state": "paid" | "reconciled", "move_id": [int(move), *_]}:
+                return move
+            case unexpected:
+                raise RetireUnread(name, unexpected)
 
     def _matching(self, op: Apply | Unapply, key: str) -> ErpResult:
         match self._pair(op.entry, op.invoice):
@@ -658,6 +747,8 @@ class OdooErp:
         match self._claim(name, module):
             case None:
                 return None
+            case (held, _) if held == RETIRED:
+                raise KeyRetired(name)
             case (held, int(record)) if held == model:
                 return record
             case unexpected:
@@ -774,7 +865,10 @@ class OdooErp:
         found = KEY_NAME.search(held["narration"] or "")
         if held["state"] != "draft" or found is None:
             return False
-        landed = self._resolved(found.group(0))
+        try:
+            landed = self._resolved(found.group(0))
+        except KeyRetired:
+            return True
         return landed is not None and landed != move
 
     def _receipt(self, key: str, op: Receive) -> ErpResult:
@@ -865,7 +959,10 @@ class OdooErp:
         held = self._payment(payment, "state", "payment_reference")
         if held["state"] != "draft" or not held["payment_reference"]:
             return False
-        landed = self._resolved(held["payment_reference"], model="account.payment")
+        try:
+            landed = self._resolved(held["payment_reference"], model="account.payment")
+        except KeyRetired:
+            return True
         return landed is not None and landed != payment
 
     def _release(self, claim: int) -> None:
@@ -961,11 +1058,11 @@ class OdooErp:
     def _reap_payments(self, kept: int) -> None:
         """Delete every draft payment under the kept one's key name but the kept one."""
         reference = self._payment(kept, "payment_reference")["payment_reference"]
-        domain = [
-            ("payment_reference", "=", reference),
-            ("state", "=", "draft"),
-            ("id", "!=", kept),
-        ]
+        self._reap_payments_named(reference, kept)
+
+    def _reap_payments_named(self, name: str, kept: int = 0) -> None:
+        """Delete every draft payment under the key's name but the kept one."""
+        domain = [("payment_reference", "=", name), ("state", "=", "draft"), ("id", "!=", kept)]
         for draft in self.transport.call("account.payment", "search", domain, order="id"):
             with suppress(Unknown):
                 self.transport.call("account.payment", "unlink", [draft])

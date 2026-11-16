@@ -23,8 +23,9 @@ if [ "$EXPECT" != "$ACTUAL" ]; then
     exit 1
 fi
 
+# FORMAL_REGISTRY names another list, as `just formal-verify-slow` does.
 # shellcheck source=scripts/formal_checks.sh
-source scripts/formal_checks.sh
+source "${FORMAL_REGISTRY:-scripts/formal_checks.sh}"
 cd formal/quint
 
 run_check() {

@@ -22,7 +22,7 @@
 | 11 | yes, but for the notice handoff |
 | 12 | for the settlement's dispositions; not the part that waits on a notice |
 | 13 | no |
-| 14 | the obligation's supervisor spawned before an attempt can park on its approval, a successor for one that ended, write-offs held while a filing's settlement is open, a write-off kept only when its memo matched what was owed, and a memo the ERP would not take back stopping every supervisor; not a successor finishing a write-off its predecessor left at a revision since moved, or the notices |
+| 14 | the obligation's supervisor spawned before an attempt can park on its approval, a successor for one that ended, write-offs held while a filing's settlement is open, a write-off held by a revision of its own and kept only when its memo matched what was owed, a successor taking back a write-off its predecessor left under way, and a supervisor of an earlier episode stopping; not the notices |
 | 15 | yes |
 | 16 | the settlement, resolution, fixpoint and assembly suites, and the README, example, config and gaps tests on the command line's new route; the posting plan's tests; not the notices' or the decision score's tests, `gaps`'s setting that turns the entitlement off, or the round-based suites' controls still to port |
 
@@ -367,16 +367,30 @@ obligation's latest revision, the disputes and the statement: a dispute still op
 `disputed`, and the invoice's next settlement spawns its successor; a revision or a statement that
 moved hands the next watch the amount now owed.
 
-An approved write-off's memo, its application and their undo are keyed by the revision it was
-asked of. It is kept only when the memo, applied, has nothing left to match and the invoice owes
-nothing; otherwise it is unapplied and reversed, and the obligation is read again at a revision of
-its own. A memo the ERP will not take back is recorded under its revision, the obligation is
-breached at its latest open revision, and every supervisor of it then stops `stranded` short of
-another write-off. A dispute opened after the second read is not seen; a credit that then finds
-the obligation written off ends its settlement unposted, with nothing posted against the forgiven
-debt. A supervisor that ends between its memo and its application leaves the memo unapplied until
-a successor's write-off of the same revision, asked and approved again, applies it under the same
-keys; once the revision moves, nothing takes it up.
+Approval of revision `r` lands a `writing-off` revision `w` on `r`, or nothing when another writer
+moved `r` first. The memo, its application and their undo use keys derived from `w`, and a
+settlement writes no revision over `w`. The write-off is kept only when the memo, applied, has
+nothing left to match and the invoice owes nothing; otherwise the memo is unapplied and reversed,
+`w` taken back to what the statement then shows owed, and the write-off asked again.
+
+A supervisor that reads a `writing-off` head another supervisor left takes that write-off back,
+whatever the other had done, and never keeps it. It first lands a revision of its own on the head,
+keyed as `w`: the engine fences a dead attempt's next checkpoint, not the ledger write or ERP call
+it was making, so a revision it was landing follows a head that has moved on, and lands nothing. It
+then retires the memo's key at the ERP (`Retire`), which answers the memo the key posted or holds
+the key so that no memo posts under it later, unapplies and reverses a memo that stands, takes its
+revision back, and asks again. A memo the ERP refuses is taken back the same way, from its key's
+retirement on, since an earlier attempt's post of it may still be in flight. A memo the ERP will
+not take back is recorded under the revision held, which is then breached; a supervisor that reads
+that record under a `writing-off` head breaches it. Each supervisor receives its episode in its
+spawn parameters, and stops `superseded` when its first read of the head, or a later read, finds
+another episode.
+
+A dispute opened after the second read is not seen; a credit that then finds the obligation
+written off ends its settlement unposted, with nothing posted against the forgiven debt. A
+chargeback after a write-off is kept leaves a written-off debt owed, which nothing reopens. The
+model `formal/quint/write_off.qnt` checks this design against a supervisor's death at every step,
+its late ERP calls, a reopened episode, a payment and a chargeback.
 
 ## 15. The round-based workflow: rounds of the books
 

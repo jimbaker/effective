@@ -40,5 +40,5 @@ base-image  docker.io/library/node@sha256:2fe369e969550cde8e867afc3fe370b260140c
 
 # Lean is pinned separately and already reproducible: formal/lean/lean-toolchain
 # (elan-managed) + lake-manifest.json (Mathlib et al., content-addressed).
-# Refreshed 2026-09-18 to Lean v4.33.1 / Mathlib v4.33.1, and the base image above to the
-# 2026-09-09 node:24-bookworm-slim index digest. Both corroborated on two machines the same day.
+# The base image above is the 2026-09-09 node:24-bookworm-slim index digest, corroborated on
+# two machines.

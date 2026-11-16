@@ -85,13 +85,14 @@ from .erp.port import (
     Posted,
     PostMemo,
     Refused,
+    Retired,
     Reverse,
     Statement,
     Unapplied,
     Unapply,
 )
 from .qtc import disputes
-from .qtc.collect import DISPUTED, STRANDED, Collected, FractionalCents, Supervision
+from .qtc.collect import DISPUTED, STRANDED, SUPERSEDED, Collected, FractionalCents, Supervision
 from .qtc.events import Remittance, statement_evidence
 from .qtc.obligation import (
     Obligation,
@@ -99,7 +100,6 @@ from .qtc.obligation import (
     State,
     head,
     opened,
-    revision_of,
     written,
 )
 from .saga import Compensated, Completed, Leg, LegKind, Outcome, Unlanded, saga
@@ -349,7 +349,7 @@ def _cash(invoice: str, remittance: Remittance) -> Effect[Cents]:
     match answer:
         case Applied(residual=residual):
             return _cents(invoice, residual)
-        case Posted() | Unapplied() | Statement() | Refused() as unexpected:
+        case Posted() | Unapplied() | Retired() | Statement() | Refused() as unexpected:
             raise CashUnapplied(invoice, remittance.payment, str(unexpected))
         case unreachable:
             assert_never(unreachable)
@@ -570,7 +570,8 @@ def _posting(credit: chain.Credit, settlement: Settlement, token: str) -> Effect
 
 def _revised(obligation: Obligation, read: Statement, owed: Cents, note: str) -> Obligation | None:
     """The obligation's next revision on what the statement shows, or `None` when its state
-    leaves the balance to its supervisor or nothing changed."""
+    leaves the balance to its supervisor or nothing changed. A write-off under way leaves it to
+    the supervisor: the statement may show the memo the write-off has applied and not yet kept."""
     evidence = statement_evidence(read)
     match obligation.state:
         case State.OPEN if owed == 0:
@@ -579,7 +580,14 @@ def _revised(obligation: Obligation, read: Statement, owed: Cents, note: str) ->
             return obligation.observed(obligation.office, owed, evidence, note, {})
         case State.DISCHARGED if owed > 0:
             return obligation.reopened(obligation.office, owed, evidence, note, {})
-        case State.OPEN | State.DISCHARGED | State.OFFERED | State.WRITTEN_OFF | State.BREACHED:
+        case (
+            State.OPEN
+            | State.DISCHARGED
+            | State.OFFERED
+            | State.WRITING_OFF
+            | State.WRITTEN_OFF
+            | State.BREACHED
+        ):
             return None
         case unreachable:
             assert_never(unreachable)
@@ -639,27 +647,6 @@ class ContendedObligation(RuntimeError):
         return f"the obligation of {self.invoice} moved under {self.attempts} attempts"
 
 
-def _episode(id: str) -> Effect[int]:
-    """How many times the obligation reopened after it was settled: its current episode."""
-    episode, revision, before = 0, 0, None
-    while (row := (yield from read_ledger(revision_of(id, revision)))) is not None:
-        state = State(row["state"])
-        if before is not None and _settled_state(before) and state == State.OPEN:
-            episode += 1
-        before, revision = state, revision + 1
-    return episode
-
-
-def _settled_state(state: State) -> bool:
-    match state:
-        case State.DISCHARGED | State.WRITTEN_OFF | State.BREACHED:
-            return True
-        case State.OPEN | State.OFFERED:
-            return False
-        case unreachable:
-            assert_never(unreachable)
-
-
 TASK_STATE = "task-state"
 """The tool that reads where a task is on the engine: `{"state": ..., "result": ...}`, as the
 engine's `TaskState` names it, and the result once it completed."""
@@ -674,6 +661,7 @@ class CollectorEnding(StrEnum):
     | `exhausted` | spent its watches with the obligation unsettled       |
     | `disputed`  | stopped at a write-off a dispute on the invoice holds |
     | `stranded`  | stopped at a write-off memo the ERP would not reverse |
+    | `superseded`| stopped at a revision of a later episode              |
     | `failed`    | failed or was cancelled on its engine                 |
     | `replaced`  | had a successor spawned in its place                  |
     """
@@ -682,6 +670,7 @@ class CollectorEnding(StrEnum):
     EXHAUSTED = "exhausted"
     DISPUTED = "disputed"
     STRANDED = "stranded"
+    SUPERSEDED = "superseded"
     FAILED = "failed"
     REPLACED = "replaced"
 
@@ -703,7 +692,8 @@ def _supervised_key(obligation: str, episode: Index, successor: int) -> Key:
 def _supervised(obligation: str) -> Effect[tuple[Index, int, dict[str, Any] | None]]:
     """The obligation's current episode, the number of its latest collector, and the row that
     records that collector's task, once one is spawned."""
-    episode = Index((yield from _episode(obligation)))
+    revision = yield from head(obligation)
+    episode = Index(0 if revision is None else revision.episode)
     successor, latest = 0, None
     while (
         row := (yield from read_ledger(_supervised_key(obligation, episode, successor)))
@@ -734,6 +724,8 @@ def _ending(spawned: dict[str, Any]) -> Effect[CollectorEnding | None]:
                     return CollectorEnding.DISPUTED
                 case Collected(cause=cause) if cause == STRANDED:
                     return CollectorEnding.STRANDED
+                case Collected(cause=cause) if cause == SUPERSEDED:
+                    return CollectorEnding.SUPERSEDED
                 case _:
                     return CollectorEnding.EXHAUSTED
         case {"state": "completed" | "failed" | "cancelled"}:
@@ -741,6 +733,11 @@ def _ending(spawned: dict[str, Any]) -> Effect[CollectorEnding | None]:
             return CollectorEnding.FAILED
         case _:
             return None
+
+
+UNSETTLED = frozenset({State.OPEN, State.OFFERED, State.WRITING_OFF})
+"""The states a collector supervises: a write-off under way among them, which a successor takes
+back when the collector that began it ended."""
 
 
 def _supervisor(
@@ -756,11 +753,11 @@ def _supervisor(
         ended = yield from _ending(latest)
         if ended is None:
             return str(latest["task"])
-        if obligation.state not in (State.OPEN, State.OFFERED):
+        if obligation.state not in UNSETTLED:
             return None
         successor += 1
         replaces = {"replaces": str(latest["task"]), "ended": str(ended)}
-    elif obligation.state not in (State.OPEN, State.OFFERED):
+    elif obligation.state not in UNSETTLED:
         return None
     token = yield from step(
         CLAIMANT, CallTool(name=CLAIMANT, args={}, result_schema=str), idempotency_key=Minted()
@@ -784,6 +781,7 @@ def _supervisor(
             "invoice": invoice.id,
             "remitted": settlement.remitted,
             "supervision": settlement.supervision.model_dump(mode="json"),
+            "episode": int(episode),
         },
     )
     yield from claim_ledger(

@@ -328,11 +328,13 @@ was approved, keeps the write-off (`written-off`) only when the memo has nothing
 the statement owes nothing, and otherwise unapplies, reverses and records what is owed. A step the
 ERP will not take back records the revision stranded, then breaches it.
 
-A collector dies between any two steps, for good, and an ERP call it had sent may land later: the
-engine's lease fences its ledger writes, not the ERP. A successor finding a `writing-off` head never
-keeps that write-off: it retires the memo's key, an ERP step that answers the entry the key names
-or, naming none, claims the key so that no memo lands under it later; it takes back what stands,
-records what is owed and asks again. A collector stops when
+A collector dies between any two steps, for good, and the ERP call or ledger write it had sent may
+land later: the engine's lease fences its next checkpoint, not the call or the write it was making.
+A successor finding a `writing-off` head never keeps that write-off: it first lands a `writing-off`
+revision of its own on the head, keyed as the head is, so a late write lands nothing; it retires the
+memo's key, an ERP step that answers the entry the key names or, naming none, claims the key so that
+no memo lands under it later; it takes back what stands, records what is owed and asks again. A
+collector stops when
 the head belongs to another episode, so the collector of an episode a reopening ended does not work
 beside the new one's. The settlement holds a dispute open until it ends, posts its credit unless the
 obligation is written off, and records what the statement shows; a person may resolve the dispute
@@ -353,34 +355,46 @@ Assumed or left out, each a limit on what the properties say:
 | the model | the code |
 |---|---|
 | an approval, the settlement's read of the head and statement, and each ERP call are one step | each is several; the reads are ordered as `_owed` orders them |
-| `Retire` is an ERP op | the port has none yet: the adapters hold each key as a row of their own (Odoo's `ir.model.data`), which a retirement claims |
+| `Retire` is one ERP step | posting and retiring compete for the key's one `ir.model.data` row, unique by module and name: a retirement's row, naming no record, keeps the post from landing, and a post's row lets the retirement finish posting that move and answer it |
 | amounts are whole units, the credit 1 and the invoice 2 | amounts are cents, and a credit may match in part |
 | a chargeback lands before any write-off is kept, and not after a breach | one after a kept write-off leaves a written-off debt owed again, which nothing reopens; the properties speak of the statement a write-off was kept on |
-| four collectors, two deaths (one for `liveness`), one ERP refusal, one retry of the credit | unbounded; a run that spends the collectors with a write-off in flight is not judged, since the settlement would spawn another |
+| four collectors, one death (two in the slow gate, none for the watch's tooth), one ERP refusal, one retry of the credit | unbounded; a run that spends the collectors with a write-off in flight is not judged, since the settlement would spawn another |
 
 | Property | the rule it checks |
 |---|---|
 | `memosAccounted` | once nothing runs, every memo posted is reversed, matched in full under a written-off head, or stranded under a breached head |
 | `writeOffsRecorded` | a written-off revision records a statement owing nothing, and, once nothing runs, a debt a memo forgave is not recorded as discharged |
-| `approvedWriteOffs` | a `writing-off` revision follows an open revision a person approved |
+| `writtenOffHeld` | once nothing runs, a written-off head's memo stands, applied under its keys |
+| `approvedWriteOffs` | a `writing-off` revision follows an open revision a person approved, or a successor's hold on a `writing-off` revision, keyed as it |
 | `nothingAfterWriteOff` | no credit lands on a written-off obligation |
 | `liveness` | under weak fairness of the settlement's steps, an admitted credit's settlement ends |
 
 The properties hold of the runs that end quiet; nothing here shows that every write-off in flight
-is eventually taken up, which rests on the settlement spawning the next collector. Safety and the
-witnesses run on `write_off_all`, two deaths; `liveness` runs on `write_off_one`, one death.
+is eventually taken up, which rests on the settlement spawning the next collector.
 
-`neverWrittenOff`, `neverUnpostedAfterWriteOff`, `neverTookBack`, `neverLate`, `neverSuperseded` and
-`neverStrandedMemo` are registered as violations, so the properties are checked over runs where a
-write-off is kept, a credit's attempt finds its obligation written off, a successor finds a posted
-memo another left to take back, a dead collector's call lands late, an older episode's collector stops, and a
-posted memo stands stranded under a breached head. Each field of `design` set false is a rejected
+Lean's `AgentFirm/WriteOff.lean` proves every property above but `withinBound` and `liveness` for
+any number of collectors, deaths and revisions, by an invariant `Inv` that every step keeps; its
+`Step` takes every step this model takes. A death adds no case to that proof, so the gate checks
+`safeAndInv` (`safe` and `leanInv`, twelve of `Inv`'s clauses written in Quint) on `write_off_one`,
+one death. `safe` on `write_off_all`, two deaths and about 101M states, runs in
+`just formal-verify-slow`: what it adds is `withinBound` with two deaths. The witnesses and the
+teeth run on `write_off_all`, but for the episode watch's tooth; `liveness` runs on `write_off_one`.
+
+`neverWrittenOff`, `neverUnpostedAfterWriteOff`, `neverTookBack`, `neverLate`, `neverLateLedger`,
+`neverSuperseded` and `neverStrandedMemo` are registered as violations, so the properties are
+checked over runs where a write-off is kept, a credit's attempt finds its obligation written off, a
+successor finds a posted memo another left to take back, a dead collector's call lands late, a dead
+collector's ledger write lands late, an older episode's collector stops, and a posted memo stands
+stranded under a breached head. Each field of `design` set false is a rejected
 design, registered against the property it breaks: a claim on a moved head writes off a revision no
 one approved; a settlement recording over a write-off in flight records a forgiven debt as
 discharged; a successor resuming another's write-off, or a lookup that leaves an unused key open,
-leaves a late memo standing; a write-off kept without its residual or its
-statement leaves a memo unmatched or a written-off debt owed; and an older episode's collector
-working beside the new one's lets one take back the other's live write-off.
+leaves a late memo standing; a successor taking a write-off back on the head as it stands lets the
+dead collector's late keep land over the memo it reversed; a write-off kept without its residual or
+its statement leaves a memo unmatched or a written-off debt owed; and an older episode's collector
+working beside the new one's takes back the other's write-offs, each taking back the last, until the
+chain runs out of room (`withinBound`, on `write_off_none`, with no death). Without the watch the
+memos are still accounted for: the watch is what makes the collectors stop.
 
 ## Run
 
@@ -401,10 +415,12 @@ just formal-verify   # every registered entry, sandboxed by default: --network=n
                      #   as available memory and cores allow or FORMAL_JOBS, each container
                      #   held to FORMAL_MEMORY (default 3g)
 just formal-verify-host   # bare-metal fallback (no Podman; run-time hash guard)
+just formal-verify-slow   # the checks too slow for every run, sandboxed
 ```
 
 **The registered checks live in ONE place — `scripts/formal_checks.sh`** — which both the
-sandboxed gate and the host fallback source. Read that file for the current list; do not
+sandboxed gate and the host fallback source; the few too slow for every run live in
+`scripts/formal_checks_slow.sh`, which either gate runs with `FORMAL_REGISTRY` naming it. Read that file for the current list; do not
 re-list them here, because a second list is a list that drifts: two hand-lists let the host
 fallback run a subset and still print a green line a reader takes as equivalent to the
 sandboxed run.

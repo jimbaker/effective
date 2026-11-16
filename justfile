@@ -245,6 +245,10 @@ formal-verify:
 formal-verify-host:
     bash scripts/formal_verify.sh
 
+# The registered checks too slow for every run (scripts/formal_checks_slow.sh), sandboxed
+formal-verify-slow:
+    FORMAL_REGISTRY=scripts/formal_checks_slow.sh bash scripts/formal_verify_container.sh
+
 # --- test infrastructure (rootless Podman) ---
 
 # Start and bootstrap the digest-pinned test Postgres: role, db, Absurd schema, migrations

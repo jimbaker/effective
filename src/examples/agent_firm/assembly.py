@@ -140,6 +140,6 @@ def register(
     def supervisor(params: dict[str, Any], ctx: Any) -> Any:
         terms = Supervision.model_validate(params["supervision"])
         watched = params["obligation"], params["invoice"], params["remitted"]
-        return governed(ctx, str(ctx.task_id), lambda: collect(*watched, terms))
+        return governed(ctx, str(ctx.task_id), lambda: collect(*watched, terms, params["episode"]))
 
     return lambda run: gate(policies, run)

@@ -269,10 +269,10 @@ theorem bothF_refines (parts : List (FConfig S V)) :
       injection this with h
       exact h.symm
     by_cases hcol : collisionsF c = []
-    · simp only [hf, hcol, ne_eq, not_true_eq_false, if_false, Except.toOption, Option.map_some]
+    · simp only [hf, hcol, ne_eq, not_true_eq_false, ite_false, Except.toOption, Option.map_some]
       symm
       exact (bothN_eq_some _ _).2 ⟨pt, WF_lookupF.2 (collisionsF_nil.1 hcol)⟩
-    · simp only [hf, hcol, ne_eq, not_true_eq_false, not_false_eq_true, if_false, if_true,
+    · simp only [hf, hcol, ne_eq, not_true_eq_false, not_false_eq_true, ite_false, ite_true,
         Except.toOption, Option.map_none]
       symm
       cases hb : bothN (parts.map lookupF) with
@@ -281,7 +281,7 @@ theorem bothF_refines (parts : List (FConfig S V)) :
         have hw := ((bothN_eq_some _ d).1 hb).2
         rw [uniq d hb, WF_lookupF] at hw
         exact absurd (collisionsF_nil.2 hw) hcol
-  · simp only [hf, ne_eq, not_false_eq_true, if_true, Except.toOption, Option.map_none]
+  · simp only [hf, ne_eq, not_false_eq_true, ite_true, Except.toOption, Option.map_none]
     symm
     cases hb : bothN (parts.map lookupF) with
     | none => rfl
@@ -322,7 +322,7 @@ theorem overD_keeps {layer} {x y r : Option (Entry S V)} (h : overD admits layer
   rcases x with _ | ⟨sb, _ | ⟨vb, hb⟩⟩ <;> rcases y with _ | ⟨s₂, _ | ⟨v₂, h₂⟩⟩
   all_goals (try (by_cases ha : admits sb v₂ = true))
   all_goals (simp [overD, overAt, Except.toOption, *] at h)
-  all_goals (try subst h)
+  all_goals subst h
   all_goals rfl
 
 /-- `over` keeps the base's declarations and their schemas: a layer never declares, removes,
@@ -350,7 +350,7 @@ theorem overF_refines (layer : Layer) (base change : FConfig S V) :
   simp only [← hnames]
   by_cases hf : failsOf names (overAtF admits layer base change) = []
   · set c := pick names fun p => okSome (overAtF admits layer base change p)
-    simp only [hf, ne_eq, not_true_eq_false, if_false, Except.toOption, Option.map_some]
+    simp only [hf, ne_eq, not_true_eq_false, ite_false, Except.toOption, Option.map_some]
     symm
     rw [over_eq_some]
     intro p
@@ -359,7 +359,7 @@ theorem overF_refines (layer : Layer) (base change : FConfig S V) :
     · obtain ⟨x, hx⟩ := errOf_none.1 (failsOf_nil.1 hf p hp)
       simp [hp, hx, okSome_ok, Except.toOption]
     · simp [hp, off p hp, Except.toOption]
-  · simp only [hf, ne_eq, not_false_eq_true, if_true, Except.toOption, Option.map_none]
+  · simp only [hf, ne_eq, not_false_eq_true, ite_true, Except.toOption, Option.map_none]
     symm
     cases hb : over admits layer (lookupF base) (lookupF change) with
     | none => rfl
@@ -434,7 +434,7 @@ theorem bothD_typed {x y r : Option (Entry S V)} (hx : TypedAt admits x) (hy : T
   rcases x with _ | ⟨s₁, _ | ⟨v₁, h₁⟩⟩ <;> rcases y with _ | ⟨s₂, _ | ⟨v₂, h₂⟩⟩ <;>
     simp only [bothD, bothAt, bothE, Except.toOption, Except.map] at h <;>
     (repeat' split_ifs at h) <;> simp only [Option.some.injEq] at h <;>
-    (try subst h) <;> simp_all [TypedAt]
+    subst h <;> simp_all [TypedAt]
 
 /-- A defined `both` of well-typed parts is well-typed. -/
 theorem both_wellTyped {a b c : Config S V} (ha : WellTyped admits a) (hb : WellTyped admits b)
@@ -462,7 +462,7 @@ theorem overD_typed {layer} {x y r : Option (Entry S V)} (hx : TypedAt admits x)
   rcases x with _ | ⟨sb, _ | ⟨vb, hb⟩⟩ <;> rcases y with _ | ⟨s₂, _ | ⟨v₂, h₂⟩⟩
   all_goals (try (by_cases ha : admits sb v₂ = true))
   all_goals (simp [overD, overAt, Except.toOption, *] at h)
-  all_goals (try subst h)
+  all_goals subst h
   all_goals simp_all [TypedAt]
 
 /-- A defined `over` of a well-typed base is well-typed, whatever the change holds: each value
@@ -475,7 +475,7 @@ theorem within_wellTyped (head : Path) {c : Config S V} (hc : WellTyped admits c
     WellTyped admits (within head c) := by
   intro p
   by_cases hp : head <+: p
-  · simp only [within, hp, if_true]; exact hc _
+  · simp only [within, hp, ite_true]; exact hc _
   · simp [within, hp, TypedAt]
 
 theorem lift_isSome {f : Path → Option (Option (Entry S V))} :
