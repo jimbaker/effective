@@ -1,7 +1,10 @@
 """The live Odoo arm of the ERP port's tests: the pod `just odoo-up` starts, or a skip.
 
-`EFFECTIVE_REQUIRE_ODOO=1` turns the skip into a failure, so a lane that asks for Odoo cannot pass
-on a run that never reached it.
+A test that reaches the live Odoo carries the `odoo` marker, which `just test` leaves out and
+`just odoo-test` selects. The live arm shows that the scripted Odoo answers as Odoo does, and it is
+the one arm that runs `FENCE`'s text, so it runs when the adapter, the scripted Odoo or Odoo's
+version changes. A test that reaches it unmarked fails. `EFFECTIVE_REQUIRE_ODOO=1` turns the skip
+into a failure, so a lane that asks for Odoo cannot pass on a run that never reached it.
 """
 
 import os
@@ -14,6 +17,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
+from _tier import RUNNING
 
 from examples.agent_firm.ar import Round
 from examples.agent_firm.cases import SLA_CAP, Case
@@ -21,7 +25,7 @@ from examples.agent_firm.erp.odoo import OdooErp, Transport, XmlRpc, seed
 from examples.agent_firm.erp.port import Erp
 from examples.agent_firm.erp.scripted import READS, ScriptedOdoo
 
-ERPS = ["scripted", "odoo"]
+ERPS = ["scripted", pytest.param("odoo", marks=pytest.mark.odoo)]
 """The arms a test of the port runs on."""
 
 
@@ -36,6 +40,8 @@ def _connected() -> XmlRpc | str:
 
 
 def odoo() -> XmlRpc:
+    if not RUNNING.odoo:
+        pytest.fail("a test that reaches the live Odoo carries the `odoo` marker")
     match _connected():
         case XmlRpc() as transport:
             return transport
@@ -117,7 +123,8 @@ def durable_sweeps[P](positions: Sequence[P]) -> list[Any]:
     """The `(position, arm)` cases of a durable crash sweep: each position on the scripted arm,
     and the live arm once, `unbroken`, since `crashed` gives it no crash point to place."""
     scripted = [pytest.param(p, "scripted", id=f"{p}-scripted") for p in positions]
-    return [*scripted, pytest.param(positions[0], "odoo", id="unbroken-odoo")]
+    live = pytest.param(positions[0], "odoo", id="unbroken-odoo", marks=pytest.mark.odoo)
+    return [*scripted, live]
 
 
 def books(arm: str, cases: Sequence[Case]) -> Callable[[], Erp]:

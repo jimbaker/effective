@@ -24,7 +24,7 @@ exactly one lands; the other reads the chain again and is admitted against what 
 that loses the chain as many times as its `attempts` allow is `Contended`, and credits nothing.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, assert_never
 
 from pydantic import BaseModel, ConfigDict
@@ -92,11 +92,14 @@ class Credit(BaseModel):
     def digest(self) -> str:
         return content_digest(self.model_dump(mode="json"))
 
-    def row(self) -> LedgerRow:
+    def row(self, evidence: Mapping[str, str] | None = None) -> LedgerRow:
+        """The credit's ledger row, with `evidence` for whoever approves it: what the models
+        decided, which the credit's digest leaves out, since the contract decides the credit."""
         return LedgerRow(
             event_id=credit_of(self.customer, self.service, self.period, self.revision),
             kind=CREDIT,
             digest=self.digest,
+            **(evidence or {}),
             **self.model_dump(mode="json"),
         )
 
@@ -202,9 +205,12 @@ def proposed(
     )
 
 
-def committed(credit: Credit) -> Effect[Credit | StaleCredit]:
-    """Claim `credit`'s revision: it lands, or another credit holds it."""
-    held = yield from claim_ledger(credit.row())
+def committed(
+    credit: Credit, evidence: Mapping[str, str] | None = None
+) -> Effect[Credit | StaleCredit]:
+    """Claim `credit`'s revision, its row carrying `evidence`: it lands, or another credit holds
+    it."""
+    held = yield from claim_ledger(credit.row(evidence))
     if held.get("digest") == credit.digest:
         return credit
     return StaleCredit(tried=credit, held=_loaded(held))

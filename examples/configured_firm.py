@@ -84,8 +84,7 @@ def main_() -> None:
 
     section("command")
     print("$ python -m examples.agent_firm sla-cap")
-    # The approval binds the settlement it approves, which holds the claim's idempotency key, and
-    # that key is minted afresh each run, so its digest is elided here.
+    # The approval binds the credit row it approves by that row's digest, abbreviated here.
     print(re.sub(r"sha256-[0-9a-f]+", "sha256-…", runs["the critic"][0]), end="")
 
     section("composition")

@@ -5,11 +5,13 @@ the verdict. It applies the theory of the firm (Coase, 1937): coordination that 
 commitments someone must answer for, cost less under authority than negotiated one exchange at a
 time, so the firm assigns roles, binds each approval to its effect, and keeps a record every run
 answers to. Its worked example is an accounts-receivable firm, `src/examples/agent_firm/`: a
-customer pays short of an invoice, and the firm explains the gap, has an outside critic check
-the explanation against the contract, parks the settlement for an approver other than its
-proposer, and settles the case by saga through an ERP port. `uv run python -m
-examples.agent_firm sla-cap` runs one case; the module docstring has the others. `uv run python -m
-examples.agent_firm.gaps` runs a control the firm holds beside one it lacks.
+customer pays short of an invoice, and the firm applies the payment, records what is still owed,
+has its model explain the gap and an outside critic check it against the contract, posts the
+credit the contract grants once a ruler other than its proposer approves it, and supervises the
+rest (`settle_cash`, ADR-0029). `uv run python -m examples.agent_firm sla-cap` runs one case
+through the firm's tasks (`assembly.py`); the module docstring has the others. `uv run python -m
+examples.agent_firm.gaps` runs two controls the firm holds. The round-based sections below
+describe the `ar.settle` library and its saga.
 
 ## The composition
 
@@ -24,7 +26,7 @@ examples.agent_firm.gaps` runs a control the firm holds beside one it lacks.
 | authorize | a `govern` policy parking the claim on any case that breaks an invariant, a $0 credit included, until an approver the host names, other than its proposer, approves it; the ask names the credit and the deduction and binds the digest of the terms row, which carries the digest of the settlement's plan, and the ruling names that digest, so a credit nobody approved holds no round and a plan nobody approved runs no leg (ADR-0028); each ask and each ruling is a ledger row, paired by pass | `resolve.py` |
 | act | `saga` over the legs built from the settlement's plan, which is data: compensable legs, at most one pivot, then retriable legs, checked at construction; a retriable leg is a `fixpoint` under `retry:{leg}`, one level per attempt, which a grantor may extend | `saga.py`, `ar.py` |
 | end | how the settlement ended, appended to the ledger once its saga does: completed, compensated or unlanded; a round after the first opens only once the round before it ended compensated | `ar.py` |
-| settle the books | `firm`: a `fixpoint` under `firm:{books}` whose passes advance every open case concurrently by what the ledger says of its rounds, until two passes leave the same cases open in the same rounds for the same reasons, none of them unlanded or compensated, or the pass budget runs out (ADR-0027) | `firm.py` |
+| settle the books | `firm`: a `fixpoint` under `firm:{books}` whose passes advance every open case concurrently by its settlement's records (`settle_cash`), until two passes agree and no open case is one a later pass can move, or the pass budget runs out (ADR-0027, ADR-0029 §6 and §7) | `firm.py` |
 
 | leg | kind | ERP op or tool | undone by |
 |---|---|---|---|
@@ -122,67 +124,56 @@ reaches the ERP under the key it was first sent with.
 
 ## The firm settles to a fixpoint
 
-A case's state is the ledger's, so a pass reads it round by round and acts on what it finds.
+A case's state is its settlement's records (`settle_cash`, ADR-0029 §2), so a pass reads them and
+acts on what it finds; the round-based records of `ar.settle` are the library's own.
 
-| the ledger says of the case | the pass | the case is |
+| the settlement's records say | the pass | the case is |
 |---|---|---|
-| its latest round completed | does nothing | closed |
-| a round claimed and not ended | does nothing | open, in flight |
-| its latest round ended unlanded | continues the leg that did not land, under the round's keys, as a numbered continuation | as the leg ends |
-| its latest round compensated | resolves the case in the next round | as resolved |
-| no claim of its first open round | reads the invoice's statement, and resolves the case there unless the invoice owes nothing | as resolved |
+| not opened, the invoice owing nothing | settles nothing | closed, paid |
+| not opened | settles it: the cash, the obligation, the models' decision, the credit | as it ends |
+| ended | reads the ending | closed with its obligation, or the firm's dissent |
+| an attempt another run holds, not ended | does nothing | open, in flight |
+| the last attempt stopped or contended, within the bound | opens the next attempt | as it ends |
+| the credit unposted, its posting undone | posts the same credit again, deciding nothing | as it ends |
+| the credit unposted, another run posting | does nothing | open, in flight |
 
-A settled case can still owe, since a credit smaller than the deduction leaves the rest reminded,
-so the books cannot say whether the firm is done with a case; the statement says what the firm did
-not do, such as a second payment. A denied case stays open and the next pass asks nobody; only
-the approval's refusal of the round's claim, on a ruler's word, is a denial, and it names the ruler. `Converged` with open cases is the firm's
-dissent, each open case stopped, denied or in flight; the firm passes again while a case is
-unlanded or compensated, and answers `Unconverged` when the budget runs out first. Two runs of the
-firm, the first converged with every case closed, equal one in the books and in what the customer
-is told; they differ in
-the reads each records.
+A closed case names its invoice's obligation: its state, what it still owes and the supervisor of
+its episode, so Bob's case closes with $18,000 open with accounts receivable. A denied settlement,
+and one stopped or contended at every attempt, has ended and stays open as the firm's dissent; the
+next pass reads its ending and asks nobody.
 
-A pass maps the open cases $B_n$, each with its round and why it is open, to $B_{n+1}$. The firm
-stops when a pass changes nothing and no open case is unlanded or compensated, the two endings the
-next pass is certain to act on:
+A pass maps the books $B_n$, each case's disposition, to $B_{n+1}$. The firm stops when a pass
+changes nothing and no open case is one the run can still advance, a stopped, contended or
+unposted settlement that has not ended:
 
 ```math
-\mathrm{settled}(B_n, B_{n+1}) \iff B_{n+1} = B_n \;\land\; \forall o \in B_{n+1}.\ \mathrm{last}(o) \notin \{\mathsf{unlanded}, \mathsf{compensated}\}
+\mathrm{settled}(B_n, B_{n+1}) \iff B_{n+1} = B_n \;\land\; \forall o \in \mathrm{open}(B_{n+1}).\ \mathrm{ended}(o) \lor \mathrm{last}(o) \notin \{\mathsf{stopped}, \mathsf{contended}, \mathsf{unposted}\}
 ```
 
-Stopping is two passes agreeing, and a later pass can still change a case it leaves open: a stopped
-case is asked again on every pass, so a usable answer closes it, and a case in flight follows its
-holder (`test_a_case_the_firm_left_stopped_closes_on_a_later_pass`,
-`test_a_case_in_flight_follows_its_holders_ending`). The budget bounds the number of passes; a pass
-that waits on an approval waits as long as the approver does.
-
-A settlement that raises, as a rejected undo does, appends no ending, so its round reads as claimed
-and the case as in flight on every later pass, and the firm's run over the books fails with it.
+A case in flight is another run's to advance, so the firm converges with it open, and a later run
+reads how its holder ended it. `Unconverged` means the pass budget ended before two passes
+agreed, as it does for a posting undone at every pass. A second run of a converged firm credits nothing
+again and asks nobody; two runs of one case gathered, in every schedule within one switch, and one
+run crashed at every op each leave the books as one run does
+(`tests/test_agent_firm_fixpoint.py`).
 
 ```mermaid
 stateDiagram-v2
-    [*] --> unclaimed
-    unclaimed --> closed: owes nothing
-    unclaimed --> stopped: no proposal
-    unclaimed --> denied: refused
-    unclaimed --> completed: settled
-    unclaimed --> compensated: rejected
-    unclaimed --> unlanded: ran out
-    unclaimed --> inflight: held
-    compensated --> unclaimed: next round
-    unlanded --> completed: continued
-    unlanded --> unlanded: ran out again
-    inflight --> inflight: holder open
-    inflight --> closed: holder completed
-    inflight --> unclaimed: holder compensated
-    inflight --> unlanded: holder unlanded
-    completed --> closed
-    stopped --> unclaimed: next pass
+    [*] --> unopened
+    unopened --> closed: owes nothing
+    unopened --> attempt: settles
+    attempt --> closed: settled, already granted, exhausted
+    attempt --> denied: refused
+    attempt --> stopped: no usable decision
+    attempt --> contended: chain held
+    attempt --> unposted: posting undone
+    attempt --> inflight: another run holds it
+    stopped --> attempt: next pass, within the bound
+    contended --> attempt: next pass, within the bound
+    unposted --> attempt: next pass posts it
+    inflight --> attempt: holder ended the attempt
     denied --> denied: asks nobody
 ```
-
-A held round follows its holder's ending: a completed one closes the case, a compensated one
-sends it to the next round, and an unlanded one is continued by the pass that finds it.
 
 ## Knowledge and the factors
 
@@ -284,10 +275,10 @@ protocol.
 | approved as proposed | the attempt resumed after the approval replays the recorded proposal and review, and asks no model | `tests/test_agent_firm_resolve.py` |
 | rejection unwinds | a rejected notice unapplies the memo and the payment, then reverses the memo, every entry posted and matched | `tests/test_agent_firm_saga.py` |
 | each apply once | an apply sent by an attempt whose lease expired lands nothing after the compensation that undid it, for the payment and the memo; each undo names the apply it releases, and an earlier round's undo leaves a match a later round holds. `formal/quint/erp_claim.qnt` checks the protocol over every interleaving of two attempts in each of two rounds; the books hold wherever a first attempt's lease expires and wherever its held op lands, on both engines | `tests/test_agent_firm_stale_apply.py`, `tests/test_agent_firm_erp_port.py` |
-| credit within the shortfall | a settlement refuses a credit its payment's shortfall does not absorb, in whole cents from $0 to the shortfall, before anything is claimed or applied; the firm's proposal is held to the same rule | `tests/test_agent_firm_resolve.py` |
+| credit within the shortfall | a settlement refuses a credit its payment's shortfall does not absorb, in whole cents from $0 to the shortfall, before anything is claimed or applied; the firm's proposal is held to the same rule | `tests/test_agent_firm_rounds.py`, `tests/test_agent_firm_resolve.py` |
 | no step without its undo | a saga whose order cannot be compensated is refused before it runs | `tests/test_agent_firm_saga.py` |
 | closed-period reversal handling | a reversal whose period locked posts in the open period | `tests/test_agent_firm_saga.py` |
-| no duplicate settlement | a case resolved twice in one round settles once, in sequence or gathered, and a second settlement of the round makes no ERP call, whichever claims first, in every schedule of their ops within two switches and every crash at one; a second credit is superseded and does nothing; a denied or unanswered credit holds no round; a round starts only once the round before it has ended | `tests/test_agent_firm_resolve.py`, `tests/test_agent_firm_saga.py` |
+| no duplicate settlement | a case resolved twice in one round settles once, in sequence or gathered, and a second settlement of the round makes no ERP call, whichever claims first, in every schedule of their ops within two switches and every crash at one; a second credit is superseded and does nothing; a denied or unanswered credit holds no round; a round starts only once the round before it has ended | `tests/test_agent_firm_rounds.py`, `tests/test_agent_firm_resolve.py`, `tests/test_agent_firm_saga.py` |
 | the books settle | the firm settles the canonical cases in two passes, three when a proposal stops once; a case stopped every time, or denied, stays open beside its settling siblings; a completed case is not credited again, a compensated one settles in the next round, and an unlanded one continues its round | `tests/test_agent_firm_fixpoint.py` |
 | twice is once | two runs of the firm, the first converged with every case closed, equal one in the books and the customer's notices: the canonical firm run twice, two runs of one case in every schedule within one switch, and one run crashed at every op | `tests/test_agent_firm_fixpoint.py` |
 | admitted case | a run reads the case its manifest admitted, on every attempt and every replay | `tests/test_agent_firm_resolve.py` |

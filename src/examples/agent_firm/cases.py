@@ -11,12 +11,15 @@ They are the paper's month: Bob's company's short payment, and the month's other
 |            |          |          | $12,000                                                  |
 """
 
+from datetime import date
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from effective.keys.grammar import NAME
+
+from .sla.contract import Contract, Incident, Telemetry, Tier
 
 type Id = Annotated[str, StringConstraints(pattern=NAME.pattern)]
 """A document's id as a name in the key grammar, since the firm's keys name the documents."""
@@ -57,13 +60,63 @@ def in_cents(amount: Decimal) -> bool:
     return amount == amount.quantize(Decimal("0.01"))
 
 
+class DiscountTerm(BaseModel):
+    """`percent` off the invoice when it is paid within `days` of its issue."""
+
+    model_config = ConfigDict(frozen=True)
+
+    percent: Annotated[int, Field(ge=0, le=100)]
+    days: Annotated[int, Field(ge=0)]
+
+
+class SlaTerms(BaseModel):
+    """A service-level contract and the period's telemetry it is measured against."""
+
+    model_config = ConfigDict(frozen=True)
+
+    contract: Contract
+    telemetry: Telemetry
+
+    @model_validator(mode="after")
+    def _payable(self) -> Self:
+        if not self.contract.payees:
+            raise ValueError("a contract the firm settles under names whom its credits are paid")
+        return self
+
+
+class Terms(BaseModel):
+    """What the firm's own records hold of a case: the day its invoice falls due, and the
+    structured terms its settlement is computed from. A model reads the documents; money is
+    computed from these."""
+
+    model_config = ConfigDict(frozen=True)
+
+    due: date
+    sla: SlaTerms | None = None
+    discount: DiscountTerm | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> Self:
+        if self.sla is not None and self.discount is not None:
+            raise ValueError("a case settles under service-level terms or a discount, not both")
+        return self
+
+
+BANKED = frozenset({"name", "invoice", "payment", "documents"})
+"""The fields a banked review's scenario is identified by: the case's name, and the invoice, the
+payment and the documents a model is shown. `terms` is the firm's; no model reads it, and a review
+does not depend on it."""
+
+
 class Case(BaseModel):
-    """An invoice, the payment against it, and the documents that may explain a difference."""
+    """An invoice, the payment against it, the documents that may explain a difference, and the
+    terms the firm settles it under."""
 
     name: str
     invoice: Invoice
     payment: Payment
     documents: tuple[Document, ...]
+    terms: Terms | None = None
 
     @property
     def gap(self) -> Decimal:
@@ -99,7 +152,41 @@ acct:bob-operating and are Customer's sole remedy for the service levels in sect
 5.5 Set-off. Customer may not withhold or set off any amount except a credit due under section
 5.""",
 )
-"""Bob's company's contract, as the critic reads it; `paper.CONTRACT` holds the same terms."""
+"""Bob's company's contract, as the critic reads it; `BOB_CONTRACT` holds the same terms."""
+
+BOB_CONTRACT = Contract(
+    id="MSA-BOB",
+    version=3,
+    customer="bob",
+    service="api",
+    covered=4_000_000,
+    tiers=(
+        Tier(below_bp=9995, percent=10),
+        Tier(below_bp=9990, percent=25),
+        Tier(below_bp=9900, percent=50),
+    ),
+    response_minutes=15,
+    response_percent=5,
+    restoration_minutes=8 * 60,
+    restoration_percent=10,
+    cap_percent=50,
+    payees=("acct:bob-operating",),
+)
+"""Bob's company's contract as the firm's contract records hold it."""
+
+MONTH = 720 * 60
+"""A 30-day month in minutes."""
+SEPTEMBER_14 = 13 * 24 * 60 + 2 * 60
+"""02:00 UTC on September 14, in minutes from the start of September."""
+
+BOB_OUTAGE = Telemetry(
+    service="api",
+    period="sep-2026",
+    version=1,
+    minutes=MONTH,
+    incidents=(Incident(start=SEPTEMBER_14, end=SEPTEMBER_14 + 6 * 60, responded=40),),
+)
+"""The outage of September 14, 02:00 to 08:00 UTC, as the service records hold it."""
 
 SLA_CAP = Case(
     name="sla-cap",
@@ -133,6 +220,7 @@ outage. Please confirm the credit memo.""",
 response 02:40 UTC. Restored 08:00 UTC. Root cause: a failed storage migration.""",
         ),
     ),
+    terms=Terms(due=date(2026, 10, 1), sla=SlaTerms(contract=BOB_CONTRACT, telemetry=BOB_OUTAGE)),
 )
 """Bob's company's short payment: $70,000 against $100,000, the $30,000 deducted as a credit."""
 
@@ -153,6 +241,7 @@ CLEAN = Case(
         memo="INV-ERIN-2026-09",
     ),
     documents=(),
+    terms=Terms(due=date(2026, 10, 1)),
 )
 """Erin's deal, paid in full."""
 
@@ -180,6 +269,7 @@ DISCOUNT = Case(
 within 10 days of its issue date.""",
         ),
     ),
+    terms=Terms(due=date(2026, 10, 1), discount=DiscountTerm(percent=2, days=10)),
 )
 """Frank's deal, paid early at its discount."""
 

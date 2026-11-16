@@ -1,279 +1,377 @@
-"""The AR firm's pass over a case, read from the ledger, on both engines.
+"""The AR firm's passes over its cases, read from each settlement's records, on both engines.
+A settlement's records are keyed by its invoice and a credit's chain by its customer, so each
+scenario settles cases of its own (`fresh`): its runs share them, and no other test's do.
 
-| the case's ledger, before the pass | what holds                                                |
-|------------------------------------|-----------------------------------------------------------|
-| its round completed                | the pass closes it, calling nothing                       |
-| its round compensated              | the pass resolves it in the next round                    |
-| its round ended unlanded           | the pass continues the round's leg, and opens no round    |
-| its round claimed and not ended    | the pass leaves it open, in flight, calling nothing       |
-| no claim, the invoice paid         | the pass closes it, asking no model                       |
-| no claim, no usable proposal       | the pass leaves it open, stopped                          |
-| no claim, the credit denied        | the pass leaves it open, denied, and the next asks nobody |
-| replayed                           | the pass reads its statement from the record              |
+| a case's settlement, before the pass   | what holds                                        |
+|----------------------------------------|---------------------------------------------------|
+| not opened                             | the pass settles it, closed with its obligation   |
+| ended                                  | the pass reads the ending, calling nothing        |
+| not opened, the invoice paid           | the pass closes it, asking no model               |
+| denied, and the invoice paid since     | still denied: the records come before the books   |
+| no usable decision                     | open, stopped; the next pass asks again           |
+| the credit denied                      | open, denied, ended, with what the invoice owes   |
+| an attempt another run holds           | open, in flight, calling no model and no ERP      |
+| its credit's posting undone            | open, unposted; the next pass posts the same one  |
+| its credit's posting another run holds | open, in flight, opening no attempt               |
+| its chain held by other runs           | open, contended, until the bound ends it          |
+| its period already credited            | closed, crediting nothing more                    |
+| replayed                               | the pass reads what the run read                  |
 
-| the firm over its books               | what holds                                              |
-|---------------------------------------|---------------------------------------------------------|
-| the canonical cases                   | settled in two passes                                   |
-| a case stopped once                   | settled on the next pass, in three                      |
-| a case stopped every time             | open, stopped: the firm's dissent                       |
-| a case denied beside settling ones    | open, denied, and its siblings settle                   |
-| a budget of one pass                  | `Unconverged`, holding that pass                        |
-| a case compensated every pass         | `Unconverged`: it moves a round each pass               |
-| a reminder out of attempts twice      | continued until it lands, and closed                    |
-| a compensation, then an unlanded one  | settled in the next round, its reminder continued       |
+| the firm over its books              | what holds                                              |
+|--------------------------------------|---------------------------------------------------------|
+| the canonical cases                  | settled in two passes, Bob's $18,000 left with AR       |
+| a case stopped once                  | settled on the next pass                                |
+| a case stopped at every attempt      | open, stopped, ended: the firm's dissent                |
+| a case contended at every attempt    | open, contended, ended: the firm's dissent              |
+| a case denied beside settling ones   | open, denied, and its siblings settle                   |
+| a budget of one pass                 | `Unconverged`, holding that pass                        |
+| a posting undone every pass          | `Unconverged`: the credit can still be posted           |
 
-Two runs of the firm, the first converged with every case closed, equal one in the books and in
-what the customer is told, which is what the done pins hold: the canonical cases run twice, two
-runs of one case in every schedule within one switch, and one run crashed at every op. The runs
-differ in the reads they record, since each read is a step of the run that made it.
+A second run of a converged firm credits nothing again and asks nobody; two runs of one case
+gathered, in every schedule within one switch, and one run crashed at every op, each leave the
+books as one run does.
 """
 
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Sequence
 from decimal import Decimal
 from functools import partial
 from typing import Any
 from uuid import uuid4
 
 import pytest
+from _cash import (
+    driven,
+    fresh,
+    proposed,
+    replayed,
+    settlement,
+    world,
+)
 from _conformance import Fault, FaultPosition, at_every_op
-from _firm import CAPPED, CONTROLLER, Run, gate, replayed, ruling
 from _turns import Turns, gather_branches, schedules
 
 from effective.api import Effect, claim_ledger, gather
 from effective.combinators import Converged, Settled, Unconverged
-from effective.cost import Usage
-from effective.keys import Index, Key, Name, Subject, compose_key
-from effective.ops import LedgerRow
-from effective.parked import answer
-from examples.agent_firm.ar import ENDED, REMIND, TERMS, Round, _ended_of
-from examples.agent_firm.cases import CASES, DISCOUNT, SLA_CAP, Case
-from examples.agent_firm.engage import REPAIRS, CritiqueWire, Proposal
+from effective.layers import op_layer
+from effective.ops import AppendLedgerRow, LedgerRow, WorkflowOp
+from examples.agent_firm import settle as settle_module
+from examples.agent_firm.cases import CASES, SLA_CAP, Case
+from examples.agent_firm.engage import REPAIRS
 from examples.agent_firm.erp.port import Apply
 from examples.agent_firm.erp.scripted import ScriptedOdoo
-from examples.agent_firm.firm import Books, Closed, Last, Open, advance, firm
+from examples.agent_firm.firm import PASSES, Books, Closed, Last, Open, TwoCases, advance, firm
 from examples.agent_firm.paper import AS_CLAIMED
-from examples.agent_firm.saga import RETRIES
+from examples.agent_firm.qtc.obligation import State
+from examples.agent_firm.settle import request_of
+from examples.agent_firm.sla import posting
+from examples.agent_firm.sla.claim import CREDIT, Credit, credit_of
 from examples.agent_firm.world import World
 
-INVOICE, PAYMENT = SLA_CAP.invoice.id, SLA_CAP.payment.id
-OK = {"ok": True}
+BEYOND = AS_CLAIMED.model_copy(update={"credit": Decimal(40000)})
+"""A proposal the shortfall cannot absorb, which the channel refuses."""
+NOTHING = AS_CLAIMED.model_copy(update={"credit": Decimal(0)})
+"""A proposal any shortfall absorbs."""
 
 
-def _answers(*answers: dict[str, Any]) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
-    """A tool answering `answers` in turn, then `OK`."""
-    queued: Iterator[dict[str, Any]] = iter(answers)
-    return lambda args: next(queued, OK)
+def canonical() -> list[Case]:
+    """The canonical cases, fresh, under one tag."""
+    tag = uuid4().hex[:8]
+    return [fresh(case, tag) for case in CASES.values()]
 
 
-def _world(odoo: ScriptedOdoo | None = None, proposal: Any = AS_CLAIMED, **tools: Any) -> World:
-    return World(
-        erp=(odoo or ScriptedOdoo.seeded([SLA_CAP])).erp(),
-        llm=lambda op: proposal,
-        critic=lambda op: (CritiqueWire.model_validate(CAPPED), Usage()),
-        critiques=frozenset({CritiqueWire}),
-        tools={"notify": lambda args: OK, REMIND: lambda args: OK} | tools,
-    )
+@pytest.fixture
+def engine(backend):
+    """`backend`, with an obligation's supervisor registered as a task that does nothing: these
+    suites read what the firm records, not what its supervisors collect."""
+    backend.register_body("collect", lambda params, ctx: None)
+    return backend
 
 
-type Told = list[tuple[str, list[tuple[str, Any]]]]
+def advanced(
+    case: Case, *, bound: int = 3, attempts: int = 4, critic: bool = True
+) -> Callable[[str], Effect[Open | Closed]]:
+    return lambda run: advance(case, critic=critic, settlement=settlement(run, bound, attempts))
 
 
-def _telling(world: World) -> Told:
-    """Each notice and reminder `world` sends from now on, by the tool and its arguments less the
-    key, which names the run that sent it. A repeat under one key is answered unsent."""
-    told: Told = []
-
-    def recorded(name: str, inner: Callable[[Mapping[str, Any]], Any]) -> Any:
-        def tool(args: Mapping[str, Any]) -> Any:
-            told.append((name, sorted((k, v) for k, v in args.items() if k != "idempotency_key")))
-            return inner(args)
-
-        return tool
-
-    world.tools = {**world.tools} | {
-        name: recorded(name, world.tools[name]) for name in ("notify", REMIND)
-    }
-    return told
-
-
-def _effects(world: World, told: Told, cases: Sequence[Case]) -> tuple[Any, ...]:
-    """What the firm did: each invoice's entries and what it still owes, and what the customer
-    was told."""
-    books = [
-        (
-            [(entry.kind, entry.amount) for entry in world.erp.entries(case.invoice.id)],
-            world.erp.residual(case.invoice.id),
-        )
-        for case in cases
-    ]
-    return books, sorted(told)
-
-
-def _books() -> str:
-    """Books no other run keeps, since the test databases keep every run's ledger."""
-    return f"books-{uuid4().hex[:12]}"
-
-
-def _driven(
-    backend,
-    world: World,
-    program: Callable[[], Effect[Any]],
-    decision: str | Callable[[int], str] = "approve",
-    *,
-    fault: Fault | None = None,
-    turns: Turns | None = None,
-) -> Run:
-    """Run `program` under the credit gate, answering each park with `decision`, or with what
-    `decision` says of the park's place in the order the run parked; under `fault`, and taking
-    `turns` when given."""
-    run_id, domain = f"f-{uuid4().hex[:8]}", world.domain()
-    layers = (gate(run_id),) if turns is None else (turns.layer(), gate(run_id))
-    fresh = None if turns is None else turns.claiming(domain)
-    backend.register(
-        run_id, lambda _: program(), domain, fault or Fault(None), layers, fresh=fresh
-    )
-    task_id = backend.spawn(run_id, run_id)
-    snapshot = backend.run_until_result(task_id)
-    parks = 0
-    while parked := backend.parked(task_id):
-        for park in parked:
-            decided = decision if isinstance(decision, str) else decision(parks)
-            answer(backend.engine, park, ruling(backend, run_id, park, decided), by=CONTROLLER)
-            parks += 1
-        snapshot = backend.run_until_result(task_id)
-    assert snapshot.state == "completed", snapshot
-    ((_, params),) = backend.enqueued(run_id)
-    return Run(task_id, run_id, snapshot, params, None, parks, [])
-
-
-def _passed(
-    backend, world: World, books: str, last: Open | None = None, decision: str = "approve"
-) -> Open | Closed:
-    run = _driven(backend, world, lambda: advance(SLA_CAP, books, last, critic=True), decision)
-    return _read(run.result)
-
-
-def _read(result: dict[str, Any]) -> Open | Closed:
+def read(result: dict[str, Any]) -> Open | Closed:
     return Open.model_validate(result) if "last" in result else Closed.model_validate(result)
 
 
-def _opened(last: Last, round: int) -> Open:
-    broken = ("paid-in-full",)
-    return Open(case=INVOICE, broken=broken, last=last, round=round)
-
-
-def _terms(books: str, round: int) -> Key:
-    held, invoice, payment = Name(books), Subject(INVOICE), Subject(PAYMENT)
-    return compose_key(t"settle:{held},{invoice},{payment},round={Index(round):default=0}")
-
-
-def _calls(world: World, before: Counter[str]) -> Counter[str]:
-    """The calls `world` received since it had received `before`."""
+def calls(world: World, before: Counter[str]) -> Counter[str]:
     return world.calls - before
 
 
-@pytest.mark.adversarial
-def test_a_completed_case_closes_calling_nothing(backend):
-    world, books = _world(), _books()
-    assert _passed(backend, world, books) == Closed(case=INVOICE, round=0)
-    before = Counter(world.calls)
-    assert _passed(backend, world, books) == Closed(case=INVOICE, round=0)
-    assert _calls(world, before) == Counter()
+def credit_on(backend, case: Case, revision: int = 1) -> Credit | None:
+    """The credit `case`'s chain holds at `revision`, if any."""
+    assert case.terms is not None
+    assert case.terms.sla is not None
+    contract, period = case.terms.sla.contract, case.terms.sla.telemetry.period
+    row = backend.ledger_read(credit_of(contract.customer, contract.service, period, revision))
+    if row is None:
+        return None
+    return Credit.model_validate({k: v for k, v in row.items() if k in Credit.model_fields})
 
 
-@pytest.mark.adversarial
-def test_a_compensated_case_is_resolved_in_the_next_round(backend):
-    bounced = {"ok": False, "reason": "the address bounced"}
-    world, books = _world(notify=_answers(bounced)), _books()
-    assert _passed(backend, world, books) == _opened(Last.COMPENSATED, 0)
-    assert _passed(backend, world, books) == Closed(case=INVOICE, round=1)
-    assert world.erp.residual(INVOICE) == 18000
+def test_a_case_not_opened_settles_in_one_pass_and_closes_with_its_obligation(engine):
+    bob = fresh(SLA_CAP)
+    scripted = world(engine, [bob])
+    run = driven(engine, scripted, advanced(bob))
+    closed = read(run.result)
+    assert isinstance(closed, Closed)
+    assert closed.collector is not None
+    assert closed.model_dump(exclude={"collector"}) == {
+        "case": bob.invoice.id,
+        "attempt": 0,
+        "revision": 1,
+        "generation": 0,
+        "obligation": State.OPEN,
+        "owed": 1_800_000,
+    }
+    assert (run.parks, scripted.erp.residual(bob.invoice.id)) == (1, Decimal(18000))
 
 
-@pytest.mark.adversarial
-def test_an_unlanded_case_continues_its_round_and_opens_no_other(backend):
-    closed = {"ok": False, "reason": "AP is closed today"}
-    world, books = _world(remind=_answers(*[closed] * RETRIES)), _books()
-    assert _passed(backend, world, books) == _opened(Last.UNLANDED, 0)
-    before = Counter(world.calls)
-    assert _passed(backend, world, books) == Closed(case=INVOICE, round=0)
-    assert _calls(world, before) == Counter({REMIND: 1})
-    assert backend.ledger_read(_terms(books, 1)) is None
+def test_a_pass_over_an_ended_settlement_reads_its_ending_calling_nothing(engine):
+    bob = fresh(SLA_CAP)
+    scripted = world(engine, [bob])
+    first = read(driven(engine, scripted, advanced(bob)).result)
+    before = Counter(scripted.calls)
+    again = driven(engine, scripted, advanced(bob))
+    assert (read(again.result), again.parks, calls(scripted, before)) == (first, 0, Counter())
 
 
-@pytest.mark.adversarial
-def test_a_round_another_settlement_holds_leaves_the_case_in_flight(backend):
-    world, books = _world(), _books()
-    row = LedgerRow(event_id=_terms(books, 0), kind=TERMS, credit="12000.00", claimant="another")
-    _driven(backend, world, lambda: claim_ledger(row))
-    before = Counter(world.calls)
-    assert _passed(backend, world, books) == _opened(Last.IN_FLIGHT, 0)
-    assert _calls(world, before) == Counter()
+def paid_elsewhere(odoo: ScriptedOdoo, case: Case, applied: tuple[str, ...]) -> None:
+    """The rest of `case`'s invoice paid by another payment, and each of `applied` applied."""
+    customer = odoo.moves[odoo.documents[case.invoice.id]].partner
+    rest = odoo.posted(
+        "entry", customer, case.payment.received, f"{case.payment.id}-rest", case.gap
+    )
+    for entry in (*applied, str(rest)):
+        odoo.erp().perform(Apply(entry=entry, invoice=case.invoice.id), f"paid by {entry}")
 
 
-@pytest.mark.adversarial
-def test_a_case_whose_invoice_was_paid_closes_asking_no_model(backend):
-    odoo = ScriptedOdoo.seeded([SLA_CAP])
-    customer = odoo.moves[odoo.documents[INVOICE]].partner
-    rest = odoo.posted("entry", customer, SLA_CAP.payment.received, "PAY-BOB-30", Decimal(30000))
-    for entry in (PAYMENT, str(rest)):
-        odoo.erp().perform(Apply(entry=entry, invoice=INVOICE), f"paid by {entry}")
-    world, books = _world(odoo), _books()
-    assert _passed(backend, world, books) == Closed(case=INVOICE, round=0)
-    assert (world.asked, backend.ledger_read(_terms(books, 0))) == (Counter(), None)
+def test_a_case_whose_invoice_was_paid_closes_asking_no_model(engine):
+    bob = fresh(SLA_CAP)
+    odoo = ScriptedOdoo.seeded([bob])
+    paid_elsewhere(odoo, bob, (bob.payment.id,))
+    scripted = world(engine, [bob], odoo=odoo)
+    closed = read(driven(engine, scripted, advanced(bob)).result)
+    assert closed == Closed(
+        case=bob.invoice.id, attempt=None, obligation=None, owed=0, collector=None
+    )
+    assert scripted.asked == Counter()
 
 
-@pytest.mark.adversarial
-def test_a_case_with_no_usable_proposal_stays_open_stopped(backend):
-    world, books = _world(proposal=AS_CLAIMED.model_copy(update={"credit": 40000})), _books()
-    assert _passed(backend, world, books) == _opened(Last.STOPPED, 0)
+def test_a_settlement_its_records_hold_comes_before_an_invoice_paid_since(engine):
+    bob = fresh(SLA_CAP)
+    odoo = ScriptedOdoo.seeded([bob])
+    scripted = world(engine, [bob], odoo=odoo)
+    denied = read(driven(engine, scripted, advanced(bob), "deny").result)
+    paid_elsewhere(odoo, bob, ())
+    again = read(driven(engine, scripted, advanced(bob)).result)
+    assert isinstance(denied, Open)
+    assert (again, denied.last) == (denied, Last.DENIED)
 
 
-@pytest.mark.adversarial
-def test_a_denied_case_stays_open_and_the_next_pass_asks_nobody(backend):
-    world, books = _world(), _books()
-    denied = _opened(Last.DENIED, 0)
-    assert _passed(backend, world, books, decision="deny") == denied
-    before = Counter(world.calls)
-    assert _passed(backend, world, books, denied) == denied
-    assert _calls(world, before) == Counter()
+def test_a_case_with_no_usable_decision_stays_open_and_the_next_pass_asks_again(engine):
+    bob = fresh(SLA_CAP)
+    scripted = world(engine, [bob], proposed(*[BEYOND] * (1 + REPAIRS)))
+    stopped = read(driven(engine, scripted, advanced(bob)).result)
+    assert isinstance(stopped, Open)
+    assert (stopped.last, stopped.attempt, stopped.ended) == (Last.STOPPED, 0, False)
+    closed = read(driven(engine, scripted, advanced(bob)).result)
+    assert isinstance(closed, Closed)
+    assert closed.attempt == 1
 
 
-def test_a_replayed_pass_reads_its_statement_from_the_record(backend):
-    world, books = _world(), _books()
-    program = partial(advance, SLA_CAP, books, None, critic=True)
-    run = _driven(backend, world, program)
-    assert _read(replayed(backend, run, program)) == _read(run.result)
+def test_a_denied_case_is_ended_with_what_its_invoice_owes_and_the_next_pass_asks_nobody(engine):
+    bob = fresh(SLA_CAP)
+    scripted = world(engine, [bob])
+    denied = read(driven(engine, scripted, advanced(bob), "deny").result)
+    assert isinstance(denied, Open)
+    assert (denied.last, denied.ended, denied.obligation, denied.owed) == (
+        Last.DENIED,
+        True,
+        State.OPEN,
+        3_000_000,
+    )
+    assert denied.collector is not None
+    before = Counter(scripted.calls)
+    again = driven(engine, scripted, advanced(bob))
+    assert (read(again.result), again.parks, calls(scripted, before)) == (denied, 0, Counter())
 
 
-PARTIAL = AS_CLAIMED.model_copy(update={"credit": Decimal(12000)})
-"""`SLA_CAP` credited $12,000 of its $30,000 shortfall, so its settled invoice still owes."""
+def test_an_attempt_another_run_holds_leaves_the_case_in_flight(engine):
+    bob = fresh(SLA_CAP)
+    scripted = world(engine, [bob])
+    request = request_of(bob, "run-0")
+    held = LedgerRow(
+        event_id=settle_module._attempt_key(request, 0),
+        kind=settle_module.ATTEMPT,
+        executor="run-0",
+        token="another-run",
+    )
+
+    def holding(run: str) -> Effect[Any]:
+        yield from settle_module._opened(request, settlement("run-0"))
+        return (yield from claim_ledger(held))
+
+    driven(engine, scripted, holding)
+    before = Counter(scripted.calls)
+    in_flight = read(driven(engine, scripted, advanced(bob)).result)
+    assert isinstance(in_flight, Open)
+    assert (in_flight.last, in_flight.attempt) == (Last.IN_FLIGHT, 0)
+    assert {"erp", "llm", "critic"} & set(calls(scripted, before)) == set()
 
 
-def _proposed(*stopping: Decimal) -> Callable[[Any], Proposal]:
-    """The firm's model: `DISCOUNT`'s shortfall and `PARTIAL` as the credits, `SLA_CAP` asked
-    first at each of `stopping` in turn."""
-    queued = iter(stopping)
-
-    def propose(op: Any) -> Proposal:
-        if DISCOUNT.invoice.id in str(op.messages):
-            return Proposal(credit=Decimal(400), rationale="2/10 net 30", cites=("MSA-FRANK",))
-        return PARTIAL.model_copy(update={"credit": next(queued, PARTIAL.credit)})
-
-    return propose
-
-
-def _settled(
-    backend, world: World, decision: str | Callable[[int], str] = "approve", **firmed: Any
-) -> tuple[Settled[Books], Run]:
-    books = _books()
-    program = partial(firm, books, list(CASES.values()), critic=False, **firmed)
-    run = _driven(backend, world, program, decision)
-    return _settled_as(run.result), run
+def test_an_undone_posting_is_posted_by_the_next_pass(engine):
+    bob = fresh(SLA_CAP)
+    scripted = world(engine, [bob], refused=1)
+    unposted = read(driven(engine, scripted, advanced(bob)).result)
+    assert isinstance(unposted, Open)
+    assert (unposted.last, unposted.generation) == (Last.UNPOSTED, 0)
+    closed = read(driven(engine, scripted, advanced(bob)).result)
+    assert isinstance(closed, Closed)
+    assert (closed.attempt, closed.revision, closed.generation) == (1, 1, 1)
+    assert scripted.erp.residual(bob.invoice.id) == Decimal(18000)
 
 
-def _settled_as(result: Any) -> Settled[Books]:
+def test_a_posting_another_run_holds_leaves_the_case_in_flight_opening_no_attempt(engine):
+    bob = fresh(SLA_CAP)
+    scripted = world(engine, [bob], refused=1)
+    driven(engine, scripted, advanced(bob))
+    credit = credit_on(engine, bob)
+    assert credit is not None
+    holder = LedgerRow(
+        event_id=posting.generation_of(credit, 1),
+        kind=posting.GENERATION,
+        credit=credit.digest,
+        generation=1,
+        executor="run-0",
+    )
+    driven(engine, scripted, lambda run: claim_ledger(holder))
+    match settled_as(driven(engine, scripted, firmed([bob])).result):
+        case Converged(value=Books(open={**open})):
+            (held,) = open.values()
+            assert held is not None
+            assert (held.last, held.attempt, held.revision, held.generation) == (
+                Last.IN_FLIGHT,
+                0,
+                1,
+                1,
+            )
+            assert held.collector is not None
+        case unexpected:
+            raise AssertionError(unexpected)
+
+
+def contending(claims: list[str]) -> Any:
+    """An op layer that, before each credit revision the run claims, claims it first as another
+    run would, with a credit of nothing whose posting completed, so the run's own claim finds the
+    revision held and the chain's entitlement untouched; each claim's id is kept in `claims`."""
+
+    @op_layer
+    def first(op: WorkflowOp) -> Generator[WorkflowOp, Any, Any]:
+        match op:
+            case AppendLedgerRow(row=row) if row.kind == CREDIT:
+                claims.append(row.event_id.stored())
+                fields = {k: v for k, v in row.model_dump().items() if k in Credit.model_fields}
+                other = Credit.model_validate(
+                    fields | {"claimant": "another-run", "amount": 0, "granted": 0}
+                )
+                yield AppendLedgerRow(row=other.row(), claim=True)
+                ended = LedgerRow(
+                    event_id=posting.ended_of(other, 0),
+                    kind=posting.POSTED,
+                    credit=other.digest,
+                    generation=0,
+                    ending="completed",
+                    memo="another-memo",
+                )
+                yield AppendLedgerRow(row=ended, claim=True)
+            case _:
+                pass
+        return (yield op)
+
+    return first
+
+
+def test_a_chain_other_runs_hold_is_contended_until_the_bound_ends_the_settlement(engine):
+    bob, claims = fresh(SLA_CAP), []
+    scripted = world(engine, [bob])
+    program = advanced(bob, bound=2, attempts=1)
+    first = read(driven(engine, scripted, program, inner=(contending(claims),)).result)
+    last = read(driven(engine, scripted, program, inner=(contending(claims),)).result)
+    assert isinstance(first, Open)
+    assert isinstance(last, Open)
+    assert (first.last, first.ended, last.last, last.ended, last.attempt) == (
+        Last.CONTENDED,
+        False,
+        Last.CONTENDED,
+        True,
+        1,
+    )
+    held = list(claims)
+    before = Counter(scripted.calls)
+    again = driven(engine, scripted, program, inner=(contending(claims),))
+    assert (read(again.result), again.parks, claims, calls(scripted, before)) == (
+        last,
+        0,
+        held,
+        Counter(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [(Decimal(30000), Decimal(30000)), (Decimal(5000), Decimal(3000))],
+    ids=["the-entitlement-granted", "a-larger-claim-granted"],
+)
+def test_a_deduction_for_a_period_already_credited_closes_crediting_nothing_more(
+    engine, first, second
+):
+    tag = uuid4().hex[:8]
+
+    def short_by(gap: Decimal, suffix: str) -> Case:
+        case = fresh(SLA_CAP, tag)
+        invoice = case.invoice.model_copy(update={"id": f"{case.invoice.id}-{suffix}"})
+        payment = case.payment.model_copy(
+            update={"id": f"{case.payment.id}-{suffix}", "amount": case.invoice.amount - gap}
+        )
+        return case.model_copy(update={"invoice": invoice, "payment": payment})
+
+    one, other = short_by(first, "a"), short_by(second, "b")
+    scripted = world(engine, [one, other], proposed(then=NOTHING))
+    driven(engine, scripted, advanced(one, critic=False))
+    closed = read(driven(engine, scripted, advanced(other, critic=False)).result)
+    assert isinstance(closed, Closed)
+    assert (closed.attempt, closed.revision, closed.generation) == (0, None, None)
+    assert (credit_on(engine, one) is not None, credit_on(engine, other, 2)) == (True, None)
+
+
+def test_a_replayed_pass_reads_what_the_run_read(engine):
+    bob = fresh(SLA_CAP)
+    scripted = world(engine, [bob])
+    program = advanced(bob)
+    run = driven(engine, scripted, program)
+    replay = replayed(engine, run, lambda: program(run.run_id))
+    assert read(replay) == read(run.result)
+
+
+def firmed(
+    cases: Sequence[Case], *, bound: int = 3, attempts: int = 4, budget: int = PASSES
+) -> Callable[[str], Effect[Settled[Books]]]:
+    books = f"books-{uuid4().hex[:12]}"
+    return lambda run: firm(
+        books,
+        list(cases),
+        critic=True,
+        settlement=settlement(run, bound, attempts),
+        budget=budget,
+    )
+
+
+def settled_as(result: Any) -> Settled[Books]:
     match result:
         case {"value": value, "cause": cause}:
             return Unconverged(Books.model_validate(value), cause)
@@ -283,204 +381,165 @@ def _settled_as(result: Any) -> Settled[Books]:
             raise AssertionError(unexpected)
 
 
-def _firm_world(proposer: Callable[[Any], Proposal]) -> World:
-    """A world holding the canonical cases' books, with `proposer` as the firm's model."""
-    world = _world(ScriptedOdoo.seeded(CASES.values()))
-    world.llm = proposer
-    return world
+def owed(world: World, cases: Sequence[Case]) -> dict[str, Decimal]:
+    return {case.name: world.erp.residual(case.invoice.id) for case in cases}
 
 
-def _owed(world: World) -> dict[str, Decimal]:
-    return {case.name: world.erp.residual(case.invoice.id) for case in CASES.values()}
-
-
-@pytest.mark.adversarial
-def test_the_firm_settles_the_canonical_cases_in_two_passes(backend):
-    world = _firm_world(_proposed())
-    settled, _ = _settled(backend, world)
-    assert settled == Converged(Books(passes=2, open={}))
-    assert _owed(world) == {"sla-cap": 18000, "clean": 0, "discount": 0}
-
-
-@pytest.mark.adversarial
-def test_a_case_stopped_once_settles_on_the_next_pass(backend):
-    world = _firm_world(_proposed(*[Decimal(40000)] * (1 + REPAIRS)))
-    settled, _ = _settled(backend, world)
-    assert settled == Converged(Books(passes=3, open={}))
-
-
-@pytest.mark.adversarial
-def test_a_case_stopped_every_time_is_the_firms_dissent(backend):
-    world = _firm_world(_proposed(*[Decimal(40000)] * 3 * (1 + REPAIRS)))
-    settled, _ = _settled(backend, world)
-    stopped = Open(case=INVOICE, broken=("paid-in-full",), last=Last.STOPPED, round=0)
-    assert settled == Converged(Books(passes=2, open={INVOICE: stopped}))
-    assert _owed(world) == {"sla-cap": 100000, "clean": 0, "discount": 0}
-
-
-@pytest.mark.adversarial
-def test_a_case_the_firm_left_stopped_closes_on_a_later_pass(backend):
-    """The firm stops when two passes agree, and a stopped case is still asked on the next pass."""
-    world, books = _firm_world(_proposed(*[Decimal(40000)] * 2 * (1 + REPAIRS))), _books()
-    firmed = partial(firm, books, list(CASES.values()), critic=False)
-    stopped = Open(case=INVOICE, broken=("paid-in-full",), last=Last.STOPPED, round=0)
-    assert _settled_as(_driven(backend, world, firmed).result) == Converged(
-        Books(passes=2, open={INVOICE: stopped})
-    )
-    advanced = _driven(backend, world, partial(advance, SLA_CAP, books, stopped, critic=False))
-    assert _read(advanced.result) == Closed(case=INVOICE, round=0)
-
-
-@pytest.mark.parametrize("critic", [True, False], ids=["critic", "no-critic"])
-def test_an_exception_asks_one_approval_with_or_without_the_critic(backend, critic):
-    world, books = _world(), _books()
-    run = _driven(backend, world, lambda: advance(SLA_CAP, books, None, critic=critic))
-    assert (_read(run.result), run.parks) == (Closed(case=INVOICE, round=0), 1)
-
-
-@pytest.mark.adversarial
-def test_a_denied_case_stays_open_beside_its_settling_siblings(backend):
-    """The gathered parks wake lowest branch first, so the first ruling is `SLA_CAP`'s."""
-    world = _firm_world(_proposed())
-    settled, run = _settled(backend, world, lambda parked: "deny" if parked == 0 else "approve")
-    denied = Open(case=INVOICE, broken=("paid-in-full",), last=Last.DENIED, round=0)
-    assert settled == Converged(Books(passes=2, open={INVOICE: denied}))
-    assert (_owed(world), run.parks) == ({"sla-cap": 100000, "clean": 0, "discount": 0}, 2)
-
-
-@pytest.mark.adversarial
-def test_a_budget_of_one_pass_answers_unconverged_holding_it(backend):
-    world = _firm_world(_proposed())
-    settled, _ = _settled(backend, world, budget=1)
-    assert settled == Unconverged(Books(passes=1, open={}), "levels")
-
-
-@pytest.mark.adversarial
-def test_a_case_compensated_every_pass_answers_unconverged(backend):
-    """Every notice bounces, so each case is open after every pass, in a later round each time,
-    and the firm has not converged."""
-    world = _firm_world(_proposed())
-    world.tools = {**world.tools, "notify": lambda args: {"ok": False, "reason": "bounced"}}
-    settled, _ = _settled(backend, world)
-    match settled:
-        case Unconverged(value=Books(passes=passes, open={**cases}), cause="levels"):
-            moved = {(case.last, case.round) for case in cases.values() if case is not None}
-            assert (set(cases), moved) == (
-                {case.invoice.id for case in CASES.values()},
-                {(Last.COMPENSATED, passes - 1)},
-            )
+def test_the_firm_settles_the_canonical_cases_in_two_passes(engine):
+    cases = canonical()
+    scripted = world(engine, cases)
+    run = driven(engine, scripted, firmed(cases))
+    match settled_as(run.result):
+        case Converged(value=Books(passes=2, open={}, closed=closed)):
+            assert {id: (c.obligation, c.owed) for id, c in closed.items()} == {
+                cases[0].invoice.id: (State.OPEN, 1_800_000),
+                cases[1].invoice.id: (State.DISCHARGED, 0),
+                cases[2].invoice.id: (State.DISCHARGED, 0),
+            }
         case unexpected:
             raise AssertionError(unexpected)
+    assert owed(scripted, cases) == {"sla-cap": 18000, "clean": 0, "discount": 0}
+    assert run.parks == 1
 
 
-BOUNCED = {"ok": False, "reason": "AP is closed today"}
+def test_a_case_stopped_once_settles_on_the_next_pass(engine):
+    cases = canonical()
+    scripted = world(engine, cases, proposed(*[BEYOND] * (1 + REPAIRS)))
+    settled = settled_as(driven(engine, scripted, firmed(cases)).result)
+    assert (settled.value.passes, settled.value.open) == (3, {})
 
 
-@pytest.mark.adversarial
-def test_a_reminder_out_of_attempts_twice_is_continued_until_it_lands(backend):
-    world = _world(proposal=PARTIAL, remind=_answers(*[BOUNCED] * (2 * RETRIES)))
-    run = _driven(backend, world, _firmed([SLA_CAP], _books()))
-    assert _settled_as(run.result) == Converged(Books(passes=4, open={}))
-    assert (world.calls[REMIND], world.erp.residual(INVOICE)) == (2 * RETRIES + 1, 18000)
+def test_a_case_stopped_at_every_attempt_ends_as_the_firms_dissent(engine):
+    cases = canonical()
+    scripted = world(engine, cases, proposed(*[BEYOND] * 2 * (1 + REPAIRS)))
+    settled = settled_as(driven(engine, scripted, firmed(cases, bound=2)).result)
+    assert isinstance(settled, Converged)
+    (stopped,) = settled.value.open.values()
+    assert stopped is not None
+    assert (stopped.last, stopped.attempt, stopped.ended) == (Last.STOPPED, 1, True)
+    assert owed(scripted, cases) == {"sla-cap": 30000, "clean": 0, "discount": 0}
 
 
-def test_a_continuation_that_runs_out_again_leaves_the_case_unlanded(backend):
-    world, books = _world(remind=_answers(*[BOUNCED] * (2 * RETRIES))), _books()
-    assert _passed(backend, world, books) == _opened(Last.UNLANDED, 0)
-    before = Counter(world.calls)
-    assert _passed(backend, world, books, _opened(Last.UNLANDED, 0)) == _opened(Last.UNLANDED, 0)
-    assert _calls(world, before)[REMIND] == RETRIES
-    assert _passed(backend, world, books, _opened(Last.UNLANDED, 0)) == Closed(
-        case=INVOICE, round=0
-    )
+def test_a_case_contended_at_every_attempt_ends_as_the_firms_dissent(engine):
+    bob, claims = fresh(SLA_CAP), []
+    scripted = world(engine, [bob])
+    run = driven(engine, scripted, firmed([bob], bound=2, attempts=1), inner=(contending(claims),))
+    settled = settled_as(run.result)
+    assert isinstance(settled, Converged)
+    (contended,) = settled.value.open.values()
+    assert contended is not None
+    assert (contended.last, contended.attempt, contended.ended) == (Last.CONTENDED, 1, True)
+    assert owed(scripted, [bob]) == {"sla-cap": 30000}
 
 
-@pytest.mark.parametrize(
-    ("ending", "result", "closed"),
-    [
-        ("completed", {"landed": {}}, 0),
-        ("compensated", {"rejected": "notify", "reason": "r", "undone": []}, 1),
-    ],
-    ids=["completed", "compensated"],
-)
-def test_a_case_in_flight_follows_its_holders_ending(backend, ending, result, closed):
-    world, books = _world(), _books()
-    held = LedgerRow(event_id=_terms(books, 0), kind=TERMS, credit="12000.00", claimant="another")
-    _driven(backend, world, lambda: claim_ledger(held))
-    assert _passed(backend, world, books) == _opened(Last.IN_FLIGHT, 0)
-    row = LedgerRow(
-        event_id=_ended_of(SLA_CAP, Round(books, 0)), kind=ENDED, ending=ending, result=result
-    )
-    _driven(backend, world, lambda: claim_ledger(row))
-    assert _passed(backend, world, books, _opened(Last.IN_FLIGHT, 0)) == Closed(
-        case=INVOICE, round=closed
-    )
+def test_a_denied_case_stays_open_beside_its_settling_siblings(engine):
+    cases = canonical()
+    scripted = world(engine, cases)
+    settled = settled_as(driven(engine, scripted, firmed(cases), "deny").result)
+    assert isinstance(settled, Converged)
+    (denied,) = settled.value.open.values()
+    assert denied is not None
+    assert (denied.last, denied.ended, denied.owed) == (Last.DENIED, True, 3_000_000)
+    assert set(settled.value.closed) == {case.invoice.id for case in cases[1:]}
+    assert owed(scripted, cases) == {"sla-cap": 30000, "clean": 0, "discount": 0}
 
 
-@pytest.mark.adversarial
-def test_a_compensation_then_an_unlanded_reminder_settles_in_the_next_round(backend):
-    world = _world(
-        proposal=PARTIAL, notify=_answers(BOUNCED), remind=_answers(*[BOUNCED] * RETRIES)
-    )
-    books = _books()
-    run = _driven(backend, world, _firmed([SLA_CAP], books))
-    assert _settled_as(run.result) == Converged(Books(passes=4, open={}))
-    assert world.erp.residual(INVOICE) == 18000
-    assert backend.ledger_read(_terms(books, 1)) is not None
+def test_a_budget_of_one_pass_answers_unconverged_holding_it(engine):
+    cases = canonical()
+    scripted = world(engine, cases)
+    settled = settled_as(driven(engine, scripted, firmed(cases, budget=1)).result)
+    assert isinstance(settled, Unconverged)
+    assert (settled.value.passes, settled.value.open, settled.cause) == (1, {}, "levels")
 
 
-def _firmed(cases: Sequence[Case], books: str) -> Callable[[], Effect[Settled[Books]]]:
-    return lambda: firm(books, cases, critic=False)
+def test_a_posting_undone_every_pass_answers_unconverged(engine):
+    bob = fresh(SLA_CAP)
+    scripted = world(engine, [bob], refused=100)
+    settled = settled_as(driven(engine, scripted, firmed([bob])).result)
+    assert isinstance(settled, Unconverged)
+    (case,) = settled.value.open.values()
+    assert case is not None
+    assert (case.last, case.ended) == (Last.UNPOSTED, False)
 
 
-@pytest.mark.adversarial
-def test_the_canonical_firm_run_twice_equals_it_run_once(backend):
-    cases, books = list(CASES.values()), _books()
-    world = _firm_world(_proposed())
-    told = _telling(world)
-    _driven(backend, world, _firmed(cases, books))
-    once = _effects(world, told, cases)
-    again = _driven(backend, world, _firmed(cases, books))
-    assert (again.result, again.parks) == ({"value": {"passes": 2, "open": {}}}, 0)
-    assert _effects(world, told, cases) == once
-
-
-def _once(backend) -> tuple[Any, ...]:
-    """What one firm run over `SLA_CAP` does."""
-    world = _world(proposal=PARTIAL)
-    told = _telling(world)
-    _driven(backend, world, _firmed([SLA_CAP], _books()))
-    return _effects(world, told, [SLA_CAP])
-
-
-@pytest.mark.adversarial
-def test_two_firm_runs_of_one_case_equal_one_in_every_schedule(backend):
-    """Every schedule of the two runs' ops within one switch, across the approval park each can
-    take."""
-    once, schedules_run = _once(backend), 0
-    for turns in schedules(gather_branches(2), switches=1):
-        world, books = _world(proposal=PARTIAL), _books()
-        told = _telling(world)
-        runs = turns.gathered([_firmed([SLA_CAP], books) for _ in range(2)])
-        run = _driven(backend, world, partial(gather, runs), turns=turns)
-        turns.settle()
-        settled = [_settled_as(result) for result in run.result]
-        assert all(s == Converged(Books(passes=s.value.passes, open={})) for s in settled), (
-            turns.choices
+def effects(world: World, cases: Sequence[Case]) -> list[tuple[Any, ...]]:
+    """Each invoice's entries and what it still owes."""
+    return [
+        (
+            [(entry.kind, entry.amount) for entry in world.erp.entries(case.invoice.id)],
+            world.erp.residual(case.invoice.id),
         )
-        assert _effects(world, told, [SLA_CAP]) == once, turns.choices
-        schedules_run += 1
-    assert schedules_run > 1
+        for case in cases
+    ]
+
+
+def test_a_converged_firm_run_again_credits_nothing_and_asks_nobody(engine):
+    cases = canonical()
+    scripted = world(engine, cases)
+    driven(engine, scripted, firmed(cases))
+    once = effects(scripted, cases)
+    again = driven(engine, scripted, firmed(cases))
+    assert (again.parks, effects(scripted, cases)) == (0, once)
+
+
+def once(engine) -> list[tuple[Any, ...]]:
+    """What one firm run over a fresh Bob's case does to the books."""
+    bob = fresh(SLA_CAP)
+    scripted = world(engine, [bob])
+    driven(engine, scripted, firmed([bob]))
+    return effects(scripted, [bob])
+
+
+@pytest.mark.adversarial
+def test_two_firm_runs_of_one_case_equal_one_in_every_schedule(engine):
+    """Every schedule of the two runs' ops within one switch, across the approval park each can
+    take: each run converges, one with Bob's case closed and the other closed or in flight while
+    its sibling holds the attempt."""
+    alone, ran = once(engine), 0
+    for turns in schedules(gather_branches(2), switches=1):
+        bob = fresh(SLA_CAP)
+        scripted = world(engine, [bob])
+        both = [firmed([bob]) for _ in range(2)]
+
+        def program(run: str, both: list[Any] = both, turns: Turns = turns) -> Effect[Any]:
+            return (yield from gather(turns.gathered([partial(f, run) for f in both])))
+
+        run = driven(engine, scripted, program, turns=turns)
+        turns.settle()
+        ends: list[str] = []
+        for result in run.result:
+            settled = settled_as(result)
+            assert isinstance(settled, Converged), turns.choices
+            ends += [o.last for o in settled.value.open.values() if o is not None]
+            ends += ["closed" for _ in settled.value.closed]
+        assert "closed" in ends, turns.choices
+        assert set(ends) <= {"closed", Last.IN_FLIGHT}, turns.choices
+        assert effects(scripted, [bob]) == alone, turns.choices
+        ran += 1
+    assert ran > 1
 
 
 @pytest.mark.adversarial
 @pytest.mark.parametrize("position", list(FaultPosition))
-def test_a_firm_run_equals_one_whatever_a_crash_interrupts(backend, position):
-    once, unarmed = _once(backend), Fault(None, position=position)
-    _driven(backend, _world(proposal=PARTIAL), _firmed([SLA_CAP], _books()), fault=unarmed)
+def test_a_firm_run_equals_one_whatever_a_crash_interrupts(engine, position):
+    alone, unarmed = once(engine), Fault(None, position=position)
+    first = fresh(SLA_CAP)
+    driven(engine, world(engine, [first]), firmed([first]), fault=unarmed)
     for k, fault in at_every_op(unarmed):
-        world = _world(proposal=PARTIAL)
-        told = _telling(world)
-        run = _driven(backend, world, _firmed([SLA_CAP], _books()), fault=fault)
-        assert run.result == {"value": {"passes": 2, "open": {}}}, k
-        assert _effects(world, told, [SLA_CAP]) == once, k
+        bob = fresh(SLA_CAP)
+        scripted = world(engine, [bob])
+        run = driven(engine, scripted, firmed([bob]), fault=fault)
+        assert isinstance(settled_as(run.result), Converged), k
+        assert effects(scripted, [bob]) == alone, k
+
+
+def test_a_book_with_two_cases_for_one_invoice_is_refused_before_any_pass():
+    """A second case for Bob's invoice, his payment's second half say, would otherwise overwrite
+    the first in the books: the firm names the invoice and settles neither."""
+    second = SLA_CAP.model_copy(
+        update={"payment": SLA_CAP.payment.model_copy(update={"id": "PAY-BOB-70-2"})}
+    )
+    run = firm("books", [SLA_CAP, second], critic=True, settlement=settlement("run-1", 3, 4))
+    with pytest.raises(TwoCases) as refused:
+        next(run)
+    assert refused.value.invoice == SLA_CAP.invoice.id

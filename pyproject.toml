@@ -202,6 +202,8 @@ markers = [
     "adversarial: an attack — a pass means only that it FAILED, so this role owes a mutation check",
     "conformance: one model, many interpreters; overlap across arms is the design",
     "property: a law over a generated domain; it owes the corners its seeds reach and a mutant only it detects",
+    # A tier identifies where a test runs; a role identifies what its pass proves.
+    "odoo: reaches the live Odoo `just odoo-up` starts; `just odoo-test` runs these and `just test` leaves them out",
 ]
 
 [tool.coverage.run]

@@ -2,6 +2,7 @@
 
 - **Date:** 2026-10-13
 - **Status:** Accepted, and built.
+- **Amended by:** [ADR-0029](0029-the-firm-settles-through-settle-cash.md), §3 to §5 and §6's row on keying the payment's apply, for the firm; `ar.settle` keeps this record as written.
 - **Relates to:** [ADR-0025](0025-race-and-quorum.md) (the gather a round's cases run in), the
   agent firm ([`wiki/concepts/agent-firm.md`](../../wiki/concepts/agent-firm.md)).
 
@@ -88,7 +89,7 @@ through a recorded port op, `Read(invoice) -> Statement`, which a replay serves 
 the ERP to read.
 **Checked by** `test_a_read_answers_the_books_as_they_stand_under_any_key` on both arms,
 `test_a_case_whose_invoice_was_paid_closes_asking_no_model`, and
-`test_a_replayed_pass_reads_its_statement_from_the_record`.
+`test_a_replayed_pass_reads_what_the_run_read`.
 
 ## 5. The fixpoint, and dissent
 

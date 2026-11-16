@@ -7,273 +7,64 @@ scripted Odoo; the gate holds the credit's mandate and the positive-amount polic
 the engine's clock is held on the day Bob paid."""
 
 import json
-from collections.abc import Callable, Generator
-from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from collections.abc import Generator
+from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
 import pytest
-from _clock import HeldClock
-from _paper import ENTITLED, OUTAGE, PAPER
-from pydantic import TypeAdapter
+from _month import (
+    ALICE,
+    BOB,
+    PAID,
+    Month,
+    filing,
+)
+from _paper import ENTITLED
+from pydantic import ValidationError
 
-from effective.domain import SPAWN_TOOL
-from effective.engines.sqlite import SqliteApp, SqliteLedger
-from effective.govern import govern
-from effective.handlers.durable import DurableHandler
-from effective.interpreters.tools import spawn_tool
-from effective.keys import Segment, Subject, compose_key
+from effective.engines.sqlite import SqliteLedger
+from effective.keys import Subject, compose_key
 from effective.layers import op_layer
-from effective.ledgerread import sqlite_payloads
-from effective.ops import LedgerRow, Named, ReadLedgerRow, WorkflowOp
-from effective.parked import answer
+from effective.ops import AppendLedgerRow, LedgerRow, Named, ReadLedgerRow, WorkflowOp
+from examples.agent_firm import settle as settle_module
 from examples.agent_firm.ar import key_of
-from examples.agent_firm.cases import SLA_CAP
+from examples.agent_firm.cases import (
+    BOB_CONTRACT,
+    BOB_OUTAGE,
+    CLEAN,
+    DISCOUNT,
+    SLA_CAP,
+    DiscountTerm,
+    SlaTerms,
+    Terms,
+)
+from examples.agent_firm.critic import REVIEW
 from examples.agent_firm.erp.port import (
-    Apply,
-    Entry,
-    ErpOp,
-    ErpResult,
-    Issue,
-    Read,
-    Receive,
-    Refused,
-    Statement,
     Unapply,
 )
-from examples.agent_firm.erp.scripted import ScriptedOdoo
-from examples.agent_firm.qtc.collect import Supervision, collect
 from examples.agent_firm.qtc.events import Remittance, remit_event
 from examples.agent_firm.qtc.obligation import State
-from examples.agent_firm.resolve import announced, bindings, ruled
 from examples.agent_firm.settle import (
     SUPERVISOR,
     AlreadyGranted,
     Billed,
     Denied,
-    DiscountTerm,
     EarlyPaymentDiscount,
     Exhausted,
+    InFlight,
     PaidInFull,
-    Request,
     Settled,
-    Settlement,
+    SettlementRestated,
     SlaFiling,
+    Stopped,
     Unposted,
-    settle_cash,
+    Untermed,
+    request_of,
 )
-from examples.agent_firm.sla.authority import APPROVE_CREDIT, POSITIVE, credit_mandate, positive
-from examples.agent_firm.sla.claim import CREDIT, Claim
-from examples.agent_firm.sla.posting import POSTED
-from examples.agent_firm.world import World
-
-ALICE, AGENT = "alice", "claims-agent"
-CUSTOMER = SLA_CAP.invoice.customer
-"""The ERP's partner the books are seeded with."""
-BOB = Billed(
-    id="INV-BOB-2026-09", issued=date(2026, 9, 1), due=date(2026, 10, 1), amount=10_000_000
-)
-PAID = Remittance(payment="PAY-BOB-70", amount=7_000_000, received=date(2026, 9, 28), advice="")
-SUPERVISION = Supervision(
-    ladder=("collections", "collections-lead"), grace_days=14, offer_days=3, watches=8
-)
-
-
-def filing(channel: str, claimed: int = 3_000_000, paid: bool = True) -> SlaFiling:
-    return SlaFiling(
-        invoice=BOB,
-        contract=PAPER,
-        telemetry=OUTAGE,
-        claim=Claim(
-            customer=PAPER.customer,
-            service=PAPER.service,
-            period=OUTAGE.period,
-            invoice=BOB.id,
-            channel=channel,
-            claimed=claimed,
-        ),
-        claimant=f"run-{channel}",
-        recipient="acct:bob-operating",
-        remittance=PAID if paid else None,
-    )
-
-
-@dataclass
-class RejectingFirstApply:
-    """The scripted Odoo, rejecting the first application of a memo whose key names `leg`."""
-
-    inner: Any
-    leg: str = "sla-memo:apply-credit"
-    rejected: list[str] = field(default_factory=list)
-
-    def perform(self, op: ErpOp, key: str) -> ErpResult:
-        match op:
-            case Apply() if self.leg in key and not self.rejected:
-                self.rejected.append(key)
-                return Refused(reason="the invoice is closed for the period")
-            case _:
-                return self.inner.perform(op, key)
-
-    def entries(self, invoice: str) -> list[Entry]:
-        return self.inner.entries(invoice)
-
-    def residual(self, document: str) -> Decimal:
-        return self.inner.residual(document)
-
-    def keyed(self, invoice: str) -> int:
-        return self.inner.keyed(invoice)
-
-
-@dataclass
-class Month:
-    """The paper's books on the scripted Odoo, a gate with Alice's mandate, and settlements
-    run as tasks, each by its own executor."""
-
-    sqlite_app: Callable[..., SqliteApp]
-    rejecting: str | None = None
-    """The key of the memo application the ERP rejects the first time, if any."""
-
-    def __post_init__(self) -> None:
-        self.clock = HeldClock(datetime(2026, 9, 28, tzinfo=UTC))
-        """The engine's clock, held on the day Bob's payment arrived."""
-        self.app = self.sqlite_app(":memory:", clock=self.clock)
-        odoo = ScriptedOdoo.seeded([SLA_CAP]).erp()
-        self.erp = odoo if self.rejecting is None else RejectingFirstApply(odoo, self.rejecting)
-        self.issue(BOB)
-        self.receive(PAID)
-
-        def spawner(
-            task_name: str,
-            params: dict,
-            idempotency_key: str,
-            queue: str,
-            *,
-            max_attempts: int | None = None,
-        ) -> str:
-            return str(self.app.spawn(task_name, params, idempotency_key=idempotency_key))
-
-        self.world = World(erp=self.erp, operations={SPAWN_TOOL: spawn_tool(spawner)})
-
-        def gate(run: str) -> Any:
-            """The firm's gate for one run: Alice's mandate and the positive-amount policy."""
-            return govern(
-                credit_mandate({ALICE: 5_000_000}),
-                positive(frozenset({CREDIT})),
-                gate="firm",
-                run_id=run,
-                announce=announced,
-                ruled=ruled,
-            )
-
-        def task(params: dict[str, Any], ctx: Any) -> Any:
-            ledger = SqliteLedger(self.app.conn, str(ctx.task_id), self.app.write_lock)
-            request, settlement = params["request"], Settlement.model_validate(params["as"])
-            layers = (gate(settlement.executor),)
-            handler = DurableHandler(ctx, self.world.domain(), ledger=ledger, op_layers=layers)
-            return handler.run(lambda: settle_cash(_request(request), settlement))
-
-        def supervisor(params: dict[str, Any], ctx: Any) -> Any:
-            ledger = SqliteLedger(self.app.conn, str(ctx.task_id), self.app.write_lock)
-            handler = DurableHandler(ctx, self.world.domain(), ledger=ledger)
-            terms = Supervision.model_validate(params["supervision"])
-            return handler.run(
-                lambda: collect(params["obligation"], params["invoice"], params["remitted"], terms)
-            )
-
-        self.gate = gate
-        self.app.register_task("settle")(task)
-        self.app.register_task("inline")(lambda params, ctx: None)
-        self.app.register_task("collect")(supervisor)
-
-    def issue(self, invoice: Billed) -> None:
-        self.erp.perform(
-            Issue(
-                document=invoice.id,
-                customer=CUSTOMER,
-                amount=Decimal(invoice.amount) / 100,
-                date=invoice.issued.isoformat(),
-                due=invoice.due.isoformat(),
-                reason="the month's service",
-            ),
-            invoice.id,
-        )
-
-    def receive(self, remittance: Remittance) -> None:
-        self.erp.perform(
-            Receive(
-                document=remittance.payment,
-                customer=CUSTOMER,
-                amount=Decimal(remittance.amount) / 100,
-                date=remittance.received.isoformat(),
-            ),
-            remittance.payment,
-        )
-
-    def settle(self, request: Any, executor: str = "run-1", remitted: int = 1) -> UUID:
-        settlement = Settlement(
-            executor=executor,
-            proposer=AGENT,
-            attempts=4,
-            supervision=SUPERVISION,
-            remitted=remitted,
-        )
-        params = {"request": request.model_dump(mode="json"), "as": settlement.model_dump()}
-        task = self.app.spawn("settle", params)
-        self.app.run_until_result(task)
-        return task
-
-    def inline(self, request: Any, executor: str, layers: tuple[Any, ...] = ()) -> Any:
-        """A settlement run on this thread, in a task of its own, so it can run inside another
-        settlement's op."""
-        task = self.app.spawn("inline", {})
-        settlement = Settlement(
-            executor=executor, proposer=AGENT, attempts=4, supervision=SUPERVISION, remitted=1
-        )
-        ledger = SqliteLedger(self.app.conn, str(task), self.app.write_lock)
-        handler = DurableHandler(
-            self.app.context(task),
-            self.world.domain(),
-            ledger=ledger,
-            op_layers=(self.gate(executor), *layers),
-        )
-        return handler.run(lambda: settle_cash(request, settlement))
-
-    def rule(self, task: UUID, decision: str, ruler: str = ALICE) -> None:
-        (park,) = [p for p in self.app.parked() if p.task_id == task]
-        effect = bindings(sqlite_payloads(self.app.conn, str(task)), park.wake_event)
-        ruling = {
-            "answers": {APPROVE_CREDIT: {"decision": decision, "effect": effect[APPROVE_CREDIT]}}
-        }
-        answer(self.app, park, ruling, by=Segment(ruler))
-        self.app.run_until_result(task)
-
-    def result(self, task: UUID) -> Any:
-        done = self.app.fetch_task_result(task)
-        assert done is not None
-        assert done.state == "completed", done
-        return done.result
-
-    def owed(self, invoice: str = BOB.id) -> Decimal:
-        read = self.erp.perform(Read(invoice=invoice), "read")
-        assert isinstance(read, Statement)
-        return read.owed
-
-    def endings(self) -> list[tuple[int, str]]:
-        rows = self.app.conn.execute("SELECT payload FROM ledger WHERE kind = ?", (POSTED,))
-        return [(json.loads(r[0])["generation"], json.loads(r[0])["ending"]) for r in rows]
-
-    def credited(self) -> int:
-        rows = self.app.conn.execute("SELECT count(*) FROM ledger WHERE kind = ?", (CREDIT,))
-        return rows.fetchone()[0]
-
-
-REQUEST: TypeAdapter[Request] = TypeAdapter(Request)
-
-
-def _request(params: dict[str, Any]) -> Request:
-    return REQUEST.validate_python(params)
+from examples.agent_firm.sla.authority import APPROVE_CREDIT, POSITIVE
 
 
 @pytest.fixture
@@ -526,3 +317,350 @@ def _frank(received: date, cents: int) -> tuple[Billed, Remittance]:
         id="INV-FRANK-2026-09", issued=date(2026, 9, 1), due=date(2026, 10, 1), amount=2_000_000
     )
     return frank, Remittance(payment="PAY-FRANK-1", amount=cents, received=received, advice="")
+
+
+def ledger(month: Month) -> list[tuple[str, str]]:
+    return list(month.app.conn.execute("SELECT kind, payload FROM ledger ORDER BY seq"))
+
+
+def kinds(month: Month) -> list[str]:
+    rows = month.app.conn.execute(
+        "SELECT kind FROM ledger WHERE kind LIKE 'settlement%' ORDER BY seq"
+    )
+    return [row[0] for row in rows]
+
+
+def test_a_settlement_records_its_opening_its_attempt_and_its_ending(month):
+    task = month.settle(filing("deduction"))
+    month.rule(task, "approve")
+    first = Settled.model_validate(month.result(task))
+    assert (first.attempt, first.final) == (0, True)
+    assert kinds(month) == [
+        "settlement-opened",
+        "settlement-attempt",
+        "settlement-attempt-ended",
+        "settlement-ended",
+    ]
+    rows = ledger(month)
+    again = Settled.model_validate(month.result(month.settle(filing("deduction"), "run-2")))
+    assert again == first, "an ended settlement answers with its ending"
+    assert ledger(month) == rows, "and writes nothing"
+
+
+def test_a_settlement_opened_again_with_another_request_is_refused(month):
+    month.rule(month.settle(filing("deduction")), "approve")
+    task = month.settle(filing("deduction", claimed=2_000_000))
+    done = month.app.fetch_task_result(task)
+    assert done is not None
+    assert (done.state, done.failure.kind) == ("failed", SettlementRestated.__name__)
+
+
+def test_the_cash_and_the_obligation_land_before_the_models_and_a_stop_leaves_them(month):
+    month.decisions = [{"reason": "no usable answer"}]
+    stopped = Stopped.model_validate(month.result(month.settle(filing("deduction"), decide=True)))
+    assert (stopped.attempt, stopped.final) == (0, False)
+    assert stopped.balances.model_dump() == {
+        "applied": 7_000_000,
+        "unapplied": 0,
+        "open": 3_000_000,
+    }
+    assert (stopped.obligation.office, stopped.obligation.owed) == (
+        "accounts-receivable",
+        3_000_000,
+    )
+    assert month.obligations_seen == [1], "the obligation was on the ledger as the models ran"
+    month.decisions = [{"credit": 1_200_000, "cites": ["MSA-BOB"]}]
+    task = month.settle(filing("deduction"), decide=True)
+    month.rule(task, "approve")
+    settled = Settled.model_validate(month.result(task))
+    assert (settled.attempt, settled.final) == (1, True)
+    assert month.owed() == Decimal(18000)
+
+
+def test_a_settlement_stopped_at_every_attempt_ends_stopped_as_dissent(month):
+    month.decisions = [{"reason": "no usable answer"}] * 2
+    first = Stopped.model_validate(
+        month.result(month.settle(filing("deduction"), decide=True, bound=2))
+    )
+    last = Stopped.model_validate(
+        month.result(month.settle(filing("deduction"), decide=True, bound=2))
+    )
+    assert [(r.attempt, r.final) for r in (first, last)] == [(0, False), (1, True)]
+    ended = Stopped.model_validate(
+        month.result(month.settle(filing("deduction"), decide=True, bound=2))
+    )
+    assert ended == last, "an ended settlement asks the models no more"
+
+
+def test_a_decision_moves_no_money(month):
+    """The models decide $5,000; the contract decides the credit, $12,000, and the decision is
+    recorded beside it."""
+    month.decisions = [{"credit": 500_000, "cites": ["CRM-BOB-0926"]}]
+    task = month.settle(filing("deduction"), decide=True)
+    month.rule(task, "approve")
+    credited = Settled.model_validate(month.result(task)).credit
+    assert credited is not None
+    assert credited.amount == 1_200_000
+    rows = month.app.conn.execute("SELECT payload FROM ledger WHERE kind = 'settlement-decision'")
+    assert [json.loads(row[0])["credit"] for row in rows] == [500_000]
+
+
+def test_a_compensated_posting_is_posted_by_the_settlements_next_attempt_without_a_decision(
+    sqlite_app,
+):
+    month = Month(sqlite_app, rejecting="sla-memo:apply-credit")
+    month.decisions = [{"credit": 1_200_000, "cites": ["MSA-BOB"]}]
+    task = month.settle(filing("deduction"), decide=True)
+    month.rule(task, "approve")
+    unposted = Unposted.model_validate(month.result(task))
+    assert (unposted.attempt, unposted.final) == (0, False)
+    later = Settled.model_validate(
+        month.result(month.settle(filing("deduction"), "run-2", decide=True))
+    )
+    assert (later.attempt, later.credit) == (1, unposted.credit)
+    assert month.decisions == [], "no second decision was asked"
+    assert month.owed() == Decimal(18000)
+    assert month.endings() == [(0, "compensated"), (1, "completed")]
+
+
+def held_by_another(month: Month, request: Any, n: int = 0) -> None:
+    """Another run claims `request`'s attempt `n`, and has not ended it."""
+    row = LedgerRow(
+        event_id=settle_module._attempt_key(request, n),
+        kind="settlement-attempt",
+        executor="run-0",
+        token="another-run",
+    )
+    SqliteLedger(month.app.conn, "run-0", month.app.write_lock).append(row)
+
+
+def test_an_attempt_another_run_holds_is_reported_in_flight_and_nothing_is_done(month):
+    held_by_another(month, filing("deduction"))
+    held = InFlight.model_validate(month.result(month.settle(filing("deduction"))))
+    assert (held.held_by, held.final) == ("run-0", False)
+    assert month.owed() == Decimal(100000), "the owner applies the cash, not this run"
+    spawned = month.app.conn.execute("SELECT count(*) FROM tasks WHERE name = 'collect'")
+    assert spawned.fetchone()[0] == 0
+
+
+def test_another_task_under_the_same_executor_is_not_the_attempts_owner(month):
+    """The owner parks at the credit's approval; a second task under the same executor's name
+    finds the attempt held by the owner's run, and does nothing."""
+    month.decisions = [{"credit": 1_200_000, "cites": ["MSA-BOB"]}]
+    owner = month.settle(filing("deduction"), decide=True)
+    other = InFlight.model_validate(month.result(month.settle(filing("deduction"), decide=True)))
+    assert other.held_by == "run-1"
+    month.rule(owner, "approve")
+    assert Settled.model_validate(month.result(owner)).final
+
+
+def test_a_terminal_attempt_ending_ends_the_settlement_and_opens_no_other(sqlite_app):
+    """The worker dies after the attempt's terminal ending and before the settlement's, and is not
+    retried: the next run ends the settlement from that ending, and opens no other attempt."""
+    died: list[str] = []
+
+    @op_layer
+    def dies_before_the_ending(op: WorkflowOp) -> Generator[WorkflowOp, Any, Any]:
+        match op:
+            case AppendLedgerRow(row=row) if row.kind == "settlement-ended" and not died:
+                died.append(row.kind)
+                raise Crash(row.kind)
+            case _:
+                return (yield op)
+
+    month = Month(sqlite_app, layers=(dies_before_the_ending,))
+    task = month.settle(filing("deduction"), max_attempts=1)
+    month.rule(task, "approve")
+    assert died
+    failed = month.app.fetch_task_result(task)
+    assert failed is not None
+    assert failed.state == "failed", "the dying run is not retried"
+    settled = Settled.model_validate(month.result(month.settle(filing("deduction"), "run-2")))
+    assert (settled.attempt, settled.final) == (0, True)
+    assert kinds(month).count("settlement-attempt") == 1
+    assert kinds(month).count("settlement-ended") == 1
+
+
+def test_the_settings_a_settlement_opened_with_govern_its_later_attempts(month):
+    month.decisions = [{"reason": "no usable answer"}] * 2
+    month.settle(filing("deduction"), decide=True, bound=2)
+    later = month.result(month.settle(filing("deduction"), decide=True, bound=100))
+    assert Stopped.model_validate(later).final, "the bound it opened with is two"
+
+
+def test_a_filing_by_email_is_its_own_settlement_whatever_its_claimant_is_called(month):
+    denied = month.settle(filing("deduction"))
+    month.rule(denied, "deny")
+    by_email = filing("email", paid=False).model_copy(update={"claimant": PAID.payment})
+    task = month.settle(by_email, "run-2")
+    month.rule(task, "approve")
+    assert Settled.model_validate(month.result(task)).credit is not None
+
+
+def test_an_earlier_credit_posted_again_still_leaves_the_filing_its_own_admission(sqlite_app):
+    """A $6,000 deduction's credit compensates. An email claiming $30,000 posts it first, and it
+    compensates again; the email's next attempt posts it, then admits the $6,000 still due, so the
+    invoice owes $18,000."""
+    month = Month(sqlite_app, rejecting="sla-memo:apply-credit", rejections=2)
+    first = month.settle(filing("deduction", claimed=600_000))
+    month.rule(first, "approve")
+    assert Unposted.model_validate(month.result(first)).credit.amount == 600_000
+    month.decisions = [{"credit": 1_200_000, "cites": ["MSA-BOB"]}]
+    email = month.settle(filing("email", paid=False), "run-2", decide=True)
+    pending = Unposted.model_validate(month.result(email))
+    assert (pending.pending, pending.final) == (True, False)
+    later = month.settle(filing("email", paid=False), "run-3", decide=True)
+    month.rule(later, "approve")
+    settled = Settled.model_validate(month.result(later))
+    assert settled.credit is not None
+    assert settled.credit.amount == 600_000
+    assert month.owed() == Decimal(18000)
+    assert month.decisions == [], "the email's decision was asked once, in its first attempt"
+
+
+class Crash(Exception):
+    """The worker died."""
+
+
+def test_a_settlement_interrupted_between_its_cash_and_its_obligation_recovers_both(sqlite_app):
+    """The worker dies as the obligation is first written, after the cash: the engine runs the
+    task again, its executor's, which resumes the attempt, writes the obligation, and settles."""
+    died: list[str] = []
+
+    @op_layer
+    def dies_at_the_obligation(op: WorkflowOp) -> Generator[WorkflowOp, Any, Any]:
+        match op:
+            case AppendLedgerRow(row=row) if row.kind == "obligation" and not died:
+                died.append(row.kind)
+                raise Crash(row.kind)
+            case _:
+                return (yield op)
+
+    month = Month(sqlite_app, layers=(dies_at_the_obligation,))
+    task = month.settle(filing("deduction"))
+    assert died, "the worker died at the obligation"
+    month.rule(task, "approve")
+    assert Settled.model_validate(month.result(task)).obligation.owed == 1_800_000
+    assert month.owed() == Decimal(18000)
+
+
+def test_an_attempt_interrupted_after_its_claim_is_resumed_by_the_engines_retry(sqlite_app):
+    """The worker dies after the attempt is claimed and its decision recorded: the retry is the
+    same run, so it owns the attempt, reads the decision it recorded, and settles."""
+    died: list[str] = []
+
+    @op_layer
+    def dies_after_the_decision(op: WorkflowOp) -> Generator[WorkflowOp, Any, Any]:
+        result = yield op
+        match op:
+            case AppendLedgerRow(row=row) if row.kind == "settlement-decision" and not died:
+                died.append(row.kind)
+                raise Crash(row.kind)
+            case _:
+                return result
+
+    month = Month(sqlite_app, layers=(dies_after_the_decision,))
+    month.decisions = [{"credit": 1_200_000, "cites": ["MSA-BOB"]}]
+    task = month.settle(filing("deduction"), decide=True)
+    assert died
+    month.rule(task, "approve")
+    assert Settled.model_validate(month.result(task)).attempt == 0
+    assert month.decisions == [], "the models were asked once"
+
+
+def test_bobs_case_is_a_filing_by_deduction_of_its_gap_under_its_contract():
+    request = request_of(SLA_CAP, "run-1")
+    assert isinstance(request, SlaFiling)
+    assert request.claim.model_dump() == {
+        "customer": "bob",
+        "service": "api",
+        "period": "sep-2026",
+        "invoice": "INV-BOB-2026-09",
+        "channel": "deduction",
+        "claimed": 3_000_000,
+    }
+    assert (request.recipient, request.claimant) == ("acct:bob-operating", "run-1")
+    assert (request.contract, request.telemetry) == (BOB_CONTRACT, BOB_OUTAGE)
+    assert request.invoice.model_dump() == {
+        "id": "INV-BOB-2026-09",
+        "issued": date(2026, 9, 1),
+        "due": date(2026, 10, 1),
+        "amount": 10_000_000,
+    }
+    assert request.remittance is not None
+    assert request.remittance.model_dump() == {
+        "payment": "PAY-BOB-70",
+        "amount": 7_000_000,
+        "received": date(2026, 9, 28),
+        "advice": "INV-BOB-2026-09 less SLA credit",
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "kind"),
+    [(CLEAN, PaidInFull), (DISCOUNT, EarlyPaymentDiscount)],
+    ids=["erins-payment-in-full", "franks-early-payment"],
+)
+def test_erins_and_franks_cases_are_their_own_requests(case, kind):
+    assert type(request_of(case, "run-1")) is kind
+
+
+def test_frank_takes_his_two_percent_from_his_terms(month):
+    frank = request_of(DISCOUNT, "run-1")
+    assert isinstance(frank, EarlyPaymentDiscount)
+    month.issue(frank.invoice)
+    month.receive(frank.remittance)
+    settled = Settled.model_validate(month.result(month.settle(frank)))
+    assert (settled.discount, settled.balances.open) == (40_000, 0)
+
+
+def test_bobs_case_settles_from_its_request_as_the_paper_says(month):
+    task = month.settle(request_of(SLA_CAP, "run-1"))
+    month.rule(task, "approve")
+    settled = Settled.model_validate(month.result(task))
+    assert (settled.credit is not None, settled.balances.open) == (True, 1_800_000)
+    assert month.owed() == Decimal(18000)
+
+
+def test_a_case_without_terms_makes_no_request():
+    with pytest.raises(Untermed):
+        request_of(SLA_CAP.model_copy(update={"terms": None}), "run-1")
+
+
+def test_a_case_settles_under_service_levels_or_a_discount_not_both():
+    with pytest.raises(ValidationError):
+        Terms(
+            due=date(2026, 10, 1),
+            sla=SLA_CAP.terms.sla if SLA_CAP.terms else None,
+            discount=DiscountTerm(percent=2, days=10),
+        )
+
+
+def test_service_level_terms_name_whom_their_credits_are_paid():
+    unpayable = BOB_CONTRACT.model_copy(update={"payees": ()})
+    with pytest.raises(ValidationError):
+        SlaTerms(contract=unpayable, telemetry=BOB_OUTAGE)
+
+
+@pytest.mark.parametrize(
+    ("change", "same"),
+    [
+        (lambda case: case.model_copy(update={"documents": case.documents[:-1]}), False),
+        (
+            lambda case: case.model_copy(
+                update={"invoice": case.invoice.model_copy(update={"issued": "2026-09-02"})}
+            ),
+            False,
+        ),
+        (
+            lambda case: case.model_copy(
+                update={"terms": case.terms.model_copy(update={"due": date(2026, 11, 1)})}
+            ),
+            True,
+        ),
+    ],
+    ids=["a-document-a-model-reads", "the-invoice-a-model-reads", "the-firms-terms"],
+)
+def test_a_reviews_scenario_changes_with_what_a_model_reads_and_not_with_the_terms(change, same):
+    changed = replace(REVIEW, case=change(REVIEW.case))
+    assert (changed.digest == REVIEW.digest) is same

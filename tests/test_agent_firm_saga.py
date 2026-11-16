@@ -17,7 +17,6 @@ collection once, however a crash lands. Each control is a row of the table in
 from collections import Counter
 from collections.abc import Callable, Mapping
 from decimal import Decimal
-from functools import partial
 from typing import Any
 from uuid import uuid4
 
@@ -33,11 +32,10 @@ from effective.govern import BudgetRefused, Exceeded
 from effective.handlers.durable import DurableHandler
 from effective.keys import Index, Key, Name, Subject, compose_key
 from effective.ops import LedgerRow
-from examples.agent_firm.ar import APPLY, REMIND, TERMS, Round, legs_of, settle, settlement
+from examples.agent_firm.ar import APPLY, REMIND, TERMS, Round, legs_of, resume, settle, settlement
 from examples.agent_firm.cases import SLA_CAP
 from examples.agent_firm.erp.port import Apply, Erp, Kind
 from examples.agent_firm.erp.scripted import ScriptedOdoo
-from examples.agent_firm.firm import Closed, advance
 from examples.agent_firm.saga import (
     RETRIES,
     Compensated,
@@ -185,9 +183,8 @@ def test_an_unlanded_settlement_continues_at_its_leg_under_fresh_attempts(backen
     world = _world(erp, remind=lambda args: next(answers))
     assert Unlanded.model_validate(_run(backend, world, Fault(None), round))
     calls = Counter(world.calls)
-    advanced = partial(advance, SLA_CAP, round.books, None, critic=False)
-    closed = Closed.model_validate(_driven(backend, world, Fault(None), advanced))
-    assert closed == Closed(case=INVOICE, round=0)
+    continued = _driven(backend, world, Fault(None), resume(SLA_CAP, round))
+    assert Completed.model_validate(continued)
     assert (world.calls["erp"] - calls["erp"], world.calls[REMIND] - calls[REMIND]) == (0, 1)
     assert (backend.ledger_read(_ended(round, 1)) or {}).get("ending") == "completed"
     assert _kinds(erp) == [Kind.INVOICE, Kind.PAYMENT, Kind.CREDIT_MEMO]

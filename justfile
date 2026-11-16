@@ -28,11 +28,11 @@ install:
 # database. Tests spread one at a time, except a file marked with an `xdist_group`, which shares
 # state across its tests and runs on one worker.
 test: key-registry
-    DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --randomly-seed={{GATE_SEED}}
+    DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --randomly-seed={{GATE_SEED}} -m "not odoo"
 
 # Infra-free tests only: a dead DATABASE_URL makes every backend-gated test skip.
 test-fast: key-registry
-    DATABASE_URL="postgresql://dead:dead@127.0.0.1:1/dead" uv run pytest -q -n auto --no-cov
+    DATABASE_URL="postgresql://dead:dead@127.0.0.1:1/dead" uv run pytest -q -n auto --no-cov -m "not odoo"
 
 # The durable lane alone, with Postgres required rather than optional.
 pgt-test:
@@ -120,7 +120,7 @@ cov:
     just pgt-up
     if [ "$ours" = 1 ]; then trap 'just pgt-down' EXIT; fi
     DATABASE_URL="{{PG_URL}}" \
-        uv run pytest -q -n auto --dist loadgroup --cov-fail-under=90 --randomly-seed={{GATE_SEED}}
+        uv run pytest -q -n auto --dist loadgroup --cov-fail-under=90 --randomly-seed={{GATE_SEED}} -m "not odoo"
 
 # Per-test coverage contexts, for asking which test covers a line
 cov-contexts *ARGS:
@@ -273,9 +273,10 @@ odoo-up:
 odoo-down:
     podman pod rm -f effective-odoo
 
-# The AR firm's suites with the live Odoo arm required, against a running `odoo-up` and `pgt-up`
+# Every test marked `odoo`, with the live Odoo required, against a running `odoo-up` and `pgt-up`:
+# run it when the ERP adapter, the scripted Odoo or Odoo's version changes
 odoo-test:
-    EFFECTIVE_REQUIRE_ODOO=1 EFFECTIVE_REQUIRE_PG=1 DATABASE_URL="{{PG_URL}}" uv run pytest tests/test_agent_firm_erp_port.py tests/test_agent_firm_saga.py tests/test_agent_firm_resolve.py -k odoo -v
+    EFFECTIVE_REQUIRE_ODOO=1 EFFECTIVE_REQUIRE_PG=1 DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --no-cov -m odoo
 
 # The agent firm's evidence from a checkout: the services first, then the example, every suite the
 # firm's claims cite with Postgres and Odoo required, and both formal lanes. A skipped test fails

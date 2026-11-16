@@ -39,13 +39,16 @@ def printed(capsys, argv: list[str]) -> dict[str, list[list[str]]]:
 
 
 @pytest.mark.parametrize(
-    ("argv", "memo", "owed"),
-    [(["sla-cap"], "12000.00", "18000.00"), (["sla-cap", "--no-critic"], "30000.00", "0.00")],
+    ("argv", "decided"), [(["sla-cap"], "1200000"), (["sla-cap", "--no-critic"], "3000000")]
 )
-def test_the_critic_is_a_value_the_command_line_sets(capsys, argv, memo, owed):
+def test_the_critic_is_a_value_the_command_line_sets(capsys, argv, decided):
+    """The critic changes what the models decide, which the approver reads; the contract fixes
+    the credit, $12,000 of the $30,000 deducted, either way."""
     lines = printed(capsys, argv)
     memos = [amount for kind, amount in lines["entry:"] if kind == "credit-memo"]
-    assert (memos, lines["owed:"][0][0]) == ([memo], owed)
+    (asked,) = lines["asked:"]
+    assert f"'decided': '{decided}'," in " ".join(asked)
+    assert (memos, lines["owed:"][0][0]) == (["12000.00"], "18000.00")
 
 
 def test_the_run_admits_the_layered_configs_digest():

@@ -40,6 +40,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
+from _tier import running
 
 # Before `effective.engines.sqlite` is imported by anything, so every connection this session
 # opens is accounted for. `connect` reads it per call, but setting it late would still miss the
@@ -467,14 +468,20 @@ def _require_pg_if_asked() -> None:
 ROLES = ("unit", "spine", "journey", "adversarial", "conformance", "property")
 """The test roles. A marker outside them, a future `slow` say, says nothing about a pass."""
 
+TIERS = ("odoo",)
+"""The markers that say where a test runs rather than what its pass proves: `odoo` for a test
+that reaches the live Odoo, which `just test` leaves out."""
+
 
 START_FIRST = frozenset(
     {
         "tests/test_shape_conformance.py::test_two_crashes_in_a_tree_search_converge",
         "tests/test_agent_firm_resolve.py::test_two_resolutions_of_one_case_gathered_settle_once_in_every_schedule",
         "tests/test_agent_firm_resolve.py::test_the_firms_effects_do_not_read_the_notes_and_tickets",
-        "tests/test_agent_firm_resolve.py::test_two_settlements_of_one_round_gathered_hold_in_every_schedule_a_crash_interrupts",
+        "tests/test_agent_firm_rounds.py::test_two_settlements_of_one_round_gathered_hold_in_every_schedule_a_crash_interrupts",
         "tests/test_agent_firm_erp_port.py::test_two_attempts_at_once_land_one_entry_on_odoo",
+        "tests/test_agent_firm_erp_port.py::test_two_keys_recovering_one_stale_claim_land_the_document_once_in_every_schedule",
+        "tests/test_agent_firm_erp_port.py::test_two_attempts_land_once_in_every_schedule_of_their_calls",
         "tests/test_agent_firm_erp_port.py::test_an_op_lands_once_whatever_a_fault_interrupts",
         "tests/test_watched_descent.py::test_two_crashes_converge",
         "tests/test_agent_firm_erp_port.py::test_an_op_lands_once_when_its_replay_overlaps_it",
@@ -490,6 +497,16 @@ START_FIRST = frozenset(
 parameters, with those a tree declares in `[tool.effective.test].start_first`. A worker that
 takes one of them last holds the suite open after the rest finish, so they start first.
 `pytest -n auto --dist loadgroup --no-cov --durations=40` recomputes the list."""
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> object:
+    """Record, around a test's setup, call and teardown, whether it carries the `odoo` marker, so
+    a test or fixture that reaches the live Odoo for an unmarked test fails rather than running
+    where `just test` leaves the tier out. A fixture of wider scope reads the test it is set up
+    for."""
+    with running(odoo=item.get_closest_marker("odoo") is not None):
+        return (yield)
 
 
 @pytest.hookimpl(trylast=True)

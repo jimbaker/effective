@@ -1,14 +1,13 @@
-"""The `sla-cap` case twice: once for a control the firm holds, once for one it lacks.
+"""The `sla-cap` case twice, once for each of two controls the firm holds.
 
     uv run python -m examples.agent_firm.gaps
 
-| control                          | the run                                                     |
-|----------------------------------|-------------------------------------------------------------|
-| an approver holds the role       | the reviewer's approval parks again; the controller's posts |
-| acceptance apart from completion | a $30,000 critique citing the contract posts once approved  |
+| control                          | the run                                                      |
+|----------------------------------|--------------------------------------------------------------|
+| an approver holds the role       | the reviewer's approval parks again; the controller's posts  |
+| acceptance apart from completion | a $30,000 critique is evidence; the contract's $12,000 posts |
 
-The contract grants $12,000, and the second run completes with nothing checking its credit
-against the entitlement. The score after each run is computed outside the firm, from the books.
+The score after each run is computed outside the firm, from the books.
 """
 
 import tempfile

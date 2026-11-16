@@ -1,23 +1,27 @@
-"""`firm`: settle a book's cases until two passes agree on which stay open.
+"""`firm`: settle a book's cases until two passes agree on where each stands.
 
-A case's state is the ledger's: its rounds' claims and endings. Each pass advances every open case
-by what its ledger says.
+A case's state is its settlement's records (`settle_cash`), and each pass advances every case
+still open by what they say:
 
-| the ledger says of the case      | the pass                                   | the case is     |
-|----------------------------------|--------------------------------------------|-----------------|
-| its latest round completed       | does nothing                               | closed          |
-| a round claimed and not ended    | does nothing                               | open, in flight |
-| its latest round ended unlanded  | continues the leg under the round's keys   | as the leg ends |
-| no claim of its first open round | reads the statement, and resolves it there | as resolved     |
+| the settlement's records say             | the pass               | the case is        |
+|------------------------------------------|------------------------|--------------------|
+| not opened, the invoice owing nothing    | settles nothing        | closed, paid       |
+| not opened                               | settles it             | as it ends         |
+| ended                                    | reads the ending       | closed, or dissent |
+| an attempt another run holds, not ended  | does nothing           | open, in flight    |
+| the last attempt stopped or contended,   | opens the next attempt | as it ends         |
+| within the bound                         |                        |                    |
+| the credit unposted, its posting undone  | posts it again         | as it ends         |
+| the credit unposted, another run posting | does nothing           | open, in flight    |
 
-A round that ended compensated passes the case to the next round, so the pass resolves it there.
-The statement says what the firm did not do: an invoice that owes nothing closes its case unasked.
-A case the approver denied stays open, denied, and the pass asks nobody again.
+A closed case names its invoice's obligation: its state, what it still owes and the supervisor
+of its episode. A denied settlement, and one stopped or contended at every attempt, have ended and
+stay open as the firm's dissent; the pass reads their ending and asks nobody.
 
-`firm` runs passes until two in a row leave the same cases open, each in the same round for the
-same reason, each pass a level of the substrate's `fixpoint` under the books' own scope, its cases
-advanced concurrently. `Converged` with open cases is the firm's dissent: what it agreed, and what
-keeps the rest open. `Unconverged` is the budget running out while a case still moved.
+`firm` runs passes until two in a row leave every case where it was and no case is one the run
+can advance, each pass a level of the substrate's `fixpoint` under the books' own scope, its cases
+advanced concurrently. `Converged` with open cases is the firm's dissent and what other runs hold;
+`Unconverged` is the pass budget ending before two passes agreed.
 """
 
 from collections.abc import Sequence
@@ -31,56 +35,74 @@ from effective.api import Effect, gather, scoped
 from effective.combinators import Settled, fixpoint
 from effective.keys import Name, compose_key
 
-from .ar import (
-    INVARIANTS,
-    Claimed,
-    Done,
-    Superseded,
-    Unclaimed,
-    Uncontinued,
-    Unfinished,
-    Unopened,
-    resume,
-    standing,
-    statement,
-)
+from .ar import INVARIANTS, statement
 from .cases import Case
 from .knowledge import NO_RULES, Knowledge
-from .resolve import Denied, Resolved, Stopped, resolve
-from .saga import Compensated, Completed, Unlanded
+from .qtc.obligation import State
+from .resolve import resolve_cash
+from .settle import (
+    AlreadyGranted,
+    Contended,
+    Denied,
+    Exhausted,
+    InFlight,
+    Result,
+    Stopped,
+    Unposted,
+    has_opened,
+    request_of,
+)
+from .settle import Settled as SettledCash
+from .settle import Settlement as Process
+from .sla.claim import Credit
+from .sla.contract import Cents
 
 
 class Last(StrEnum):
     """What keeps an open case open."""
 
     STOPPED = "stopped"
-    """A model gave no usable answer."""
+    """The models gave no usable decision."""
     DENIED = "denied"
-    """The approver refused the credit."""
+    """The credit's mandate refused it, or it moved no money."""
+    CONTENDED = "contended"
+    """Other runs held the period's credit chain past the admission's retries."""
+    UNPOSTED = "unposted"
+    """The credit is admitted and its posting compensated; the next pass posts it again."""
     IN_FLIGHT = "in-flight"
-    """Another settlement holds a round that has not ended."""
-    UNLANDED = "unlanded"
-    """A retriable leg ran out; the next pass continues it, or the next run once the budget is
-    spent."""
-    COMPENSATED = "compensated"
-    """The settlement was undone; the next pass resolves the case in the next round, or the next
-    run once the budget is spent."""
+    """Another run holds the settlement's attempt, or the credit's posting."""
 
 
-class Open(BaseModel, frozen=True):
-    """A case the firm has not settled, what it breaks, why it is open, and its round."""
+ADVANCEABLE = frozenset({Last.STOPPED, Last.CONTENDED, Last.UNPOSTED})
+"""What keeps a case open that a later pass of this run moves, until its settlement ends."""
+
+
+class Standing(BaseModel, frozen=True):
+    """Where a case's settlement left it: the attempt that answered, the credit's revision and
+    its posting generation where it has a credit, and the invoice's obligation, its state, what it
+    still owes and the task supervising its episode."""
 
     case: str
+    attempt: int | None
+    """`None` for an invoice that owed nothing, which no settlement opened for."""
+    revision: int | None = None
+    generation: int | None = None
+    obligation: State | None
+    owed: Cents | None
+    collector: str | None
+
+
+class Open(Standing, frozen=True):
+    """A case the firm has not settled: what it breaks, why it is open, and whether its
+    settlement has ended, which leaves it as the firm's dissent."""
+
     broken: tuple[str, ...]
     last: Last
-    round: int
+    ended: bool
 
 
-class Closed(BaseModel, frozen=True):
-    """A case the firm has settled, or whose invoice owes nothing, as of its round."""
-
-    case: str
-    round: int
+class Closed(Standing, frozen=True):
+    """A case the firm has settled, or whose invoice owed nothing."""
 
 
 PASSES = 4
@@ -88,11 +110,24 @@ PASSES = 4
 
 
 class Books(BaseModel, frozen=True):
-    """The firm's books after `passes` passes: the cases still open, and what keeps each, `None`
-    before the first pass."""
+    """The firm's books after `passes` passes: each case still open and what keeps it, `None`
+    before the first pass, and each case closed."""
 
     passes: int
     open: dict[str, Open | None]
+    closed: dict[str, Closed] = {}
+
+
+class TwoCases(ValueError):
+    """A book holding two cases for one invoice: a pass keys its cases by invoice, so the second
+    would overwrite the first."""
+
+    def __init__(self, invoice: str) -> None:
+        super().__init__(invoice)
+        self.invoice = invoice
+
+    def __str__(self) -> str:
+        return f"the books hold two cases for invoice {self.invoice}"
 
 
 def firm(
@@ -100,93 +135,103 @@ def firm(
     cases: Sequence[Case],
     *,
     critic: bool,
+    settlement: Process,
     knowledge: Knowledge = NO_RULES,
     budget: int = PASSES,
 ) -> Effect[Settled[Books]]:
-    """Pass over `cases` in `books` until two passes leave the same cases open, each in the same
-    round for the same reason and none unlanded or compensated, or until `budget` passes have run.
-
-    A stopped case is asked again on every pass and a case in flight follows its holder, so either
-    can still close after the firm stops."""
-    named = {case.invoice.id: case for case in cases}
+    """Pass over `cases` in `books` under `settlement`'s settings until two passes leave every
+    case where it was and none is one a pass can advance, or until `budget` passes have run. A
+    pass keys its cases by invoice, so books holding two cases for one invoice are refused."""
+    named: dict[str, Case] = {}
+    for case in cases:
+        if case.invoice.id in named:
+            raise TwoCases(case.invoice.id)
+        named[case.invoice.id] = case
 
     def passed(before: Books) -> Effect[Books]:
         steps = [
-            partial(advance, named[id], books, last, critic=critic, knowledge=knowledge)
-            for id, last in before.open.items()
+            partial(advance, named[id], critic=critic, settlement=settlement, knowledge=knowledge)
+            for id in before.open
         ]
-        return Books(passes=before.passes + 1, open=_still_open((yield from gather(steps))))
+        advanced = yield from gather(steps)
+        still = {case.case: case for case in advanced if isinstance(case, Open)}
+        closed = {case.case: case for case in advanced if isinstance(case, Closed)}
+        return Books(passes=before.passes + 1, open=still, closed=before.closed | closed)
 
     def settled(before: Books, after: Books) -> bool:
-        runnable = {Last.UNLANDED, Last.COMPENSATED}
-        moved = before.open != after.open
-        return not moved and not any(
-            o is not None and o.last in runnable for o in after.open.values()
+        movable = any(
+            o is not None and o.last in ADVANCEABLE and not o.ended for o in after.open.values()
         )
+        return before == after.model_copy(update={"passes": before.passes}) and not movable
 
     first = Books(passes=0, open={id: None for id in named})
     loop = partial(fixpoint, first, passed, budget=budget, converged=settled)
     return (yield from scoped(compose_key(t"firm:{Name(books)}"), loop))
 
 
-def _still_open(advanced: Sequence[Open | Closed]) -> dict[str, Open | None]:
-    still: dict[str, Open | None] = {}
-    for case in advanced:
-        match case:
-            case Open():
-                still[case.case] = case
-            case Closed():
-                pass
-            case unreachable:
-                assert_never(unreachable)
-    return still
-
-
 def advance(
-    case: Case, books: str, last: Open | None, *, critic: bool, knowledge: Knowledge = NO_RULES
+    case: Case, *, critic: bool, settlement: Process, knowledge: Knowledge = NO_RULES
 ) -> Effect[Open | Closed]:
-    """One pass over `case` in `books`, `last` being how the pass before left it."""
+    """One pass over `case`: its settlement's next attempt, or its ending."""
+    opened = yield from has_opened(request_of(case, settlement.executor))
+    if not opened and (yield from statement(case.invoice.id)).owed == 0:
+        return Closed(case=case.invoice.id, attempt=None, obligation=None, owed=0, collector=None)
+    resolved = yield from resolve_cash(
+        case, critic=critic, settlement=settlement, knowledge=knowledge
+    )()
+    return disposition(case, resolved)
+
+
+def disposition(case: Case, result: Result) -> Open | Closed:
+    """Where `result` leaves `case`."""
     broken = tuple(name for name, holds in INVARIANTS.items() if not holds(case))
+    obligation = result.obligation
+    state = None if obligation is None else obligation.state
+    owed = None if obligation is None else obligation.owed
+    collector = result.collector
 
-    def opened(why: Last, number: int) -> Open:
-        return Open(case=case.invoice.id, broken=broken, last=why, round=number)
+    def closed(credit: Credit | None = None, generation: int | None = None) -> Closed:
+        return Closed(
+            case=case.invoice.id,
+            attempt=result.attempt,
+            revision=None if credit is None else credit.revision,
+            generation=generation,
+            obligation=state,
+            owed=owed,
+            collector=collector,
+        )
 
-    if last is not None and last.last is Last.DENIED:
-        return last
-    match (yield from standing(case, books)):
-        case Done(round=round):
-            return Closed(case=case.invoice.id, round=round.number)
-        case Claimed(round=round):
-            return opened(Last.IN_FLIGHT, round.number)
-        case Unfinished(round=round):
-            ended: Resolved | Uncontinued = yield from resume(case, round)()
-        case Unclaimed(round=round):
-            if (yield from statement(case.invoice.id)).owed == 0:
-                return Closed(case=case.invoice.id, round=round.number)
-            ended = yield from resolve(case, critic=critic, round=round, knowledge=knowledge)()
-        case unreachable:
-            assert_never(unreachable)
-    match _left_open(ended):
-        case None:
-            return Closed(case=case.invoice.id, round=round.number)
-        case why:
-            return opened(why, round.number)
+    def opened(
+        why: Last, ended: bool, credit: Credit | None = None, generation: int | None = None
+    ) -> Open:
+        return Open(
+            case=case.invoice.id,
+            attempt=result.attempt,
+            revision=None if credit is None else credit.revision,
+            generation=generation,
+            obligation=state,
+            owed=owed,
+            collector=collector,
+            broken=broken,
+            last=why,
+            ended=ended,
+        )
 
-
-def _left_open(resolved: Resolved | Uncontinued) -> Last | None:
-    """What keeps a case open once `resolved`, or `None` when it closed the case."""
-    match resolved:
-        case Completed() | Uncontinued(ending="completed"):
-            return None
-        case Compensated():
-            return Last.COMPENSATED
-        case Unlanded():
-            return Last.UNLANDED
-        case Superseded() | Unopened() | Uncontinued():
-            return Last.IN_FLIGHT
-        case Stopped():
-            return Last.STOPPED
+    match result:
+        case SettledCash(credit=credit, generation=generation):
+            return closed(credit, generation)
+        case AlreadyGranted() | Exhausted():
+            return closed()
         case Denied():
-            return Last.DENIED
+            return opened(Last.DENIED, True)
+        case Stopped():
+            return opened(Last.STOPPED, result.final)
+        case Contended():
+            return opened(Last.CONTENDED, result.final)
+        case Unposted(held_by=held_by, credit=credit, generation=generation):
+            why = Last.UNPOSTED if held_by is None else Last.IN_FLIGHT
+            return opened(why, False, credit, generation)
+        case InFlight(credit=credit, generation=generation):
+            return opened(Last.IN_FLIGHT, False, credit, generation)
         case unreachable:
             assert_never(unreachable)

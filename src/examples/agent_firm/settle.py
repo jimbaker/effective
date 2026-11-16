@@ -27,11 +27,30 @@ It runs in this order:
 | supervisor   | spawned once for each episode of the obligation, from its opening or its  |
 |              | reopening, while it is unsettled                                          |
 
+A settlement opens once, under its invoice and its payment (a filing by email, its channel and
+claimant), with its request; the same identity supplied with another request is refused. Each call
+works one numbered attempt:
+
+| the ledger holds                      | the call                                            |
+|---------------------------------------|-----------------------------------------------------|
+| a terminal attempt ending             | ends the settlement from it, and answers its ending |
+| the next attempt held by another run  | does nothing, and answers `InFlight`                |
+| a credit left unposted, another run   | does nothing, and answers `InFlight`, naming the    |
+| posting it                            | credit and its generation                           |
+| the next attempt free, or this run's  | applies the cash, records the obligation, works     |
+| the last attempt stopped or contended | asks again, until the opening's attempts are spent  |
+| its own credit left unposted          | posts that credit, with no decision                 |
+| an earlier credit left unposted       | posts it, then admits its own, deciding no more     |
+
+The models' decision runs in the attempt, after the cash and the obligation, and moves no money;
+an attempt reads the decision an earlier one recorded rather than ask again.
+
 Each result carries the balances after it (cash applied, cash unapplied, invoice open), the
 obligation's revision and its episode's supervisor. A refusal by the credit's mandate, or by the
 positive-amount policy, alone, is the result `Denied`; any other refusal is raised.
 """
 
+from collections.abc import Callable
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
@@ -43,11 +62,13 @@ from effective.api import Effect, claim_ledger, read_ledger, step
 from effective.domain import CallTool
 from effective.govern import Refusal, Unbound
 from effective.govern import Refused as Governed
-from effective.keys import Index, Name, Subject, compose_key
-from effective.ops import LedgerRow, Named
+from effective.handlers.base import content_digest
+from effective.keys import Index, Key, Name, Subject, compose_key
+from effective.ops import LedgerRow, Minted, Named
 from effective.spawning import spawn_child
 
-from .ar import ERP, key_of, performed, statement
+from .ar import CLAIMANT, ERP, key_of, performed, statement
+from .cases import Case, DiscountTerm, SlaTerms, Terms, in_cents
 from .erp.port import (
     RESULTS,
     Applied,
@@ -84,6 +105,10 @@ AR = "accounts-receivable"
 
 SUPERVISOR, SUPERVISED = "obligation-supervisor", "obligation-supervised"
 """The ledger kinds of who spawns an obligation's supervisor, and of the task it spawned."""
+OPENED, ATTEMPT, DECISION = "settlement-opened", "settlement-attempt", "settlement-decision"
+ATTEMPT_ENDED, ENDED = "settlement-attempt-ended", "settlement-ended"
+"""The ledger kinds of a settlement's records: its opening, each attempt, the attempt's decision
+and ending, and its own ending."""
 
 
 class Billed(BaseModel):
@@ -95,15 +120,6 @@ class Billed(BaseModel):
     issued: date
     due: date
     amount: Annotated[Cents, Field(gt=0)]
-
-
-class DiscountTerm(BaseModel):
-    """`percent` off the invoice when it is paid within `days` of its issue."""
-
-    model_config = ConfigDict(frozen=True)
-
-    percent: Annotated[int, Field(ge=0, le=100)]
-    days: Annotated[int, Field(ge=0)]
 
 
 class PaidInFull(BaseModel):
@@ -162,6 +178,10 @@ class Ended(BaseModel):
     obligation: Obligation
     collector: str | None
     """The task supervising the obligation's current episode, once one is spawned."""
+    attempt: int = 0
+    """The settlement's attempt that answered."""
+    final: bool = True
+    """Whether the settlement has ended; when not, a later pass opens or resumes an attempt."""
     earlier: tuple[EarlierPosting, ...] = ()
     """Credits admitted earlier that this settlement posted, or tried to, before its own."""
 
@@ -172,6 +192,8 @@ class Settled(Ended):
     result: Literal["settled"] = "settled"
     credit: chain.Credit | None = None
     memo: str | None = None
+    generation: int | None = None
+    """The credit's posting generation that completed."""
     discount: Cents = 0
     discount_refused: str | None = None
     """Why the term's discount, taken, was not applied and its memo reversed."""
@@ -219,12 +241,68 @@ class Unposted(Ended):
     generation: int
     reason: str
     held_by: str | None = None
+    pending: bool = False
+    """Whether the credit is an earlier settlement's, with this filing's own admission still to
+    come."""
+
+
+class Stopped(Ended):
+    """The models gave no usable decision; the cash is applied and the obligation recorded."""
+
+    result: Literal["stopped"] = "stopped"
+    reason: str
+
+
+class InFlight(BaseModel):
+    """Another run holds the settlement's current attempt, or the posting of the credit its last
+    attempt left unposted, and has not ended it: this call did nothing, and reports what the
+    ledger holds."""
+
+    result: Literal["in-flight"] = "in-flight"
+    held_by: str
+    attempt: int
+    obligation: Obligation | None
+    final: bool = False
+    credit: chain.Credit | None = None
+    """The credit whose posting another run holds, when it is the posting that is held."""
+    generation: int | None = None
+    collector: str | None = None
+    """The task supervising the obligation's current episode, once one is spawned."""
 
 
 type Result = Annotated[
-    Settled | Denied | AlreadyGranted | Exhausted | Contended | Unposted,
+    Settled | Denied | AlreadyGranted | Exhausted | Contended | Unposted | Stopped | InFlight,
     Field(discriminator="result"),
 ]
+
+
+class Decided(BaseModel):
+    """The models' decision on a filing: the credit they name and what it cites. It moves no
+    money: the contract decides the credit, and the approver reads this beside it."""
+
+    credit: Cents
+    cites: tuple[str, ...]
+
+
+class Undecided(BaseModel):
+    """The models gave no usable decision, and why."""
+
+    reason: str
+
+
+type Decide = Callable[[], Effect[Decided | Undecided]]
+"""The models' work on a filing, run by the attempt after the cash and the obligation."""
+
+
+class SettlementRestated(ValueError):
+    """An existing settlement identity supplied with a different request."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(key)
+        self.key = key
+
+    def __str__(self) -> str:
+        return f"the settlement {self.key} opened with another request"
 
 
 class Settlement(BaseModel):
@@ -238,6 +316,10 @@ class Settlement(BaseModel):
     proposer: str
     """Who proposes a filing's credit, whom its mandate's ruler must not be."""
     attempts: Annotated[int, Field(ge=1)]
+    """How many credit revisions one attempt's admission proposes before it is contended."""
+    settlement_attempts: Annotated[int, Field(ge=1)]
+    """How many attempts a settlement's decision and admission work gets before a stopped or
+    contended attempt ends it; recovering a posting is not bounded by it."""
     supervision: Supervision
     remitted: Annotated[int, Field(ge=0)]
     """How many of the invoice's remittances the firm has read, this one included."""
@@ -335,22 +417,32 @@ def _discounted(invoice: str, leg: str) -> Named:
     return Named(compose_key(t"settle-discount:{Name(leg)},{Subject(invoice)}"))
 
 
-def _credited(request: SlaFiling, settlement: Settlement) -> Effect[dict[str, Any]]:
+def _credited(
+    request: SlaFiling, settlement: Settlement, decision: Decided | None
+) -> Effect[dict[str, Any]]:
     """The filing's credit, as the fields of its result: its posting, or what the chain and the
-    gate answered instead."""
+    gate answered instead; the credit admitted carries `decision` for its approver."""
     earlier: list[EarlierPosting] = []
     for credit in (yield from _unposted(request.claim)):
         retried = yield from _posting(credit, request, settlement)
         memo, generation = retried.get("memo"), int(retried.get("generation", 0))
         earlier.append(EarlierPosting(credit=credit, generation=generation, memo=memo))
         if retried["result"] != "settled":
-            return retried | {"earlier": tuple(earlier)}
-    return (yield from _admitted(request, settlement)) | {"earlier": tuple(earlier)}
+            return retried | {"earlier": tuple(earlier), "pending": True}
+    own = yield from _admitted(request, settlement, decision)
+    return own | {"earlier": tuple(earlier), "pending": False}
 
 
-def _admitted(request: SlaFiling, settlement: Settlement) -> Effect[dict[str, Any]]:
-    """The filing admitted on its chain, and its credit posted."""
+def _admitted(
+    request: SlaFiling, settlement: Settlement, decision: Decided | None
+) -> Effect[dict[str, Any]]:
+    """The filing admitted on its chain, its row carrying `decision`, and its credit posted."""
     found = entitlement(request.contract, request.telemetry)
+    evidence = (
+        None
+        if decision is None
+        else {"decided": str(decision.credit), "cites": ", ".join(decision.cites)}
+    )
     try:
         admission: (
             chain.Credit | chain.Exhausted | chain.AlreadyGranted | chain.Contended
@@ -361,6 +453,7 @@ def _admitted(request: SlaFiling, settlement: Settlement) -> Effect[dict[str, An
             settlement.proposer,
             request.claimant,
             attempts=settlement.attempts,
+            commit=partial(chain.committed, evidence=evidence),
         )
     except Unbound:
         # A ruling on another effect is no denial: the credit changed under it.
@@ -466,8 +559,10 @@ def _owed(invoice: Billed, note: str, attempts: int) -> Effect[tuple[Obligation,
     """The invoice's obligation after this settlement, and what the statement shows owed: the
     latest revision read first and the statement after it, so the evidence is never older than
     the revision it moves; an opening, or a revision another settlement claims first, sends both
-    to be read again, at most `attempts` times."""
-    for _ in range(attempts):
+    to be read again, and the revision is given up after `attempts` revisions other settlements
+    claimed first."""
+    stale = 0
+    while stale < attempts:
         latest = yield from head(invoice.id)
         read = yield from statement(invoice.id)
         owed = _cents(invoice.id, read.owed)
@@ -497,7 +592,7 @@ def _owed(invoice: Billed, note: str, attempts: int) -> Effect[tuple[Obligation,
             case Obligation():
                 return landed, owed
             case StaleObligation():
-                continue
+                stale += 1
             case unreachable:
                 assert_never(unreachable)
     raise ContendedObligation(invoice.id, attempts)
@@ -535,17 +630,32 @@ def _settled_state(state: State) -> bool:
             assert_never(unreachable)
 
 
+def _supervised(obligation: str) -> Effect[tuple[Index, Key, str | None]]:
+    """The obligation's current episode, where the ledger records the task supervising it, and
+    the task, once one is spawned."""
+    episode = Index((yield from _episode(obligation)))
+    supervised = compose_key(
+        t"obligation-supervised:{Subject(obligation)},episode={episode:default=0}"
+    )
+    spawned = yield from read_ledger(supervised)
+    return episode, supervised, None if spawned is None else str(spawned["task"])
+
+
+def _collector(obligation: Obligation | None) -> Effect[str | None]:
+    """The task supervising `obligation`'s current episode, read without spawning one."""
+    if obligation is None:
+        return None
+    return (yield from _supervised(obligation.id))[2]
+
+
 def _supervisor(
     obligation: Obligation, invoice: Billed, settlement: Settlement
 ) -> Effect[str | None]:
     """The task supervising the obligation's current episode: spawned by the first settlement
     that finds the episode unsettled, and read back by every later one."""
-    episode = Index((yield from _episode(obligation.id)))
-    supervised = compose_key(
-        t"obligation-supervised:{Subject(obligation.id)},episode={episode:default=0}"
-    )
-    if (spawned := (yield from read_ledger(supervised))) is not None:
-        return str(spawned["task"])
+    episode, supervised, task = yield from _supervised(obligation.id)
+    if task is not None:
+        return task
     if obligation.state not in (State.OPEN, State.OFFERED):
         return None
     held = yield from claim_ledger(
@@ -578,26 +688,302 @@ def _supervisor(
     return str(child.task_id)
 
 
-def settle_cash(request: Request, settlement: Settlement) -> Effect[Result]:
+TERMINAL = frozenset({"settled", "denied", "already-granted", "exhausted"})
+"""The results that end a settlement at the attempt that reaches them."""
+BOUNDED = frozenset({"stopped", "contended"})
+"""The results that end a settlement once its attempts are spent."""
+
+
+def _identity(request: Request) -> Key:
+    """Who a settlement is: an invoice and the payment settled against it, or an invoice and a
+    filing by its channel and its claimant."""
+    invoice = Subject(request.invoice.id)
+    match request:
+        case PaidInFull(remittance=paid) | EarlyPaymentDiscount(remittance=paid):
+            return compose_key(t"paid:{invoice},{Subject(paid.payment)}")
+        case SlaFiling(remittance=Remittance() as paid):
+            return compose_key(t"paid:{invoice},{Subject(paid.payment)}")
+        case SlaFiling(claim=claim, claimant=claimant):
+            return compose_key(t"filed:{invoice},{Subject(claim.channel)},{Subject(claimant)}")
+        case unreachable:
+            assert_never(unreachable)
+
+
+def _opened_key(request: Request) -> Key:
+    return compose_key(t"settlement;{_identity(request):domain=address}")
+
+
+def _ended_key(request: Request) -> Key:
+    return compose_key(t"settlement-ended;{_identity(request):domain=address}")
+
+
+def _attempt_key(request: Request, n: int) -> Key:
+    at = Index(n)
+    return compose_key(t"settlement-attempt:n={at:default=0};{_identity(request):domain=address}")
+
+
+def _attempt_ended_key(request: Request, n: int) -> Key:
+    at = Index(n)
+    return compose_key(
+        t"settlement-attempt-ended:n={at:default=0};{_identity(request):domain=address}"
+    )
+
+
+def _decision_key(request: Request, n: int) -> Key:
+    at = Index(n)
+    return compose_key(t"settlement-decision:n={at:default=0};{_identity(request):domain=address}")
+
+
+def _opened(request: Request, settlement: Settlement) -> Effect[tuple[Request, Settlement]]:
+    """Open the settlement under its identity, refused when the identity opened with another
+    request: the opening's request and settings, with this call's executor and remittances read.
+    A filing by deduction keeps the opening's claimant whichever executor takes a later attempt; a
+    filing by email holds its claimant in its identity."""
+    asked = REQUEST.dump_python(request, mode="json")
+    digest = content_digest({k: v for k, v in asked.items() if k != "claimant"})
+    held = yield from claim_ledger(
+        LedgerRow(
+            event_id=_opened_key(request),
+            kind=OPENED,
+            request=asked,
+            digest=digest,
+            settings=settlement.model_dump(mode="json", exclude={"executor", "remitted"}),
+        )
+    )
+    if held.get("digest") != digest:
+        raise SettlementRestated(_opened_key(request).stored())
+    calls = {"executor": settlement.executor, "remitted": settlement.remitted}
+    opened = REQUEST.validate_python(held["request"])
+    return opened, Settlement.model_validate(dict(held["settings"]) | calls)
+
+
+def has_opened(request: Request) -> Effect[bool]:
+    """Whether a settlement under `request`'s identity has opened."""
+    return (yield from read_ledger(_opened_key(request))) is not None
+
+
+def _current(request: Request) -> Effect[tuple[int, dict[str, Any] | None]]:
+    """The settlement's first attempt with no ending, and the ending of the one before it, which
+    is the settlement's answer when it is terminal."""
+    n, before = 0, None
+    while (ending := (yield from read_ledger(_attempt_ended_key(request, n)))) is not None:
+        n, before = n + 1, ending
+    return n, before
+
+
+def _decided_before(request: Request, n: int) -> Effect[Decided | None]:
+    """The usable decision an earlier attempt of the settlement recorded, if one did."""
+    for at in range(n):
+        row = yield from read_ledger(_decision_key(request, at))
+        if row is not None and "credit" in row:
+            return Decided.model_validate({k: row[k] for k in ("credit", "cites")})
+    return None
+
+
+def _held_posting(
+    before: dict[str, Any] | None, settlement: Settlement
+) -> Effect[tuple[chain.Credit, posting.InFlight] | None]:
+    """The credit the last attempt left unposted, and another executor's hold on its posting, if
+    one holds it, so the settlement opens no attempt that could only find it held."""
+    match before:
+        case {"result": {"result": "unposted", "credit": dict() as left}}:
+            credit = chain.Credit.model_validate(left)
+        case _:
+            return None
+    holding = yield from posting.holder(credit, settlement.executor)
+    return None if holding is None else (credit, holding)
+
+
+def _ended(request: Request, row: dict[str, Any]) -> Effect[Result]:
+    """The settlement's canonical ending: `row`, or the ending another run claimed first."""
+    held = yield from claim_ledger(LedgerRow(event_id=_ended_key(request), kind=ENDED, result=row))
+    return RESULT.validate_python(held["result"])
+
+
+def _attempted(
+    request: Request,
+    settlement: Settlement,
+    n: int,
+    before: dict[str, Any] | None,
+    decide: Decide | None,
+) -> Effect[dict[str, Any]]:
+    """Attempt `n`'s work: the request's credit or discount. A filing whose last attempt left its
+    own credit unposted posts that credit; one whose last attempt left an earlier settlement's
+    credit unposted takes the earlier credits and its own admission up again. Neither asks the
+    models again once an earlier attempt recorded their decision."""
+    match request:
+        case PaidInFull():
+            return {"result": "settled"}
+        case EarlyPaymentDiscount():
+            return {"result": "settled"} | (yield from _discount(request))
+        case SlaFiling():
+            match before:
+                case {"result": {"result": "unposted", "pending": False, "credit": dict() as own}}:
+                    credit = chain.Credit.model_validate(own)
+                    return (yield from _posting(credit, request, settlement)) | {"pending": False}
+                case _:
+                    pass
+            decision = yield from _decided_before(request, n)
+            if decide is not None and decision is None:
+                asked: Decided | Undecided = yield from decide()
+                held = yield from claim_ledger(
+                    LedgerRow(
+                        event_id=_decision_key(request, n),
+                        kind=DECISION,
+                        **asked.model_dump(mode="json"),
+                    )
+                )
+                answered: Decided | Undecided = DECIDED.validate_python(
+                    {k: v for k, v in held.items() if k in {"credit", "cites", "reason"}}
+                )
+                match answered:
+                    case Undecided(reason=reason):
+                        return {"result": "stopped", "reason": reason}
+                    case Decided():
+                        decision = answered
+                    case unreachable:
+                        assert_never(unreachable)
+            return (yield from _credited(request, settlement, decision))
+        case unreachable:
+            assert_never(unreachable)
+
+
+def settle_cash(
+    request: Request, settlement: Settlement, decide: Decide | None = None
+) -> Effect[Result]:
     """Settle `request`'s cash against its invoice, its discount or its credit, and what is left
-    as the invoice's obligation."""
+    as the invoice's obligation, in the settlement's next attempt.
+
+    The attempt is claimed first, by the executor and a token minted for this run, so another run
+    finding it held does nothing; the owner, or the engine's retry of it, applies the cash and
+    records the obligation before `decide`, the models' work, runs. An ended settlement, or one
+    whose last attempt ended it, answers with its ending, which the first run to end it claimed."""
+    request, settlement = yield from _opened(request, settlement)
+    n, before = yield from _current(request)
+    if before is not None and before["result"].get("final"):
+        return (yield from _ended(request, before["result"]))
+    if (held_posting := (yield from _held_posting(before, settlement))) is not None:
+        credit, holding = held_posting
+        obligation = yield from head(request.invoice.id)
+        return InFlight(
+            held_by=holding.executor,
+            attempt=n - 1,
+            obligation=obligation,
+            credit=credit,
+            generation=holding.generation,
+            collector=(yield from _collector(obligation)),
+        )
+    token = yield from step(
+        CLAIMANT, CallTool(name=CLAIMANT, args={}, result_schema=str), idempotency_key=Minted()
+    )
+    held = yield from claim_ledger(
+        LedgerRow(
+            event_id=_attempt_key(request, n),
+            kind=ATTEMPT,
+            executor=settlement.executor,
+            token=token,
+        )
+    )
+    if held.get("token") != token:
+        obligation = yield from head(request.invoice.id)
+        return InFlight(
+            held_by=str(held["executor"]),
+            attempt=n,
+            obligation=obligation,
+            collector=(yield from _collector(obligation)),
+        )
     invoice, remittance = request.invoice, request.remittance
     unapplied = 0 if remittance is None else (yield from _cash(invoice.id, remittance))
     applied = 0 if remittance is None else remittance.amount - unapplied
-    match request:
-        case PaidInFull():
-            fields: dict[str, Any] = {"result": "settled"}
-        case EarlyPaymentDiscount():
-            fields = {"result": "settled"} | (yield from _discount(request))
-        case SlaFiling():
-            fields = yield from _credited(request, settlement)
-        case unreachable:
-            assert_never(unreachable)
-    obligation, owed = yield from _owed(invoice, str(fields["result"]), settlement.attempts)
+    yield from _owed(invoice, "the cash applied", settlement.attempts)
+    fields = yield from _attempted(request, settlement, n, before, decide)
+    result = str(fields["result"])
+    final = result in TERMINAL or (result in BOUNDED and n + 1 >= settlement.settlement_attempts)
+    obligation, owed = yield from _owed(invoice, result, settlement.attempts)
     collector = yield from _supervisor(obligation, invoice, settlement)
     balances = Balances(applied=applied, unapplied=unapplied, open=owed)
-    ended = fields | {"balances": balances, "obligation": obligation, "collector": collector}
-    return RESULT.validate_python(ended)
+    answered = RESULT.validate_python(
+        fields
+        | {
+            "balances": balances,
+            "obligation": obligation,
+            "collector": collector,
+            "attempt": n,
+            "final": final,
+        }
+    )
+    row = RESULT.dump_python(answered, mode="json")
+    yield from claim_ledger(
+        LedgerRow(event_id=_attempt_ended_key(request, n), kind=ATTEMPT_ENDED, result=row)
+    )
+    if final:
+        return (yield from _ended(request, row))
+    return answered
+
+
+class Untermed(ValueError):
+    """A case whose terms the firm's records do not hold, which no request can be made from."""
+
+    def __init__(self, case: str) -> None:
+        super().__init__(case)
+        self.case = case
+
+    def __str__(self) -> str:
+        return f"the case {self.case} holds no terms to settle it under"
+
+
+def _cents_of(case: str, dollars: Decimal) -> Cents:
+    if not in_cents(dollars):
+        raise FractionalCents(case, dollars)
+    return int(dollars * 100)
+
+
+def request_of(case: Case, claimant: str) -> Request:
+    """The request a case is settled with: its invoice and payment in cents and days, and what its
+    terms say the credit is computed from. A filing by deduction claims the case's gap, and is
+    paid to the contract's first payee; `claimant` is the run that files it."""
+    terms = case.terms
+    if terms is None:
+        raise Untermed(case.name)
+    invoice = Billed(
+        id=case.invoice.id,
+        issued=date.fromisoformat(case.invoice.issued),
+        due=terms.due,
+        amount=_cents_of(case.name, case.invoice.amount),
+    )
+    paid = Remittance(
+        payment=case.payment.id,
+        amount=_cents_of(case.name, case.payment.amount),
+        received=date.fromisoformat(case.payment.received),
+        advice=case.payment.memo,
+    )
+    match terms:
+        case Terms(sla=SlaTerms(contract=contract, telemetry=telemetry)):
+            claim = chain.Claim(
+                customer=contract.customer,
+                service=contract.service,
+                period=telemetry.period,
+                invoice=case.invoice.id,
+                channel="deduction",
+                claimed=_cents_of(case.name, case.gap),
+            )
+            return SlaFiling(
+                invoice=invoice,
+                contract=contract,
+                telemetry=telemetry,
+                claim=claim,
+                claimant=claimant,
+                recipient=contract.payees[0],
+                remittance=paid,
+            )
+        case Terms(discount=DiscountTerm() as term):
+            return EarlyPaymentDiscount(invoice=invoice, remittance=paid, term=term)
+        case Terms():
+            return PaidInFull(invoice=invoice, remittance=paid)
+        case unreachable:
+            assert_never(unreachable)
 
 
 RESULT: TypeAdapter[Result] = TypeAdapter(Result)
+REQUEST: TypeAdapter[Request] = TypeAdapter(Request)
+DECIDED: TypeAdapter[Decided | Undecided] = TypeAdapter(Decided | Undecided)

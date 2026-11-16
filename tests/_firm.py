@@ -199,10 +199,12 @@ def replayed(
     run: Run,
     program: Callable[[], Effect[Any]] | None = None,
     walked: list[tuple[Segment | None, ...]] | None = None,
+    *,
+    gated: Callable[[str], Any] | None = None,
 ) -> Any:
     """`run` replayed with an interpreter that refuses every call, from the program it ran: an
-    admitted resolution unless `program` says otherwise. Each pass the approval lets through
-    appends its rulers to `walked`."""
+    admitted resolution unless `program` says otherwise. The run's gate is `gated` of its id,
+    or the settlement's approval, each pass of which appends its rulers to `walked`."""
     passed = [] if walked is None else walked
     raw = backend.unclaimed_ctx(run.task_id)
     try:
@@ -217,7 +219,11 @@ def replayed(
             viewer,
             unasked,
             ledger=None,
-            op_layers=(gate(run.run_id, watched(approval(PROPOSER, APPROVERS), passed)),),
+            op_layers=(
+                gate(run.run_id, watched(approval(PROPOSER, APPROVERS), passed))
+                if gated is None
+                else gated(run.run_id),
+            ),
         )
         return handler.run(program or admitted(Manifest.admitted(run.params)))
     finally:

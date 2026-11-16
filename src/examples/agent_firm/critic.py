@@ -28,7 +28,7 @@ from effective.handlers.durable import DurableHandler
 from effective.viewing import ViewingCtx
 
 from . import paper
-from .cases import Case
+from .cases import BANKED, Case
 from .engage import Critique, Proposal, engage
 from .world import World
 
@@ -51,10 +51,11 @@ class Scenario:
 
     @property
     def digest(self) -> str:
-        """What the critic is shown: the case and the proposal, by content."""
+        """The scenario's identity: the case's banked fields (its name, and what a model is shown
+        of it) and the proposal, by content."""
         return content_digest(
             {
-                "case": self.case.model_dump(mode="json"),
+                "case": self.case.model_dump(mode="json", include=set(BANKED)),
                 "proposal": self.proposal.model_dump(mode="json"),
             }
         )

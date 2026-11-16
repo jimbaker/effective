@@ -463,6 +463,48 @@ def test_a_draft_recovered_after_a_lost_answer_is_checked_before_its_claims(arm,
     assert _found(erp.perform(other, fresh("the other's own key"))) is Found.CREATED
 
 
+@dataclass
+class WaitsBeforeItsDraft:
+    """A transport whose first draft waits for `meanwhile`, then commits as asked."""
+
+    inner: Transport
+    meanwhile: Callable[[], object]
+    ran: bool = False
+
+    def call(self, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
+        if _writes_a_draft(model, method) and not self.ran:
+            self.ran = True
+            self.meanwhile()
+        return self.inner.call(model, method, *args, **kwargs)
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("arm", ERPS)
+def test_an_issue_refused_for_another_amount_under_its_key_claims_nothing(arm):
+    """While the first issue's draft is under way, an issue of the same document for another
+    amount under the same key claims the document and dies before claiming the key. The first
+    finds the document held by a draft its key names that describes another invoice: it is
+    refused, and claims the key for nothing."""
+    transport, documents, books = opened(arm, [SLA_CAP])()
+    erp, key = OdooErp(transport, documents, books), fresh("the issue")
+    other = ISSUE.model_copy(update={"amount": Decimal(3000)})
+    keyed = erp.keyed(INVOICE)
+
+    def other_dies() -> None:
+        with suppress(Unknown):
+            OdooErp(DiesAtClaim(transport, 2), documents, books).perform(other, key)
+
+    match OdooErp(WaitsBeforeItsDraft(transport, other_dies), documents, books).perform(
+        ISSUE, key
+    ):
+        case Refused(reason=reason):
+            assert reason == ANOTHER["issue"]
+        case unexpected:
+            raise AssertionError(unexpected)
+    assert erp.keyed(INVOICE) == keyed
+
+
 @pytest.mark.conformance
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
@@ -869,6 +911,7 @@ def _live() -> tuple[Transport, OdooErp, dict[str, int], int]:
 
 
 @pytest.mark.adversarial
+@pytest.mark.odoo
 def test_two_releases_of_one_match_at_once_remove_it():
     """Each release, held open after it counts the other's hold, would leave the match to the
     other; serialized, the later one is the last and removes it."""
@@ -888,6 +931,7 @@ def test_two_releases_of_one_match_at_once_remove_it():
 
 
 @pytest.mark.adversarial
+@pytest.mark.odoo
 def test_an_apply_and_its_undo_at_once_land_as_one_order_would():
     """The apply, held open after it read no claim, and its undo run at once: in either order the
     undo leaves the books unmatched, and the key asked again lands nothing."""
@@ -906,6 +950,7 @@ def test_an_apply_and_its_undo_at_once_land_as_one_order_would():
 
 
 @pytest.mark.adversarial
+@pytest.mark.odoo
 def test_an_adoption_beside_the_last_release_holds_a_match_that_stands():
     """An adoption, held open after it read the match, and the release of the match's only other
     claim run at once: the adopting key ends up holding a match that stands."""
@@ -1178,6 +1223,7 @@ def test_an_op_lands_once_when_its_replay_overlaps_it(arm, op):
 
 @pytest.mark.conformance
 @pytest.mark.adversarial
+@pytest.mark.odoo
 @pytest.mark.parametrize("op", ["post", "reverse"])
 def test_two_attempts_at_once_land_one_entry_on_odoo(op):
     open_, case = opened("odoo", [SLA_CAP]), OPS[op]
@@ -1208,6 +1254,16 @@ def test_two_attempts_at_once_land_one_entry_on_odoo(op):
         trial()
 
 
+SWITCHES = 3
+"""How many times the every-schedule tests let two attempts switch turns. Three, and two is too
+few: a scripted Odoo that lets an older draft take over a key a newer, unposted draft holds posts
+two memos under one key only in a schedule with three switches (the first attempt's first three
+calls, the second's next five, the first's next five, then the second's last six). With that fault
+planted, every schedule with at most two switches passes, and four of these tests fail at three.
+Three switches run about ten times the interleavings two do, so the slowest of these tests start
+first (`START_FIRST` in `tests/conftest.py`)."""
+
+
 def _turned(
     turns: Turns, name: str, transport: Transport, documents: Any, asked: ErpOp, key: str
 ) -> ErpResult:
@@ -1222,7 +1278,7 @@ def test_two_attempts_land_once_in_every_schedule_of_their_calls(op):
     """On the scripted Odoo, two attempts of one op under one key, interleaved call by call in
     every order with at most three switches between them."""
     open_, case, explored = opened("scripted", [SLA_CAP]), OPS[op], 0
-    for turns in schedules(["a", "b"], switches=3):
+    for turns in schedules(["a", "b"], switches=SWITCHES):
         transport, documents, books = open_()
         erp = OdooErp(transport, documents, books)
         asked, key = case.setup(erp), fresh("the op")
@@ -1250,7 +1306,7 @@ def test_two_documents_under_one_key_leave_the_loser_usable_in_every_schedule(op
     asked, other_id, _ = DOCUMENT_OPS[op]
     other = asked.model_copy(update={"document": other_id})
     open_, explored = opened("scripted", [SLA_CAP]), 0
-    for turns in schedules(["a", "b"], switches=3):
+    for turns in schedules(["a", "b"], switches=SWITCHES):
         transport, documents, books = open_()
         erp, key = OdooErp(transport, documents, books), fresh("the op")
         requests = {"a": asked, "b": other}
@@ -1286,7 +1342,7 @@ def test_two_keys_recovering_one_stale_claim_land_the_document_once_in_every_sch
     refused, and the claim that landed stands."""
     asked, _, kind = DOCUMENT_OPS[op]
     open_, explored = opened("scripted", [SLA_CAP]), 0
-    for turns in schedules(["a", "b"], switches=3):
+    for turns in schedules(["a", "b"], switches=SWITCHES):
         transport, documents, books = open_()
         erp = OdooErp(transport, documents, books)
         stale = {"module": DOCUMENTS, "name": document_name(books, asked.document)}
@@ -1432,7 +1488,7 @@ def test_two_divergent_memos_under_one_key_post_one_in_every_schedule():
     left."""
     open_, explored = opened("scripted", [SLA_CAP]), 0
     other = MEMO.model_copy(update={"amount": Decimal(3000)})
-    for turns in schedules(["a", "b"], switches=3):
+    for turns in schedules(["a", "b"], switches=SWITCHES):
         transport, documents, books = open_()
         erp, key, asked = (
             OdooErp(transport, documents, books),

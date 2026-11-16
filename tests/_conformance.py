@@ -16,6 +16,7 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing, nullcontext
 from enum import StrEnum
 from typing import Any, assert_never
 from uuid import UUID, uuid4
@@ -1734,6 +1735,10 @@ class SqliteBackend:
         ).fetchall()
         return [r[0] for r in rows]
 
+    def ledger(self, run_id: str) -> nullcontext[SqliteLedger]:
+        """The ledger a task of `run_id` writes, on the app's shared connection and write lock."""
+        return nullcontext(SqliteLedger(self.app.conn, run_id, self.app.write_lock))
+
     def ledger_payloads(self, run_id: str) -> list[dict[str, Any]]:
         """The canonical rows, which is what a reader such as `runview` is handed."""
         return list(sqlite_payloads(self.app.conn, run_id))
@@ -2037,6 +2042,12 @@ class AbsurdBackend:
                 "SELECT event_id FROM ledger WHERE workflow_run_id=%s ORDER BY seq", (run_id,)
             ).fetchall()
         return [r[0] for r in rows]
+
+    def ledger(self, run_id: str) -> Any:
+        """The ledger one execution of a task of `run_id` writes, closed when it ends."""
+        from effective.ledger import PostgresLedger
+
+        return closing(PostgresLedger(PG_DSN, workflow_run_id=run_id))
 
     def ledger_payloads(self, run_id: str) -> list[dict[str, Any]]:
         """The canonical rows, which is what a reader such as `runview` is handed."""

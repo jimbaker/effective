@@ -2,6 +2,7 @@
 
 - **Date:** 2026-10-14
 - **Status:** Accepted, and built.
+- **Amended by:** [ADR-0029](0029-the-firm-settles-through-settle-cash.md), §4, for the firm; `ar.settle` keeps this record as written.
 - **Relates to:** [ADR-0027](0027-the-firm-settles-to-a-fixpoint.md) (the terms row this binds),
   [ADR-0018](0018-measured-spend-accrual.md) (the recorded format an answer is read under).
 

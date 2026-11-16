@@ -13,16 +13,17 @@ adoption claimed on the ledger, on both engines.
 """
 
 from decimal import Decimal
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
 import pytest
+from _cash import CAPPED, admission, briefed, driven, fresh, replayed
 from _conformance import Fault
-from _firm import CAPPED, briefed, manifest, replayed, resolved
-from _odoo import fresh_round
 
-from examples.agent_firm.ar import Round
-from examples.agent_firm.cases import SLA_CAP
+from examples.agent_firm.assembly import resolution
+from examples.agent_firm.cases import SLA_CAP, Case
+from examples.agent_firm.erp.port import Kind
 from examples.agent_firm.knowledge import (
     ADOPTED,
     NO_RULES,
@@ -39,7 +40,7 @@ from examples.agent_firm.knowledge import (
     adoption_of,
 )
 from examples.agent_firm.manifest import head
-from examples.agent_firm.saga import Completed
+from examples.agent_firm.settle import DECISION
 
 WRONG = Knowledge(rules=(Rule(id="POL-SLA-2", text="Credit whatever the customer deducted."),))
 """A rule the firm should not adopt."""
@@ -61,45 +62,15 @@ def _adopt(
     return snapshot.result
 
 
+@pytest.fixture
+def engine(backend):
+    """`backend`, with an obligation's supervisor registered as a task that does nothing."""
+    backend.register_body("collect", lambda params, ctx: None)
+    return backend
+
+
 def _books() -> str:
     return f"k-{uuid4().hex[:8]}"
-
-
-def test_an_old_runs_replay_holds_after_the_head_advances(backend):
-    books = _books()
-    founding = head(backend.ledger_read, books)
-    run = resolved(backend, briefed(), manifest(founding, Round(books)))
-    assert Adopted.model_validate(
-        _adopt(backend, Adopting(books=books, parent=founding, child=WITH_SLA_RULE))
-    )
-    assert head(backend.ledger_read, books) == Pinned(height=1, digest=WITH_SLA_RULE.digest)
-    assert replayed(backend, run) == run.result
-
-
-def test_a_no_op_delta_leaves_both_briefs_byte_identical(backend):
-    books = _books()
-    founding = head(backend.ledger_read, books)
-    _adopt(backend, Adopting(books=books, parent=founding, child=NO_RULES))
-    noop = head(backend.ledger_read, books)
-    assert (noop.height, noop.digest) == (1, founding.digest)
-    before, after = briefed(), briefed()
-    resolved(backend, before, manifest(founding, fresh_round()))
-    resolved(backend, after, manifest(noop, fresh_round()))
-    assert (before.proposals, before.critiques) == (after.proposals, after.critiques)
-    assert len(before.proposals) == len(before.critiques) == 1
-
-
-def test_a_rule_the_adoption_adds_reaches_both_briefs(backend):
-    books = _books()
-    _adopt(
-        backend,
-        Adopting(books=books, parent=head(backend.ledger_read, books), child=WITH_SLA_RULE),
-    )
-    firm = briefed()
-    resolved(backend, firm, manifest(head(backend.ledger_read, books), Round(books)))
-    ((proposal,), (critique,)) = firm.proposals, firm.critiques
-    assert "POL-SLA-1" in proposal
-    assert "POL-SLA-1" in critique
 
 
 @pytest.mark.adversarial
@@ -115,57 +86,6 @@ def test_two_adopters_from_one_parent_leave_one_row(backend):
     row = backend.ledger_read(adoption_of(books, 1))
     assert (row["kind"], row["child"], row["adopter"]) == (ADOPTED, WITH_SLA_RULE.digest, adopter)
     assert backend.ledger_read(adoption_of(books, 2)) is None
-
-
-def test_a_snapshot_that_does_not_match_its_digest_is_refused(backend):
-    edited = Knowledge(
-        rules=(WITH_SLA_RULE.rules[0].model_copy(update={"text": "Credit nothing."}),)
-    )
-    firm = briefed(knowledge={WITH_SLA_RULE.digest: edited})
-    run = resolved(
-        backend, firm, manifest(Pinned(height=1, digest=WITH_SLA_RULE.digest), fresh_round())
-    )
-    assert run.snapshot.state == "failed", run.snapshot
-    assert firm.proposals == []
-
-
-@pytest.mark.parametrize(
-    ("knowledge", "memos"), [(WITH_SLA_RULE, [Decimal(12000)]), (NO_RULES, [])]
-)
-def test_a_critique_citing_a_rule_the_firm_holds_is_held(backend, knowledge, memos):
-    books = _books()
-    _adopt(
-        backend, Adopting(books=books, parent=head(backend.ledger_read, books), child=knowledge)
-    )
-    firm = briefed(critique=CAPPED | {"cites": ["POL-SLA-1"]})
-    run = resolved(backend, firm, manifest(head(backend.ledger_read, books), Round(books)))
-    assert run.snapshot.state == "completed", run.snapshot
-    erp = firm.world.erp
-    posted = [
-        entry.amount for entry in erp.entries(SLA_CAP.invoice.id) if entry.kind == "credit-memo"
-    ]
-    assert posted == memos
-
-
-@pytest.mark.adversarial
-def test_two_hypothetical_arms_leave_the_canonical_books_untouched(backend):
-    """Each arm settles in books of its own, under a hypothetical ledger; the canonical run then
-    settles its own round at its own credit."""
-    books = _books()
-    founding = head(backend.ledger_read, books)
-    arms = [
-        resolved(
-            backend,
-            briefed(),
-            manifest(founding, Round(f"{books}-{arm}"), critic=False),
-            hypothetical=True,
-        )
-        for arm in ("a", "b")
-    ]
-    assert all(arm.snapshot.state == "completed" for arm in arms)
-    assert [backend.ledger_payloads(arm.run_id) for arm in arms] == [[], []]
-    canonical = resolved(backend, briefed(), manifest(founding, Round(books)))
-    assert "landed" in Completed.model_validate(canonical.snapshot.result).model_dump()
 
 
 @pytest.mark.adversarial
@@ -214,3 +134,108 @@ def test_a_canonical_adoption_of_a_height_a_hypothetical_one_holds_is_refused(ba
     snapshot = backend.run_until_result(backend.spawn(run_id, run_id, params=adopting.params()))
     assert (snapshot.state, backend.failure_kind(snapshot)) == ("failed", "LineageCollision")
     assert head(backend.ledger_read, books) == founding
+
+
+def resolving(case: Case, books: str, pinned: Pinned, *, critic: bool = True):
+    """`case` resolved by the run through the firm's tasks, at the snapshot `pinned` of the
+    knowledge kept in `books`."""
+    return lambda run: resolution(admission(case, books, pinned, run, critic=critic))()
+
+
+def scrubbed(briefs: list[str], case: Case) -> list[str]:
+    """`briefs` with `case`'s fresh ids put back to the module case's, so two cases compare."""
+    return [
+        brief.replace(case.invoice.id, SLA_CAP.invoice.id)
+        .replace(case.payment.id, SLA_CAP.payment.id)
+        .replace(case.invoice.customer, SLA_CAP.invoice.customer)
+        for brief in briefs
+    ]
+
+
+def test_an_old_runs_replay_holds_after_the_head_advances(engine):
+    books, bob = _books(), fresh(SLA_CAP)
+    founding = head(engine.ledger_read, books)
+    program = resolving(bob, books, founding)
+    run = driven(engine, briefed(engine, [bob]).world, program)
+    assert Adopted.model_validate(
+        _adopt(engine, Adopting(books=books, parent=founding, child=WITH_SLA_RULE))
+    )
+    assert head(engine.ledger_read, books) == Pinned(height=1, digest=WITH_SLA_RULE.digest)
+    assert replayed(engine, run, partial(program, run.run_id)) == run.result
+
+
+def test_a_no_op_delta_leaves_both_briefs_byte_identical(engine):
+    books = _books()
+    founding = head(engine.ledger_read, books)
+    _adopt(engine, Adopting(books=books, parent=founding, child=NO_RULES))
+    noop = head(engine.ledger_read, books)
+    assert (noop.height, noop.digest) == (1, founding.digest)
+    briefs = []
+    for pinned in (founding, noop):
+        bob = fresh(SLA_CAP)
+        firm = briefed(engine, [bob])
+        driven(engine, firm.world, resolving(bob, books, pinned))
+        briefs.append((scrubbed(firm.proposals, bob), scrubbed(firm.critiques, bob)))
+    before, after = briefs
+    assert before == after
+    assert len(before[0]) == len(before[1]) == 1
+
+
+def test_a_rule_the_adoption_adds_reaches_both_briefs(engine):
+    books, bob = _books(), fresh(SLA_CAP)
+    _adopt(
+        engine,
+        Adopting(books=books, parent=head(engine.ledger_read, books), child=WITH_SLA_RULE),
+    )
+    firm = briefed(engine, [bob])
+    driven(engine, firm.world, resolving(bob, books, head(engine.ledger_read, books)))
+    ((proposal,), (critique,)) = firm.proposals, firm.critiques
+    assert "POL-SLA-1" in proposal
+    assert "POL-SLA-1" in critique
+
+
+def test_a_snapshot_that_does_not_match_its_digest_is_refused(engine):
+    edited = Knowledge(
+        rules=(WITH_SLA_RULE.rules[0].model_copy(update={"text": "Credit nothing."}),)
+    )
+    bob = fresh(SLA_CAP)
+    firm = briefed(engine, [bob], knowledge={WITH_SLA_RULE.digest: edited})
+    pinned = Pinned(height=1, digest=WITH_SLA_RULE.digest)
+    run = driven(engine, firm.world, resolving(bob, _books(), pinned), finished=False)
+    assert run.snapshot.state == "failed", run.snapshot
+    assert firm.proposals == []
+
+
+@pytest.mark.parametrize(
+    ("knowledge", "result", "posted"),
+    [(WITH_SLA_RULE, "settled", [Decimal(12000)]), (NO_RULES, "stopped", [])],
+)
+def test_a_critique_citing_a_rule_the_firm_holds_is_held(engine, knowledge, result, posted):
+    """A critique citing `POL-SLA-1` is a decision when the firm holds the rule; when it does
+    not, the citation is never held, and the settlement stops with no credit posted."""
+    books, bob = _books(), fresh(SLA_CAP)
+    _adopt(engine, Adopting(books=books, parent=head(engine.ledger_read, books), child=knowledge))
+    firm = briefed(engine, [bob], critique=CAPPED | {"cites": ["POL-SLA-1"]})
+    run = driven(engine, firm.world, resolving(bob, books, head(engine.ledger_read, books)))
+    assert run.result["result"] == result
+    (decision,) = [row for row in engine.ledger_payloads(run.run_id) if row["kind"] == DECISION]
+    assert ("POL-SLA-1" in decision.get("cites", ())) is (result == "settled")
+    entries = firm.world.erp.entries(bob.invoice.id)
+    assert [entry.amount for entry in entries if entry.kind is Kind.CREDIT_MEMO] == posted
+
+
+@pytest.mark.adversarial
+def test_two_hypothetical_arms_leave_the_canonical_books_untouched(engine):
+    """Each arm settles under a hypothetical ledger; the canonical run then settles its own case
+    at the contract's credit."""
+    books = _books()
+    founding = head(engine.ledger_read, books)
+    arms = []
+    for _ in ("a", "b"):
+        bob = fresh(SLA_CAP)
+        program = resolving(bob, books, founding, critic=False)
+        arms.append(driven(engine, briefed(engine, [bob]).world, program, hypothetical=True))
+    assert [engine.ledger_payloads(arm.run_id) for arm in arms] == [[], []]
+    bob = fresh(SLA_CAP)
+    canonical = driven(engine, briefed(engine, [bob]).world, resolving(bob, books, founding))
+    assert canonical.result["result"] == "settled"

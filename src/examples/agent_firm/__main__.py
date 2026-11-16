@@ -9,9 +9,10 @@ model behind each role, who approves, the budget, and the Odoo password as a `Se
 the transport resolves at each call. Each flag is one more layer over it (`effective.cli`), and
 the run admits the config's digest with its manifest.
 
-The firm's model proposes the credit the customer deducted, a critic reads the contract and
-revises it, and the settlement parks until a controller approves it; then the saga posts the
-memo, applies the payment and the memo, tells the customer, and queues what is still owed. A
+The settlement applies the payment and records what is still owed before any model is asked; the
+firm's model proposes the credit the customer deducted and a critic reads the contract and revises
+it, which the approver reads as evidence; the contract computes the credit, which parks until a
+controller approves it, then posts and is applied; and the obligation's collector is enqueued. A
 script answers every model call and the approval, so the run needs no keys.
 
 | case       | what the run does                                             |
@@ -24,6 +25,7 @@ script answers every model call and the approval, so the run needs no keys.
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -35,26 +37,27 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from effective import Usage
-from effective.budget import MeasuredBudget
 from effective.cli import configured
 from effective.command import run as written
 from effective.config.combinator import FLOAT, Config, both, digest, given, optional, over, resolve
 from effective.config.secrets import Credentials, SecretRef
 from effective.engines.sqlite import SqliteApp, SqliteLedger
-from effective.govern import govern
-from effective.handlers.durable import DurableHandler
 from effective.keys import Segment
 from effective.ledgerread import sqlite_payloads
 from effective.parked import answer
 
 from .ar import REMIND, Round
+from .assembly import Policies, operations, register
 from .cases import CASES, Case
 from .engage import CritiqueWire, Proposal, Verdict
 from .erp.odoo import ODOO_PASSWORD, OdooErp, XmlRpc, environ_credentials, seed
 from .erp.port import Erp
 from .knowledge import Pinned
 from .manifest import Manifest, head
-from .resolve import APPROVAL, ASKED, admitted, announced, approval, bindings, ruled
+from .qtc.collect import Supervision
+from .resolve import ASKED, bindings
+from .settle import Settlement
+from .sla.authority import APPROVE_CREDIT
 from .world import World, scripted
 
 PROPOSER, CONTROLLER = Segment("ar-clerk"), Segment("controller")
@@ -62,6 +65,12 @@ APPROVERS = frozenset({CONTROLLER})
 """Who may approve a settlement in this script."""
 MAIN = Round("main")
 """The first round of the scripted books, which each run opens afresh."""
+LIMIT = 5_000_000
+"""Up to how much, in cents, each approver may approve a credit or a write-off."""
+SUPERVISION = Supervision(
+    ladder=("collections", "collections-lead"), grace_days=14, offer_days=3, watches=8
+)
+"""How the obligation a settlement leaves owed is supervised."""
 
 CODE = "examples.agent_firm"
 """The code a run of this script is admitted under."""
@@ -102,7 +111,8 @@ FIRM = both(
 """What stands a run of this script up, before any flag."""
 
 NO_CRITIC = over(FIRM, given("critic", False), layer="no-critic")
-"""The firm without its critic: it credits what the customer deducted."""
+"""The firm without its critic: its models decide the whole deduction, and the contract still
+grants $12,000."""
 
 
 class UnknownCase(ValueError):
@@ -174,58 +184,54 @@ def run(
     run_id: str | None = None,
 ) -> Any:
     """Resolve what `admit` admits at the head of the firm's knowledge kept in the books
-    `kept_in`, durably on SQLite, answering each approval park as the next of `rulers`, whom
-    the gate admits when they are among `approvers`. The run is spawned under the v1 contract,
-    so its tape records each model call's usage; `run_id` names it, a fresh id by default."""
+    `kept_in`, durably on SQLite, through the firm's tasks (`assembly`), answering each approval
+    park as the next of `rulers`, whom the gate admits when they are among `approvers`. The run
+    is spawned under the v1 contract, so its tape records each model call's usage; `run_id`
+    names it and the settlement's executor, a fresh id by default."""
     app = SqliteApp(str(db))
-    manifest = admit(head(SqliteLedger(app.conn, None, app.write_lock).read, kept_in))
+    run_id = run_id or str(uuid4())
+    pinned = head(SqliteLedger(app.conn, None, app.write_lock).read, kept_in)
+    manifest = admit(pinned).model_copy(update={"settlement": settled_as(run_id)})
+    world.operations = {**world.operations, **operations(app)}
+    limits = {str(ruler): LIMIT for ruler in approvers}
+    def ledger(run: str) -> AbstractContextManager[SqliteLedger]:
+        return nullcontext(SqliteLedger(app.conn, run, app.write_lock))
 
-    @app.register_task("resolve")
-    def task(params: dict[str, Any], ctx: Any) -> Any:
-        run_id, admission = params["run_id"], Manifest.admitted(params)
-        gate = govern(
-            approval(PROPOSER, approvers),
-            gate="credit",
-            run_id=run_id,
-            announce=announced,
-            ruled=ruled,
-        )
-        ledger = SqliteLedger(app.conn, run_id, app.write_lock)
-        budget = None
-        if admission.budget is not None:
-            budget = MeasuredBudget(overall=float(admission.budget), run_id=run_id)
-        handler = DurableHandler(
-            ctx,
-            world.domain(),
-            ledger=ledger,
-            op_layers=(gate,),
-            budget=budget,
-        )
-        return handler.run(admitted(admission))
-
+    register(app, ledger, world, Policies(credit=limits, write_off=limits))
     try:
-        run_id = run_id or str(uuid4())
-        params = {"run_id": run_id} | manifest.params()
-        task_id = app.spawn("resolve", params)
+        task_id = app.spawn("resolve", {"run_id": run_id} | manifest.params())
         done, waiting = app.run_until_result(task_id), list(rulers)
         while waiting and (parked := [p for p in app.parked() if p.task_id == task_id]):
-            rows = sqlite_payloads(app.conn, run_id)
+            rows = sqlite_payloads(app.conn, str(task_id))
             asked = [row for row in rows if row["kind"] == ASKED]
             if not asked:  # parked for something no approver answers: its budget, say
                 break
             print("asked:    ", asked[-1]["ask"], *asked[-1]["detail"])
             for park in parked[: len(waiting)]:
-                effect = bindings(rows, park.wake_event)[APPROVAL]
+                effect = bindings(rows, park.wake_event)[APPROVE_CREDIT]
                 ruler = waiting.pop(0)
                 print("approved: ", park.wake_event, effect, "by", ruler)
                 ruling = {"decision": "approve", "effect": effect}
-                answer(app, park, {"answers": {APPROVAL: ruling}}, by=ruler)
+                answer(app, park, {"answers": {APPROVE_CREDIT: ruling}}, by=ruler)
             done = app.run_until_result(task_id)
         if done is None or done.state != "completed":
             raise RuntimeError(f"the run ended {done}")
         return done.result
     finally:
         app.close()
+
+
+def settled_as(executor: str) -> Settlement:
+    """How this script's settlement is run: by `executor`, proposed by the AR clerk, with the
+    first remittance read."""
+    return Settlement(
+        executor=executor,
+        proposer=str(PROPOSER),
+        attempts=4,
+        settlement_attempts=3,
+        supervision=SUPERVISION,
+        remitted=1,
+    )
 
 
 def scripted_firm(case: Case, erp: Erp, told: Callable[[Mapping[str, Any]], Any]) -> World:
@@ -300,11 +306,29 @@ def settle(config: Config, *, kept_in: Path | None = None, run_id: str | None = 
         result = run(
             admit, world, round.books, db, rulers, approvers=frozenset(rulers), run_id=run_id
         )
-    print("result:   ", result)
+    print("result:   ", *described(result))
     for entry in world.erp.entries(case.invoice.id):
         print("entry:    ", entry.kind, entry.amount)
     print("owed:     ", world.erp.residual(case.invoice.id), "on", case.invoice.id)
     print("calls:    ", dict(world.calls))
+
+
+def described(result: Mapping[str, Any]) -> tuple[object, ...]:
+    """How a settlement ended, the credit it posted, and what it left owed and who holds it."""
+    credit, owed = result.get("credit") or {}, result.get("obligation") or {}
+    return (
+        result["result"],
+        "credited",
+        in_dollars(credit.get("amount", 0)),
+        "owed",
+        in_dollars(owed.get("owed", 0)),
+        "held by",
+        owed.get("office"),
+    )
+
+
+def in_dollars(cents: int) -> Decimal:
+    return (Decimal(cents) / 100).quantize(Decimal("0.01"))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

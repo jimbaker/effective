@@ -12,6 +12,11 @@
 A matched case settles with no credit and asks nobody. A refused approval is the resolution's
 answer, `Denied`. Every model call is a step, so a resolution resumed after its approval replays
 them all and asks none again.
+
+`resolve_cash` acts through `settle_cash` instead: the cash is applied and the obligation recorded
+first, the explain and engage stages run as the settlement's `decision`, and the credit is what
+the contract computes, approved under the credit's mandate. A case with no credit to decide asks
+no model.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Set
@@ -53,6 +58,8 @@ from .engage import Critique, Proposal, asked, engage, evidence, owed
 from .knowledge import NO_RULES, Knowledge, load_knowledge
 from .manifest import Manifest
 from .reconcile import reconcile
+from .settle import Decide, Decided, Result, Undecided, request_of, settle_cash
+from .settle import Settlement as Process
 
 APPROVAL = "approve-credit"
 """The policy an approver answers, and the name its answer comes back under."""
@@ -128,6 +135,59 @@ def decided(proposal: Proposal | Repair, critique: Critique | Repair | None) -> 
             assert_never(unreachable)
 
 
+def considered(
+    case: Case, proposal: Proposal | Repair, critic: bool, knowledge: Knowledge
+) -> Effect[Proposal | Stopped]:
+    """The proposal after the critic's review, when the firm has a critic, or the channel's
+    refusal that stops the resolution."""
+    match proposal:
+        case Proposal() if critic:
+            critique = yield from engage(case, proposal, knowledge)
+        case _:
+            critique = None
+    return decided(proposal, critique)
+
+
+def decision(case: Case, *, critic: bool, knowledge: Knowledge = NO_RULES) -> Decide:
+    """The models' decision on `case`, as `settle_cash` asks it once the cash is applied and the
+    obligation recorded: the firm's model explains the exception, the critic reviews the
+    proposal when the firm has one, and the credit that stands is decided, in cents. A matched
+    case, and one paid in full or more, asks no model and decides no credit, so a filing of
+    nothing reaches the policy that refuses it."""
+
+    def decide() -> Effect[Decided | Undecided]:
+        if case.gap <= 0:
+            return Decided(credit=0, cites=())
+        reconciled = yield from reconcile([case], INVARIANTS, explainer(knowledge))
+        if not reconciled.exceptions:
+            return Decided(credit=0, cites=())
+        (exception,) = reconciled.exceptions
+        match (yield from considered(case, exception.explanation, critic, knowledge)):
+            case Stopped(reason=reason):
+                return Undecided(reason=reason)
+            case Proposal(credit=credit, cites=cites):
+                return Decided(credit=int(credit * 100), cites=cites)
+            case unreachable:
+                assert_never(unreachable)
+
+    return decide
+
+
+def resolve_cash(
+    case: Case, *, critic: bool, settlement: Process, knowledge: Knowledge = NO_RULES
+) -> Callable[[], Effect[Result]]:
+    """The program that settles `case` through `settle_cash` under `settlement`'s settings, with
+    the models' `decision` as the evidence an approver reads beside the credit the contract
+    computes; the claimant of a filing is the settlement's executor."""
+    request = request_of(case, settlement.executor)
+    decide = decision(case, critic=critic, knowledge=knowledge)
+
+    def program() -> Effect[Result]:
+        return (yield from settle_cash(request, settlement, decide))
+
+    return program
+
+
 def resolve(
     case: Case, *, critic: bool, round: Round, knowledge: Knowledge = NO_RULES
 ) -> Callable[[], Effect[Resolved]]:
@@ -139,13 +199,7 @@ def resolve(
         if not reconciled.exceptions:
             return (yield from settle(case, Decimal(0), "matched", round)())
         (exception,) = reconciled.exceptions
-        proposal = exception.explanation
-        match proposal:
-            case Proposal() if critic:
-                critique = yield from engage(case, proposal, knowledge)
-            case _:
-                critique = None
-        match decided(proposal, critique):
+        match (yield from considered(case, exception.explanation, critic, knowledge)):
             case Stopped() as stopped:
                 return stopped
             case Proposal(credit=credit, rationale=rationale):

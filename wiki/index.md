@@ -50,6 +50,7 @@ models cite none, and state their invariants in their own words. Numbers with no
 | 0026 | Accepted | in-flight cancellation |
 | 0027 | Accepted | the firm settles to a fixpoint |
 | 0028 | Accepted | an approval binds its effect |
+| 0029 | Accepted | the firm settles through `settle_cash` |
 
 ## Concepts
 

@@ -166,6 +166,19 @@ def _earliest_open(credit: Credit) -> Effect[tuple[int, CreditPosted | None]]:
     return generation, None
 
 
+def holder(credit: Credit, executor: str) -> Effect[InFlight | None]:
+    """Another executor's hold on `credit`'s open generation, read without claiming it: `None`
+    when the posting completed, when no generation is open and claimed, or when `executor` holds
+    it."""
+    generation, done = yield from _earliest_open(credit)
+    if done is not None:
+        return None
+    held = yield from read_ledger(generation_of(credit, generation))
+    if held is None or str(held["executor"]) == executor:
+        return None
+    return InFlight(generation=generation, executor=str(held["executor"]))
+
+
 def posted(
     credit: Credit, day: str, *, executor: str
 ) -> Effect[CreditPosted | Unposted | InFlight]:
@@ -229,5 +242,6 @@ __all__ = [
     "ended_of",
     "fact_of",
     "generation_of",
+    "holder",
     "posted",
 ]

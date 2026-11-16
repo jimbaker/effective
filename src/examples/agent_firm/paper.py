@@ -15,42 +15,15 @@ terms as `sla.contract` computes on them; a test holds the two to each other.
 
 from decimal import Decimal
 
+from . import cases
 from .cases import BOB_MSA, SLA_CAP
 from .engage import Critique, Proposal, Verdict
-from .sla.contract import Contract, Incident, Telemetry, Tier
 
-MONTH = 720 * 60
-"""A 30-day month in minutes."""
-SEPTEMBER_14 = 13 * 24 * 60 + 2 * 60
-"""02:00 UTC on September 14, in minutes from the start of September."""
-
-CONTRACT = Contract(
-    id="MSA-BOB",
-    version=3,
-    customer="bob",
-    service="api",
-    covered=4_000_000,
-    tiers=(
-        Tier(below_bp=9995, percent=10),
-        Tier(below_bp=9990, percent=25),
-        Tier(below_bp=9900, percent=50),
-    ),
-    response_minutes=15,
-    response_percent=5,
-    restoration_minutes=8 * 60,
-    restoration_percent=10,
-    cap_percent=50,
-    payees=("acct:bob-operating",),
-)
-
-OUTAGE = Telemetry(
-    service="api",
-    period="sep-2026",
-    version=1,
-    minutes=MONTH,
-    incidents=(Incident(start=SEPTEMBER_14, end=SEPTEMBER_14 + 6 * 60, responded=40),),
-)
-"""The outage of September 14, 02:00 to 08:00 UTC, in minutes from the period's start."""
+MONTH = cases.MONTH
+SEPTEMBER_14 = cases.SEPTEMBER_14
+CONTRACT = cases.BOB_CONTRACT
+OUTAGE = cases.BOB_OUTAGE
+"""The terms the firm's records hold, which `MSA-BOB` and the ticket state for the critic."""
 
 MSA = BOB_MSA
 

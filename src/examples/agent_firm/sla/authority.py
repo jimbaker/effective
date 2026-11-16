@@ -42,7 +42,7 @@ def _cents(row: Mapping[str, object]) -> int:
 
 def credit_mandate(rulers: Mapping[str, Cents]) -> Policy:
     """Every credit is asked of a ruler other than its proposer whose limit, in cents, covers
-    it."""
+    it, the ask showing the models' decision beside the credit when the row carries one."""
     return mandate(
         APPROVE_CREDIT,
         CREDIT,
@@ -50,10 +50,19 @@ def credit_mandate(rulers: Mapping[str, Cents]) -> Policy:
         measure=_cents,
         rulers=rulers,
         unasked=0,
-        terms=lambda row: {
-            k: str(row[k]) for k in ("invoice", "period", "amount", "recipient", "revision")
-        },
+        terms=_credit_terms,
     )
+
+
+EVIDENCE = ("decided", "cites")
+"""What a credit's row may carry beside the credit for its approver: the models' decision."""
+
+
+def _credit_terms(row: Mapping[str, object]) -> dict[str, str]:
+    """What the approver of a credit reads: the credit, and the models' decision when its row
+    carries one."""
+    named = ("invoice", "period", "amount", "recipient", "revision")
+    return {k: str(row[k]) for k in named} | {k: str(row[k]) for k in EVIDENCE if k in row}
 
 
 def refund_mandate(
