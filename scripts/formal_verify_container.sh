@@ -15,8 +15,18 @@ IMG=effective-formal:0.32.0-0.56.1
 
 # The check LIST is shared with the host fallback (scripts/formal_verify.sh) so the two gates
 # run the same checks.
+# FORMAL_REGISTRY names another list, as a test of the gate itself does.
 # shellcheck source=scripts/formal_checks.sh
-source scripts/formal_checks.sh
+source "${FORMAL_REGISTRY:-scripts/formal_checks.sh}"
+
+# FORMAL_MEMORY bounds each container's memory, so a check that outgrows it is killed inside its
+# own container. Unbounded checkers side by side can exhaust the host's memory, and a kill of
+# podman's pause process stops every container on the machine. TLC's heap is half the bound, set
+# through quint's `--tlc-config`, since quint otherwise starts TLC with `-Xmx8G`. Apalache, which
+# compiles the model for TLC and keeps running beside it, takes a quarter. Native memory, Node and
+# the workdir share the rest.
+MEMORY=${FORMAL_MEMORY:-3g}
+LIMITS=(--memory="$MEMORY" --memory-swap="$MEMORY" -e JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=25)
 
 podman image exists "$IMG" || {
     echo "formal-verify-container: image $IMG not built — run:" >&2
@@ -24,13 +34,16 @@ podman image exists "$IMG" || {
     exit 1
 }
 
+# The settings file for a check on TLC; nothing for one on Apalache.
+tlc_config() { [[ $1 == *--backend=tlc* ]] && echo --tlc-config=/tlc/tlc.json; true; }
+
 run() {
     echo "==> quint $*"
     local t0=$SECONDS
-    podman run --rm --network=none \
-        -v ./formal/quint:/spec:ro,Z \
+    podman run --rm --network=none "${LIMITS[@]}" \
+        -v ./formal/quint:/spec:ro,z \
         --tmpfs /work:rw,size=512m \
-        "$IMG" "$@"
+        "$IMG" "$@" $(tlc_config "$*")
     echo "    (done in $((SECONDS-t0))s)"
 }
 
@@ -43,8 +56,8 @@ run_expect_violation() {
     echo "==> [expect violation] $file $args — $what"
     local out
     # shellcheck disable=SC2086
-    if out=$(podman run --rm --network=none -v ./formal/quint:/spec:ro,Z --tmpfs /work:rw,size=512m \
-           "$IMG" verify "$file" $args 2>&1); then
+    if out=$(podman run --rm --network=none "${LIMITS[@]}" -v ./formal/quint:/spec:ro,z --tmpfs /work:rw,size=512m \
+           "$IMG" verify "$file" $args $(tlc_config "$args") 2>&1); then
         echo "    GUARD FAILED: $what, but the check PASSED" >&2
         exit 1
     fi
@@ -68,8 +81,8 @@ run_tooth() {
     chmod 644 "$dir/bug_$file"
     local out
     # shellcheck disable=SC2086
-    if out=$(podman run --rm --network=none -v "$dir":/spec:ro,Z --tmpfs /work:rw,size=512m \
-           "$IMG" verify "bug_$file" $args 2>&1); then
+    if out=$(podman run --rm --network=none "${LIMITS[@]}" -v "$dir":/spec:ro,Z --tmpfs /work:rw,size=512m \
+           "$IMG" verify "bug_$file" $args $(tlc_config "$args") 2>&1); then
         echo "    TOOTH FAILED: $what, but the check PASSED" >&2
         rm -rf "$dir"; exit 1
     fi
@@ -82,16 +95,62 @@ run_tooth() {
     echo "    broke, as it must"
 }
 
-for c in "${FORMAL_CHECKS[@]}"; do
-    # shellcheck disable=SC2086
-    run_check $c
+# The entries are independent and run concurrently, at most JOBS at once: FORMAL_JOBS, or by
+# default as many as the available memory holds at FORMAL_MEMORY each, up to the core count. Each
+# entry's output goes to a file of its own, printed in registry order once all have run, and the
+# gate lists every entry that failed.
+per=$(numfmt --from=iec "${MEMORY^^}")
+avail=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) * 1024 ))
+fit=$(( avail / per )); (( fit >= 1 )) || fit=1
+JOBS=${FORMAL_JOBS:-$(( fit < $(nproc) ? fit : $(nproc) ))}
+[[ $JOBS =~ ^[1-9][0-9]*$ ]] || { echo "formal-verify-container: FORMAL_JOBS must be a positive integer" >&2; exit 1; }
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+
+# TLC's settings, mounted into every container: the heap above, and the cores shared among the
+# jobs, since TLC otherwise starts a worker per core in each of them.
+workers=$(( $(nproc) / JOBS )); (( workers >= 1 )) || workers=1
+mkdir "$logs/tlc"
+printf '{"maxHeap": "-Xmx%dm", "workers": "%d"}\n' $(( per / 2 / 1048576 )) "$workers" > "$logs/tlc/tlc.json"
+chmod -R a+rX "$logs"
+LIMITS+=(-v "$logs/tlc":/tlc:ro,z)
+entries=()
+for c in "${FORMAL_CHECKS[@]}"; do entries+=("check|$c"); done
+for v in "${FORMAL_EXPECT_VIOLATION[@]}"; do entries+=("violation|$v"); done
+for t in "${FORMAL_TEETH[@]}"; do entries+=("tooth|$t"); done
+
+entry() {
+    local kind=${1%%|*} rest=${1#*|}
+    case $kind in
+        check)
+            # shellcheck disable=SC2086
+            run_check $rest ;;
+        violation)
+            IFS='|' read -r file args what <<< "$rest"
+            run_expect_violation "$file" "$args" "$what" ;;
+        tooth)
+            IFS='|' read -r file from to args what <<< "$rest"
+            run_tooth "$file" "$from" "$to" "$args" "$what" ;;
+    esac
+}
+
+t0=$SECONDS
+for i in "${!entries[@]}"; do
+    while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n || true; done
+    # The entry runs under `set -e` in a subshell of its own, and its exit status is written to a
+    # file, since `wait -n` above may already have reaped it.
+    ( set +e; start=$SECONDS; ( set -e; entry "${entries[$i]}" ); rc=$?
+      echo "    (entry took $((SECONDS-start))s)"; echo "$rc" > "$logs/$i.rc" ) > "$logs/$i.log" 2>&1 &
 done
-for v in "${FORMAL_EXPECT_VIOLATION[@]}"; do
-    IFS='|' read -r file args what <<< "$v"
-    run_expect_violation "$file" "$args" "$what"
+wait
+failed=()
+for i in "${!entries[@]}"; do
+    [[ $(cat "$logs/$i.rc" 2>/dev/null) == 0 ]] || failed+=("$i")
+    cat "$logs/$i.log"
 done
-for t in "${FORMAL_TEETH[@]}"; do
-    IFS='|' read -r file from to args what <<< "$t"
-    run_tooth "$file" "$from" "$to" "$args" "$what"
-done
-echo "formal-verify (container): ${#FORMAL_CHECKS[@]} checks + ${#FORMAL_EXPECT_VIOLATION[@]} expected violations + ${#FORMAL_TEETH[@]} teeth passed."
+if (( ${#failed[@]} )); then
+    echo "formal-verify (container): ${#failed[@]} of ${#entries[@]} entries FAILED:" >&2
+    for i in "${failed[@]}"; do echo "  ${entries[$i]}" >&2; done
+    exit 1
+fi
+echo "formal-verify (container): ${#FORMAL_CHECKS[@]} checks + ${#FORMAL_EXPECT_VIOLATION[@]} expected violations + ${#FORMAL_TEETH[@]} teeth passed, $JOBS at a time, in $((SECONDS-t0))s."

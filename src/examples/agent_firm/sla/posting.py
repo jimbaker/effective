@@ -6,19 +6,22 @@ posting generation:
 
 | the generation's ending on the ledger | `posted`                                |
 |---------------------------------------|-----------------------------------------|
-| none; this executor claims it         | runs its saga; records its ending       |
-| none; another executor holds it       | answers `InFlight`, and runs nothing    |
+| none; this invocation claims it       | runs its saga; records its ending       |
+| none; another invocation holds it     | answers `InFlight`, and runs nothing    |
 | `completed`                           | answers with its memo, and runs nothing |
 | `compensated`                         | opens the next generation               |
 
-A generation's executor claims it before its saga runs, so two runs posting one credit never
-interleave one generation's application with its reversal. An interrupted posting resumes in its
-generation under the same keys when its executor calls again, so the ERP answers each leg with
-what it did the first time; handing an open generation to another executor is a person's ruling.
-After a compensation the port confirms, the admission stands and the next call posts in a new
-generation with new keys; the earlier generation is fenced, since the port refuses a key naming a
-reversed memo. A compensation the port rejects fails the run with the generation open and no
-ending recorded, so its executor's next call resumes it under its keys.
+A generation is claimed before its saga runs by the token of the invocation posting it, the one
+its settlement's attempt was claimed with, so two runs posting one credit never interleave one
+generation's application with its reversal, even under one executor's name. An interrupted
+posting resumes in its generation under the same keys on the engine's retry of its invocation,
+which replays the same token, so the ERP answers each leg with what it did the first time; handing
+an open generation to another invocation is a person's ruling, and so is an open generation whose
+row holds no token, which `Untokened` names. After a compensation the port
+confirms, the admission stands and the next call posts in a new generation with new keys; the
+earlier generation is fenced, since the port refuses a key naming a reversed memo. A compensation
+the port rejects fails the run with the generation open and no ending recorded, so the retry of
+its invocation resumes it under its keys.
 
 The posting's plan is data (`plan_of`): the memo, dated when the credit is admitted, and its
 application, each with the step that undoes it, every argument fixed but the memo's entry and the
@@ -94,6 +97,30 @@ class UnreadablePosting(ValueError):
 
     def __str__(self) -> str:
         return f"generation {self.generation} of credit {self.credit} ended as {self.ending!r}"
+
+
+class Untokened(RuntimeError):
+    """An open posting generation claimed with no invocation's token, as one claimed before
+    generations were held by token is: no invocation can be told to be its holder, so it is left
+    to a person, as an open generation handed to another invocation is."""
+
+    def __init__(self, credit: str, generation: int, executor: str) -> None:
+        super().__init__(credit, generation, executor)
+        self.credit, self.generation, self.executor = credit, generation, executor
+
+    def __str__(self) -> str:
+        return (
+            f"generation {self.generation} of credit {self.credit} is open under {self.executor} "
+            "with no invocation's token"
+        )
+
+
+def _token(held: Mapping[str, Any], credit: Credit, generation: int) -> str:
+    """The token of the invocation holding an open generation, refused when the row holds none."""
+    token = held.get("token")
+    if not isinstance(token, str):
+        raise Untokened(credit.digest, generation, str(held["executor"]))
+    return token
 
 
 class CreditPosted(BaseModel):
@@ -225,7 +252,8 @@ def _answer(generation: int, ending: dict[str, Any]) -> CreditPosted | Unposted 
 
 
 class InFlight(BaseModel):
-    """A generation another executor holds and has not ended: this call posts nothing."""
+    """A generation another invocation holds and has not ended: this call posts nothing. It names
+    the executor that invocation runs under."""
 
     generation: int
     executor: str
@@ -248,24 +276,27 @@ def _earliest_open(credit: Credit) -> Effect[tuple[int, CreditPosted | None]]:
     return generation, None
 
 
-def holder(credit: Credit, executor: str) -> Effect[InFlight | None]:
-    """Another executor's hold on `credit`'s open generation, read without claiming it: `None`
-    when the posting completed, when no generation is open and claimed, or when `executor` holds
-    it."""
+def holder(credit: Credit, token: str) -> Effect[InFlight | None]:
+    """Another invocation's hold on `credit`'s open generation, read without claiming it: `None`
+    when the posting completed, when no generation is open and claimed, or when the invocation
+    `token` names holds it."""
     generation, done = yield from _earliest_open(credit)
     if done is not None:
         return None
     held = yield from read_ledger(generation_of(credit, generation))
-    if held is None or str(held["executor"]) == executor:
+    if held is None or _token(held, credit, generation) == token:
         return None
     return InFlight(generation=generation, executor=str(held["executor"]))
 
 
-def posted(credit: Credit, *, executor: str) -> Effect[CreditPosted | Unposted | InFlight]:
-    """Post `credit` as `executor`, by the plan its row approved: the memo of the generation that
-    completed, a new generation's saga after the last one compensated, or `InFlight` while another
-    executor holds the open generation. A generation's executor claims it before its saga runs, so
-    no two executors run one generation's legs, and the one that claimed it resumes it under its
+def posted(
+    credit: Credit, *, executor: str, token: str
+) -> Effect[CreditPosted | Unposted | InFlight]:
+    """Post `credit` as the invocation `token` names, under `executor`, by the plan its row
+    approved: the memo of the generation that completed, a new generation's saga after the last
+    one compensated, or `InFlight` while another invocation holds the open generation. The
+    invocation claims a generation before its saga runs, so no two invocations run one
+    generation's legs, and the engine's retry of the one that claimed it resumes it under its
     keys."""
     row = yield from _admission(credit)
     generation, done = yield from _earliest_open(credit)
@@ -279,9 +310,11 @@ def posted(credit: Credit, *, executor: str) -> Effect[CreditPosted | Unposted |
             credit=credit.digest,
             generation=generation,
             executor=executor,
+            token=token,
         )
     )
-    if (holder := str(held["executor"])) != executor:
+    if _token(held, credit, generation) != token:
+        holder = str(held["executor"])
         ending = yield from read_ledger(ended_of(credit, generation))
         answered = None if ending is None else _answer(generation, ending)
         return InFlight(generation=generation, executor=holder) if answered is None else answered
@@ -325,6 +358,7 @@ __all__ = [
     "Unadmitted",
     "Unposted",
     "UnreadablePosting",
+    "Untokened",
     "admitting",
     "ended_of",
     "fact_of",

@@ -173,8 +173,8 @@ opens; it is worked in numbered attempts, since a ledger row, once claimed, neve
 | ending | `settlement-ended:{invoice},{payment}` | last | the terminal result: settled, denied, already granted, exhausted, contended or stopped past its attempts, or unposted once the invoice's obligation is written off |
 
 Attempt n+1 opens only once attempt n has ended, and only while the settlement has no ending; the
-latest attempt's rows say where the settlement stands. An attempt's executor resumes it from its
-rows after a crash; a crash after the cash and before the obligation is recovered by the
+latest attempt's rows say where the settlement stands. The engine's retry of an attempt's
+invocation resumes it from its rows after a crash; a crash after the cash and before the obligation is recovered by the
 resume, which reads the statement and writes the obligation before it does anything else.
 
 The process's `settlement_attempts` bounds decision and admission work: an attempt that ends
@@ -186,8 +186,8 @@ and answers `Unconverged`. Within one attempt, `sla.claim.admitted`'s own attemp
 chain's contention, as today.
 
 An attempt that ends unposted leaves its credit admitted. The next attempt posts the same admitted
-credit, with no new decision and no new admission; a generation another executor holds stays its
-executor's to resume (`sla.posting`), and the attempt ends unposted, held, again. A credit whose
+credit, with no new decision and no new admission; a generation another invocation holds stays
+that invocation's to resume (`sla.posting`), and the attempt ends unposted, held, again. A credit whose
 posting completed under another settlement (a later filing posting an earlier credit) is read as
 posted by the attempt that finds it.
 
@@ -280,7 +280,9 @@ A case's state is the ledger's, read in this order; the first row that applies d
 
 An attempt belongs to the invocation that claimed it, by a token minted for that invocation and
 recorded on the attempt's row: the engine's retry of the same task resumes it, and another task,
-or another branch of one gather, finds it held even under the same executor's name. An invoice
+or another branch of one gather, finds it held even under the same executor's name. The attempt
+claims its credit's posting generation with the same token, so a generation is held the same way;
+an open generation whose row holds no token is refused, `Untokened`, for a person. An invoice
 paid in full before any settlement opened closes its case unasked, since a filing by deduction
 against it would claim a deduction no payment made; once a settlement has opened, its records
 decide the case whatever the statement shows since.
@@ -293,8 +295,8 @@ remains possible, and the pass reads them:
 | completed, under this settlement or another | ends this settlement from the recorded posting |
 | its last generation compensated | opens an attempt that posts the same admitted credit in the next generation |
 | no generation claimed | opens an attempt that posts it |
-| a generation unfinished, this executor's | resumes it under that generation's keys |
-| a generation unfinished, another executor's | does nothing: open, in flight |
+| a generation unfinished, this invocation's | resumes it under that generation's keys |
+| a generation unfinished, another invocation's, under any executor | does nothing: open, in flight |
 
 "Closed, with its obligation" names the obligation's state, what it owes, and the supervisor of its
 current episode, whose own records say whether it is running, ended settled, or ended out of
@@ -311,9 +313,9 @@ holds of the port for both.
 `repair:` fixpoints inside a settlement keep their own levels; each iteration is a pass over the
 open cases. The fixpoint's value is each case's disposition, with its attempt, the credit's
 revision and generation, and the supervisor it names. The firm converges when two passes leave the
-same dispositions and no case is one a pass can advance: an attempt this executor may resume or
+same dispositions and no case is one a pass can advance: an attempt this invocation may resume or
 open, an admitted credit whose posting is unclaimed or compensated (read from its generations, as
-§11 does), or a notice not yet handed. A case waiting on another executor's attempt or generation
+§11 does), or a notice not yet handed. A case waiting on another invocation's attempt or generation
 is not advanceable by this run, and is reported in flight. A case stopped at every attempt ends
 stopped once the bound is reached, so it converges as dissent, as the round-based workflow's stopped case does;
 until then each pass asks again. Denied and stopped settlements are reported apart, as the firm's
@@ -494,7 +496,7 @@ it decides how many attempts a collection gets, and the attempts send the step t
 | `tests/test_agent_firm_resolve.py` | the act stage's results are `settle_cash`'s; cash and the obligation before the models; the decision recorded |
 | `tests/test_agent_firm_settle.py` | the settlement's rows and attempts of §7, crashes after each, and its resume |
 | `tests/test_agent_firm_posting.py` | the plan as data: the digest across generations, a changed date or undo argument refused, an earlier credit posted by a later filing |
-| `tests/test_agent_firm_fixpoint.py` | every disposition of §11, its precedence, convergence and its falsifiers (§12); concurrent firm runs, same-executor resume, another executor's block |
+| `tests/test_agent_firm_fixpoint.py` | every disposition of §11, its precedence, convergence and its falsifiers (§12); concurrent firm runs, an invocation's resume, another invocation's block under any executor |
 | `tests/test_agent_firm_binding.py` | its `ar.settle` pins stay; credit-row binding pins are added |
 | `tests/test_agent_firm_collect.py` | notices and reminders, refused and unknown deliveries, a successor taking unsent notices |
 | `factors`, `score`, `interaction`, `gaps`, `config` and example tests | the books score and the decision score; `gaps`'s setting |
@@ -507,7 +509,7 @@ entitlement cap; the posting tests' forced schedules cover posting-generation ow
 recovery.
 
 Witnesses the change adds: a stopped attempt then a settled one; contention across passes up to the
-bound; a compensated posting recovered by a later executor's attempt; a notice reaching a
+bound; a compensated posting recovered by a later invocation's attempt; a notice reaching a
 supervisor that has ended; a claimed supervisor whose task is not yet recorded.
 
 ## 17. What this does not rule

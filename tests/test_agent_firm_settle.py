@@ -451,7 +451,8 @@ def test_a_settlement_never_moves_the_obligation_on_a_statement_older_than_it(mo
 def test_a_reopened_obligation_gets_a_supervisor_of_its_own(month):
     """The denied credit leaves $30,000 to a supervisor, which collects it and ends. A chargeback
     unapplies that payment, and an email claim's settlement reopens the obligation for what is
-    left after its credit: a new supervisor, live, takes it."""
+    left after its credit: a new supervisor, live, takes it, and the denied settlement, asked
+    again, names it."""
     task = month.settle(filing("deduction"))
     month.rule(task, "deny")
     first = Denied.model_validate(month.result(task)).collector
@@ -475,6 +476,8 @@ def test_a_reopened_obligation_gets_a_supervisor_of_its_own(month):
     live = month.app.run_until_result(UUID(str(reopened.collector)))
     assert live is not None
     assert live.state == "waiting"
+    ended = Denied.model_validate(month.result(month.settle(filing("deduction"))))
+    assert ended.collector == reopened.collector
 
 
 def test_a_discount_whose_application_is_refused_is_reversed_and_left_owed(sqlite_app):
@@ -930,3 +933,76 @@ def test_a_credit_left_unposted_when_its_invoice_is_written_off_ends_the_settlem
         if entry.kind == Kind.CREDIT_MEMO
     } == {Decimal(0)}
     assert driven(backend, scripted, settled).result == ended.result
+
+
+def test_an_ended_settlement_answers_with_its_obligation_as_it_stands_now(backend):
+    """The settlement ends settled with $18,000 open, and its collector writes the $18,000 off: a
+    later call answers with the same ending, its obligation written off and owing nothing."""
+    case = fresh(SLA_CAP)
+    scripted = world(backend, [case])
+    register(backend.engine, backend.ledger, scripted, POLICIES)
+
+    def settled(run: str) -> Any:
+        return settle_module.settle_cash(request_of(case, run), without_offices(run))
+
+    first = Settled.model_validate(driven(backend, scripted, settled).result)
+    assert (first.obligation.state, first.obligation.owed) == (State.OPEN, 1_800_000)
+    assert first.collector is not None
+    collector = UUID(first.collector)
+    backend.run_until_result(collector)
+    (park,) = backend.parked(collector)
+    bound = bindings(backend.ledger_payloads(str(collector)), park.wake_event)[WRITE_OFF]
+    ruling = {"answers": {WRITE_OFF: {"decision": "approve", "effect": bound}}}
+    answer(backend.engine, park, ruling, by=CONTROLLER)
+    assert backend.run_until_result(collector).result["cause"] == State.WRITTEN_OFF
+    later = Settled.model_validate(driven(backend, scripted, settled).result)
+    assert (later.obligation.state, later.obligation.owed) == (State.WRITTEN_OFF, 0)
+    assert later.model_copy(update={"obligation": first.obligation}) == first
+
+
+def test_a_filing_under_the_same_executor_finds_anothers_generation_held(backend):
+    """The deduction's posting is refused its application and, as it reverses its memo, the
+    email's filing runs under the same executor and reaches the same credit: it finds the posting
+    generation held and posts nothing, and the deduction's compensation stands, so every memo on
+    the invoice is matched."""
+    case = fresh(SLA_CAP)
+    scripted = world(backend, [case], refused=1)
+    register(backend.engine, backend.ledger, scripted, POLICIES)
+    deduction = request_of(case, "shared")
+    assert isinstance(deduction, SlaFiling)
+    email = deduction.model_copy(
+        update={
+            "remittance": None,
+            "claimant": "email",
+            "claim": deduction.claim.model_copy(update={"channel": "email"}),
+        }
+    )
+    inside: list[Any] = []
+
+    @op_layer
+    def the_email_before_the_reversal(op: Any) -> Any:
+        reversing = isinstance(op, Step) and isinstance(op.op, CallTool)
+        if reversing and op.op.args.get("op") == "reverse" and not inside:
+            inside.append(
+                driven(
+                    backend,
+                    scripted,
+                    lambda _: settle_module.settle_cash(email, without_offices("shared")),
+                )
+            )
+        return (yield op)
+
+    first = driven(
+        backend,
+        scripted,
+        lambda _: settle_module.settle_cash(deduction, without_offices("shared")),
+        inner=(the_email_before_the_reversal,),
+    )
+    held = Unposted.model_validate(inside[0].result)
+    assert (held.reason, held.held_by) == ("another invocation holds the posting", "shared")
+    assert Unposted.model_validate(first.result).reason != held.reason
+    assert {
+        scripted.erp.residual(entry.id)
+        for entry in scripted.erp.entries(case.invoice.id)
+        if entry.kind == Kind.CREDIT_MEMO
+    } == {Decimal(0)}

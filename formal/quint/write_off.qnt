@@ -1,0 +1,638 @@
+// Effective: a collector's write-off of an invoice's obligation across its death, its successors,
+// collectors of a later episode, and a filing's settlement beside them (`qtc/collect.py`'s write-off;
+// `settle.py`'s credit and `_owed`).
+//
+// The obligation is a chain of revisions on the ledger; a revision lands only on the head it
+// follows, so of two writers moving one head, one lands and the other reads the head again. Each
+// revision belongs to an episode, which a reopening starts; a collector watches one episode.
+//
+// The write-off, as designed:
+//
+// | step                     | what it does                                                          |
+// |--------------------------|-----------------------------------------------------------------------|
+// | ask                      | the head's revision `r` asked of a person and approved                |
+// | check                    | the head, the dispute and the statement read again                    |
+// | claim                    | a `writing-off` revision `w` landed on `r`; on a moved head, read again |
+// | memo, apply              | a memo of what `r` owes, keyed by `w`, posted and applied             |
+// | statement                | kept when the memo has nothing left to match and the invoice owes nothing |
+// | keep                     | a `written-off` revision landed on `w`                                |
+// | unapply, reverse, close  | otherwise taken back, and what is owed landed on `w`                  |
+// | strand, breach           | a step the ERP will not take back: `w` recorded stranded, then breached |
+//
+// The `writing-off` head is the lock: the settlement records no revision over it (`_revised`), and
+// only a collector of its episode moves it on. A collector reading a `writing-off` head another
+// collector left takes that write-off back: it retires the memo's key (`Retire`), which answers the
+// entry the key names or, naming none, claims the key so no memo lands under it later; it unapplies
+// and reverses what stands, records what is owed, and asks again; it never keeps another's
+// write-off. A head `writing-off` with `w` recorded stranded is breached.
+//
+// The ERP, as modeled (`erp/port.py`):
+//
+// | op       | lands                                      | a replay of its key    | refused            |
+// |----------|--------------------------------------------|------------------------|--------------------|
+// | memo     | an entry of the amount                     | answers the entry      | the entry reversed, the key retired |
+// | retire   | claims a key naming no entry               | answers the entry      | never              |
+// | apply    | matches min(memo, owed)                    | answers from its claim | its undo claimed, the memo reversed, nothing owed |
+// | unapply  | claims the apply's key, restores its match | moves nothing          | by the ERP's choice |
+// | reverse  | the entry reversed                         | moves nothing          | by the ERP's choice |
+// | credit   | a payment of 1, where the invoice owes 1   | the settlement's saga  | by the ERP's choice, or nothing owed |
+//
+// A collector dies between any two steps, for good. An ERP call it had sent may land later, at any
+// time before the run is quiet: the engine's lease fences its ledger writes but not the ERP. The
+// settlement spawns the next collector of an episode once the one before has ended, and a
+// reopening starts a new episode with its own collector while the old episode's may still run.
+//
+// The settlement holds a dispute on the invoice open until it ends. It posts one credit of 1 unless
+// the head is written off; a person may resolve the dispute of a credit the ERP refused before the
+// settlement's next attempt. Once its credit lands it reads the head and the statement, and writes
+// what the statement shows (`_owed`): discharged, observed, or reopened; a later pass reopens a
+// discharged obligation the statement shows owing again.
+//
+// The customer may pay the rest of what is owed, once. The customer's bank may take back an earlier
+// payment of 1 once, while the obligation is not
+// written off or breached and no collector has kept its write-off on a statement owing nothing;
+// one taken back after that, or after a breach, is outside the model, so the properties speak of
+// the statement a write-off was kept on, not the ERP's balance after it.
+//
+// Assumed: an approval is one step (the park, the person, the answer); each ledger read or write
+// and each ERP call is one step; `_owed` reads the head and the statement in one step and writes in
+// another.
+
+module write_off {
+  pure val INVOICE: int = 2
+  pure val CREDIT: int = 1
+  pure val TASKS: Set[int] = Set(1, 2, 3, 4)
+  const MAX_CRASHES: int        // how many collectors die, set by the instance checked
+  pure val MAX_REVISION: int = 13
+  pure val REVISIONS: Set[int] = 0.to(MAX_REVISION)
+  pure val MAX_REFUSALS: int = 1
+  pure val MAX_ATTEMPTS: int = 1
+
+  // --- the design ---
+  pure val design = {
+    claimOnHead: true,      // the writing-off revision lands only on the revision approved
+    settlementYields: true, // the settlement records nothing over a writing-off head
+    takeBack: true,         // a successor takes another's write-off back, never keeps it
+    retireKey: true,        // the lookup retires a key that names no entry, so nothing lands under it
+    keepOnResidual: true,   // kept only when the memo has nothing left to match
+    keepOnStatement: true,  // ... and the statement owes nothing
+    watchEpisode: true,     // a collector stops once the head is another episode's
+  }
+
+  type Revision = { state: str, owed: int, episode: int }
+
+  // --- the ledger ---
+  var revs: List[Revision]
+  var approved: Set[int]
+  var stranded: Set[int]        // writing-off revisions whose memo the ERP will not take back
+  var dispute: str              // "open" | "resolved"
+
+  // --- the ERP, by the writing-off revision keying each step ---
+  var owed: int
+  var memo: int -> str          // "none" | "posted" | "reversed" | "retired"
+  var memoAmount: int -> int
+  var applied: int -> str       // "none" | "applied" | "refused" | "undone"
+  var matched: int -> int
+  var chargedBack: bool
+  var remitted: bool
+
+  // --- the collectors ---
+  var pc: int -> str
+  var ep: int -> int            // the episode a collector watches
+  var at: int -> int            // the revision it asked a write-off of
+  var w: int -> int             // the writing-off revision it acts on
+  var left: int -> int          // what the memo had left to match; -1 when the apply was refused
+  var obs: int -> int           // what the statement owed when the collector kept its write-off
+  var inflight: int -> str      // a dead collector's ERP call not yet landed: "" | "memo" | ...
+  var crashes: int
+  var refusals: int
+  var history: { tookBack: bool, late: bool, superseded: bool, unpostedWrittenOff: bool }
+
+  // --- the settlement ---
+  // "pending" | "checked" | "refused" | "recording" | "statement" | "posted" | "unposted"
+  var credit: str
+  var seen: { rev: int, owed: int }  // what `_owed` read
+  var attempts: int
+  var creditAfterWriteOff: bool
+
+  pure def headOf(rs: List[Revision]): Revision = rs[rs.length() - 1]
+  val top: Revision = headOf(revs)
+  val headRev: int = revs.length() - 1
+  pure def settledState(s: str): bool = s == "discharged" or s == "written-off" or s == "breached"
+  pure val DONE: Set[str] = Set("done:settled", "done:stranded", "done:disputed", "done:superseded")
+  def live(i: int): bool = not(Set("idle", "dead").contains(pc.get(i))) and not(DONE.contains(pc.get(i)))
+
+  action init = all {
+    revs' = [{ state: "open", owed: INVOICE, episode: 0 }],
+    approved' = Set(), stranded' = Set(), dispute' = "open",
+    owed' = INVOICE,
+    memo' = REVISIONS.mapBy(_ => "none"), memoAmount' = REVISIONS.mapBy(_ => 0),
+    applied' = REVISIONS.mapBy(_ => "none"), matched' = REVISIONS.mapBy(_ => 0),
+    chargedBack' = false, remitted' = false,
+    pc' = TASKS.mapBy(i => if (i == 1) "read" else "idle"),
+    ep' = TASKS.mapBy(_ => 0), at' = TASKS.mapBy(_ => 0), w' = TASKS.mapBy(_ => 0),
+    left' = TASKS.mapBy(_ => 0), obs' = TASKS.mapBy(_ => 0), inflight' = TASKS.mapBy(_ => ""),
+    crashes' = 0, refusals' = 0,
+    history' = { tookBack: false, late: false, superseded: false, unpostedWrittenOff: false },
+    credit' = "pending", seen' = { rev: 0, owed: 0 }, attempts' = 0, creditAfterWriteOff' = false,
+  }
+
+  // --- what a step leaves as it was ---
+  action keepERP = all {
+    owed' = owed, memo' = memo, memoAmount' = memoAmount, applied' = applied, matched' = matched,
+    chargedBack' = chargedBack, remitted' = remitted,
+  }
+  action keepLedger = all {
+    revs' = revs, approved' = approved, stranded' = stranded, dispute' = dispute,
+  }
+  action keepCollectors = all {
+    pc' = pc, ep' = ep, at' = at, w' = w, left' = left, inflight' = inflight, obs' = obs, crashes' = crashes,
+    refusals' = refusals, history' = history,
+  }
+  action keepSettlement = all {
+    credit' = credit, seen' = seen, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
+  }
+  // A collector step's locals other than `pc`, `w`, `left` and `history`.
+  action keepWho = all {
+    ep' = ep, at' = at, inflight' = inflight, obs' = obs, crashes' = crashes, refusals' = refusals,
+  }
+
+  // --- the ERP's ops, by the writing-off revision `k` keying them ---
+
+  // A memo under a retired key is refused, and lands nothing.
+  action erpMemo(k: int, amount: int): bool = all {
+    memo' = if (memo.get(k) == "none") memo.set(k, "posted") else memo,
+    memoAmount' = if (memo.get(k) == "none") memoAmount.set(k, amount) else memoAmount,
+    owed' = owed, applied' = applied, matched' = matched, chargedBack' = chargedBack, remitted' = remitted,
+  }
+
+  // What the apply answers: what the memo has left to match, or -1 when refused.
+  def applyLeft(k: int): int =
+    if (applied.get(k) == "applied") memoAmount.get(k) - matched.get(k)
+    else if (applied.get(k) == "none" and memo.get(k) == "posted" and owed > 0)
+      memoAmount.get(k) - (if (memoAmount.get(k) < owed) memoAmount.get(k) else owed)
+    else -1
+
+  action erpApply(k: int): bool = all {
+    if (applied.get(k) == "none" and memo.get(k) == "posted" and owed > 0) {
+      val m = if (memoAmount.get(k) < owed) memoAmount.get(k) else owed
+      all { owed' = owed - m, applied' = applied.set(k, "applied"), matched' = matched.set(k, m) }
+    } else if (applied.get(k) == "none")
+      all { owed' = owed, applied' = applied.set(k, "refused"), matched' = matched }
+    else all { owed' = owed, applied' = applied, matched' = matched },
+    memo' = memo, memoAmount' = memoAmount, chargedBack' = chargedBack, remitted' = remitted,
+  }
+
+  action erpUnapply(k: int): bool = all {
+    owed' = if (applied.get(k) == "applied") owed + matched.get(k) else owed,
+    applied' = applied.set(k, "undone"),
+    memo' = memo, memoAmount' = memoAmount, matched' = matched, chargedBack' = chargedBack, remitted' = remitted,
+  }
+
+  action erpReverse(k: int): bool = all {
+    memo' = if (memo.get(k) == "posted") memo.set(k, "reversed") else memo,
+    owed' = owed, memoAmount' = memoAmount, applied' = applied, matched' = matched,
+    chargedBack' = chargedBack, remitted' = remitted,
+  }
+
+  // --- the ledger's writes ---
+
+  // A revision landed on `r`: the head it follows, or nothing when another writer moved it.
+  action landOn(r: int, rev: Revision): bool =
+    if (headRev == r and revs.length() <= MAX_REVISION) revs' = revs.append(rev) else revs' = revs
+
+  def observedNow(e: int): Revision =
+    if (owed == 0) { state: "discharged", owed: 0, episode: e }
+    else { state: "open", owed: owed, episode: e }
+
+  // --- a collector ---
+
+  action read(i: int): bool = all {
+    pc.get(i) == "read",
+    val h = top
+    if (design.watchEpisode and h.episode != ep.get(i)) all {
+      pc' = pc.set(i, "done:superseded"), revs' = revs, w' = w,
+      history' = { ...history, superseded: true }, at' = at,
+    }
+    else if (h.state == "writing-off" and stranded.contains(headRev)) all {
+      // a strand whose breach the collector before did not land
+      landOn(headRev, { state: "breached", owed: h.owed, episode: h.episode }),
+      pc' = pc.set(i, "done:stranded"), w' = w, history' = history, at' = at,
+    }
+    else if (h.state == "writing-off" and design.takeBack) all {
+      pc' = pc.set(i, "lookup"), w' = w.set(i, headRev), revs' = revs, history' = history, at' = at,
+    }
+    else if (h.state == "writing-off") all {
+      // the rejected design: resume another's write-off under its keys
+      pc' = pc.set(i, "apply"), w' = w.set(i, headRev), revs' = revs, history' = history, at' = at,
+    }
+    else if (settledState(h.state)) all {
+      pc' = pc.set(i, "done:settled"), revs' = revs, w' = w, history' = history, at' = at,
+    }
+    else if (dispute == "open") all {
+      pc' = pc.set(i, "done:disputed"), revs' = revs, w' = w, history' = history, at' = at,
+    }
+    else if (owed != h.owed) all {
+      landOn(headRev, observedNow(h.episode)), pc' = pc.set(i, "read"), w' = w, history' = history, at' = at,
+    }
+    else all { pc' = pc.set(i, "ask"), revs' = revs, w' = w, history' = history, at' = at.set(i, headRev) },
+    approved' = approved, stranded' = stranded, dispute' = dispute,
+    ep' = ep, left' = left, inflight' = inflight, obs' = obs, crashes' = crashes, refusals' = refusals,
+    keepERP, keepSettlement,
+  }
+
+  action ask(i: int): bool = all {
+    pc.get(i) == "ask",
+    approved' = approved.union(Set(at.get(i))),
+    pc' = pc.set(i, "check"),
+    revs' = revs, stranded' = stranded, dispute' = dispute,
+    w' = w, left' = left, history' = history, keepWho, keepERP, keepSettlement,
+  }
+
+  action check(i: int): bool = all {
+    pc.get(i) == "check",
+    val h = top
+    if (headRev != at.get(i)) all { pc' = pc.set(i, "read"), revs' = revs }
+    else if (dispute == "open") all { pc' = pc.set(i, "done:disputed"), revs' = revs }
+    else if (owed != h.owed) all { landOn(headRev, observedNow(h.episode)), pc' = pc.set(i, "read") }
+    else all { pc' = pc.set(i, "claim"), revs' = revs },
+    approved' = approved, stranded' = stranded, dispute' = dispute,
+    w' = w, left' = left, history' = history, keepWho, keepERP, keepSettlement,
+  }
+
+  // The writing-off revision, landed on the revision approved.
+  action claim(i: int): bool = all {
+    pc.get(i) == "claim",
+    val r = at.get(i)
+    val onIt = headRev == r
+      or (not(design.claimOnHead) and not(settledState(top.state)) and top.state != "writing-off")
+    if (onIt and revs.length() <= MAX_REVISION) all {
+      revs' = revs.append({ state: "writing-off", owed: revs[r].owed, episode: top.episode }),
+      w' = w.set(i, headRev + 1), pc' = pc.set(i, "memo"),
+    } else all { revs' = revs, w' = w, pc' = pc.set(i, "read") },
+    approved' = approved, stranded' = stranded, dispute' = dispute,
+    left' = left, history' = history, keepWho, keepERP, keepSettlement,
+  }
+
+  action postMemo(i: int): bool = all {
+    pc.get(i) == "memo",
+    val k = w.get(i)
+    all {
+      erpMemo(k, revs[k].owed),
+      // a memo key whose entry was reversed, or that was retired, is refused: taken back already
+      pc' = pc.set(i, if (memo.get(k) == "reversed" or memo.get(k) == "retired") "close" else "apply"),
+    },
+    keepLedger, w' = w, left' = left, history' = history, keepWho, keepSettlement,
+  }
+
+  action apply(i: int): bool = all {
+    pc.get(i) == "apply",
+    val k = w.get(i)
+    all { erpApply(k), left' = left.set(i, applyLeft(k)) },
+    pc' = pc.set(i, "statement"),
+    keepLedger, w' = w, history' = history, keepWho, keepSettlement,
+  }
+
+  action statement(i: int): bool = all {
+    pc.get(i) == "statement",
+    val l = left.get(i)
+    val kept = l >= 0 and (l == 0 or not(design.keepOnResidual))
+      and (owed == 0 or not(design.keepOnStatement))
+    pc' = pc.set(i, if (kept) "keep" else "unapply"),
+    obs' = obs.set(i, owed),
+    keepLedger, keepERP, w' = w, left' = left, history' = history,
+    ep' = ep, at' = at, inflight' = inflight, crashes' = crashes, refusals' = refusals,
+    keepSettlement,
+  }
+
+  action keep(i: int): bool = all {
+    pc.get(i) == "keep",
+    val k = w.get(i)
+    // the revision records what the statement owed when the write-off was kept, 0 by design
+    landOn(k, { state: "written-off", owed: obs.get(i), episode: revs[k].episode }),
+    pc' = pc.set(i, "read"),
+    approved' = approved, stranded' = stranded, dispute' = dispute, keepERP,
+    w' = w, left' = left, history' = history, keepWho, keepSettlement,
+  }
+
+  // `Retire`, one ERP step: the entry the memo's key names, standing or reversed; or, naming none,
+  // the key claimed void, so no memo lands under it later.
+  action lookup(i: int): bool = all {
+    pc.get(i) == "lookup",
+    val k = w.get(i)
+    all {
+      memo' = if (memo.get(k) == "none" and design.retireKey) memo.set(k, "retired") else memo,
+      pc' = pc.set(i, if (memo.get(k) == "posted") "unapply" else "close"),
+      history' = { ...history, tookBack: history.tookBack or memo.get(k) == "posted" },
+    },
+    owed' = owed, memoAmount' = memoAmount, applied' = applied, matched' = matched,
+    chargedBack' = chargedBack, remitted' = remitted,
+    keepLedger, w' = w, left' = left, keepWho, keepSettlement,
+  }
+
+  action unapply(i: int): bool = all {
+    pc.get(i) == "unapply",
+    val k = w.get(i)
+    any {
+      all { erpUnapply(k), pc' = pc.set(i, "reverse"), refusals' = refusals },
+      all { refusals < MAX_REFUSALS, keepERP, pc' = pc.set(i, "strand"), refusals' = refusals + 1 },
+    },
+    keepLedger, w' = w, left' = left, history' = history,
+    ep' = ep, at' = at, inflight' = inflight, obs' = obs, crashes' = crashes, keepSettlement,
+  }
+
+  action reverse(i: int): bool = all {
+    pc.get(i) == "reverse",
+    val k = w.get(i)
+    any {
+      all { erpReverse(k), pc' = pc.set(i, "close"), refusals' = refusals },
+      all { refusals < MAX_REFUSALS, keepERP, pc' = pc.set(i, "strand"), refusals' = refusals + 1 },
+    },
+    keepLedger, w' = w, left' = left, history' = history,
+    ep' = ep, at' = at, inflight' = inflight, obs' = obs, crashes' = crashes, keepSettlement,
+  }
+
+  // Taken back: what the statement owes, landed on the writing-off revision.
+  action close(i: int): bool = all {
+    pc.get(i) == "close",
+    val k = w.get(i)
+    landOn(k, observedNow(revs[k].episode)),
+    pc' = pc.set(i, "read"),
+    approved' = approved, stranded' = stranded, dispute' = dispute, keepERP,
+    w' = w, left' = left, history' = history, keepWho, keepSettlement,
+  }
+
+  action strand(i: int): bool = all {
+    pc.get(i) == "strand",
+    stranded' = stranded.union(Set(w.get(i))),
+    pc' = pc.set(i, "breach"),
+    revs' = revs, approved' = approved, dispute' = dispute, keepERP,
+    w' = w, left' = left, history' = history, keepWho, keepSettlement,
+  }
+
+  action breach(i: int): bool = all {
+    pc.get(i) == "breach",
+    val k = w.get(i)
+    landOn(k, { state: "breached", owed: revs[k].owed, episode: revs[k].episode }),
+    pc' = pc.set(i, "done:stranded"),
+    approved' = approved, stranded' = stranded, dispute' = dispute, keepERP,
+    w' = w, left' = left, history' = history, keepWho, keepSettlement,
+  }
+
+  pure val ERP_STEPS: Set[str] = Set("memo", "apply", "unapply", "reverse")
+
+  // Death, for good; an ERP call it was making may still land.
+  action crash(i: int): bool = all {
+    live(i), crashes < MAX_CRASHES,
+    nondet sent = oneOf(Set(true, false))
+    inflight' = inflight.set(i, if (sent and ERP_STEPS.contains(pc.get(i))) pc.get(i) else ""),
+    obs' = obs,
+    pc' = pc.set(i, "dead"), crashes' = crashes + 1,
+    keepLedger, keepERP,
+    ep' = ep, at' = at, w' = w, left' = left, refusals' = refusals, history' = history,
+    keepSettlement,
+  }
+
+  // A dead collector's call lands late, or is lost.
+  action late(j: int): bool = all {
+    inflight.get(j) != "",
+    val k = w.get(j)
+    val op = inflight.get(j)
+    any {
+      all {
+        if (op == "memo") erpMemo(k, revs[k].owed)
+        else if (op == "apply") erpApply(k)
+        else if (op == "unapply") erpUnapply(k)
+        else erpReverse(k),
+        history' = { ...history, late: true },
+      },
+      all { keepERP, history' = history },
+    },
+    inflight' = inflight.set(j, ""), obs' = obs,
+    keepLedger,
+    pc' = pc, ep' = ep, at' = at, w' = w, left' = left, crashes' = crashes, refusals' = refusals,
+    keepSettlement,
+  }
+
+  // The head episode's next collector: none of it runs, and the last one died or stopped at a
+  // dispute since resolved, or the episode has none yet.
+  def canSpawn(i: int): bool = {
+    val e = top.episode
+    val mine = TASKS.filter(j => j < i and ep.get(j) == e and pc.get(j) != "idle")
+    val last = mine.fold(0, (a, b) => if (b > a) b else a)
+    all {
+      i > 1, pc.get(i) == "idle",
+      TASKS.forall(j => j >= i or pc.get(j) != "idle"),
+      mine.forall(j => not(live(j))),
+      not(settledState(top.state)),
+      mine == Set()
+        or mine.exists(j => j == last
+                            and (pc.get(j) == "dead" or (pc.get(j) == "done:disputed" and dispute == "resolved"))),
+    }
+  }
+
+  action spawn(i: int): bool = all {
+    canSpawn(i),
+    pc' = pc.set(i, "read"), ep' = ep.set(i, top.episode),
+    keepLedger, keepERP,
+    at' = at, w' = w, left' = left, inflight' = inflight, obs' = obs, crashes' = crashes, refusals' = refusals,
+    history' = history, keepSettlement,
+  }
+
+  // --- the settlement ---
+
+  action creditCheck = all {
+    credit == "pending",
+    if (top.state == "written-off") all {
+      credit' = "unposted", dispute' = "resolved",
+      history' = { ...history, unpostedWrittenOff: true },
+    } else all { credit' = "checked", dispute' = dispute, history' = history },
+    seen' = seen, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
+    revs' = revs, approved' = approved, stranded' = stranded, keepERP,
+    pc' = pc, ep' = ep, at' = at, w' = w, left' = left, inflight' = inflight, obs' = obs, crashes' = crashes,
+    refusals' = refusals,
+  }
+
+  // The ERP applies the credit where the invoice owes it; otherwise, or when it refuses, the
+  // posting's saga takes the credit back and the attempt ends unposted.
+  action creditPost = {
+    nondet lands = oneOf(Set(true, false))
+    all {
+      credit == "checked",
+      if (lands) owed >= CREDIT else (owed < CREDIT or refusals < MAX_REFUSALS),
+      owed' = if (lands) owed - CREDIT else owed,
+      credit' = if (lands) "recording" else "refused",
+      refusals' = if (lands or owed < CREDIT) refusals else refusals + 1,
+      creditAfterWriteOff' = if (lands and top.state == "written-off") true else creditAfterWriteOff,
+      seen' = seen, attempts' = attempts,
+      memo' = memo, memoAmount' = memoAmount, applied' = applied, matched' = matched,
+      chargedBack' = chargedBack, remitted' = remitted, keepLedger,
+      pc' = pc, ep' = ep, at' = at, w' = w, left' = left, inflight' = inflight, obs' = obs, crashes' = crashes,
+      history' = history,
+    }
+  }
+
+  // `_owed`: the head and the statement read.
+  action settleRead = all {
+    credit == "recording",
+    seen' = { rev: headRev, owed: owed }, credit' = "statement",
+    attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
+    keepLedger, keepERP, keepCollectors,
+  }
+
+  // `_revised`: discharged, observed or reopened on the head read, or nothing.
+  action settleWrite = all {
+    credit == "statement",
+    val h = revs[seen.rev]
+    val o = seen.owed
+    val yields = h.state == "writing-off" and design.settlementYields
+    val writes = not(yields) and (
+      ((h.state == "open" or h.state == "writing-off") and o != h.owed)
+      or ((h.state == "open" or h.state == "writing-off") and o == 0)
+      or (h.state == "discharged" and o > 0))
+    val e = if (h.state == "discharged") h.episode + 1 else h.episode
+    val rev = if (o == 0) { state: "discharged", owed: 0, episode: e }
+              else { state: "open", owed: o, episode: e }
+    if (not(writes)) all { revs' = revs, credit' = "posted", dispute' = "resolved" }
+    else if (headRev == seen.rev and revs.length() <= MAX_REVISION)
+      all { revs' = revs.append(rev), credit' = "posted", dispute' = "resolved" }
+    else all { revs' = revs, credit' = "recording", dispute' = dispute },
+    seen' = seen, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
+    approved' = approved, stranded' = stranded, keepERP, keepCollectors,
+  }
+
+  action resolveByPerson = all {
+    credit == "refused", dispute == "open",
+    dispute' = "resolved",
+    revs' = revs, approved' = approved, stranded' = stranded, keepERP, keepCollectors,
+    keepSettlement,
+  }
+
+  action retryCredit = all {
+    credit == "refused",
+    if (attempts < MAX_ATTEMPTS) all { credit' = "pending", attempts' = attempts + 1, dispute' = dispute }
+    else all { credit' = "unposted", attempts' = attempts, dispute' = "resolved" },
+    seen' = seen, creditAfterWriteOff' = creditAfterWriteOff,
+    revs' = revs, approved' = approved, stranded' = stranded, keepERP, keepCollectors,
+  }
+
+  // The customer pays the rest of what the invoice owes, once.
+  action remit = all {
+    not(remitted), owed > 0,
+    owed' = 0, remitted' = true, chargedBack' = chargedBack,
+    memo' = memo, memoAmount' = memoAmount, applied' = applied, matched' = matched,
+    keepLedger, keepCollectors, keepSettlement,
+  }
+
+  // The customer's bank takes back an earlier payment of 1, before any write-off is kept.
+  action chargeback = all {
+    not(chargedBack), top.state != "written-off", top.state != "breached",
+    TASKS.forall(j => pc.get(j) != "keep"),
+    owed' = owed + 1, chargedBack' = true, remitted' = remitted,
+    memo' = memo, memoAmount' = memoAmount, applied' = applied, matched' = matched,
+    keepLedger, keepCollectors, keepSettlement,
+  }
+
+  // A later pass of a settlement that has posted: `_owed` again, which reopens a discharged
+  // obligation the statement shows owing.
+  action repass = all {
+    credit == "posted", top.state == "discharged", owed > 0,
+    credit' = "recording",
+    seen' = seen, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
+    keepLedger, keepERP, keepCollectors,
+  }
+
+  // Nothing runs or waits to run, and nothing is left for a collector to take up. A run that has
+  // spent the model's collectors with a write-off still in flight is not judged: the settlement
+  // would spawn another.
+  val quiet: bool = all {
+    TASKS.forall(i => not(live(i)) and not(canSpawn(i)) and inflight.get(i) == ""),
+    credit == "posted" or credit == "unposted",
+    not(top.state == "discharged" and owed > 0),
+    top.state != "writing-off",
+  }
+
+  action stutter = all { quiet, keepLedger, keepERP, keepCollectors, keepSettlement }
+
+  action step = any {
+    nondet i = oneOf(TASKS)
+    any { read(i), ask(i), check(i), claim(i), postMemo(i), apply(i), statement(i), keep(i),
+          lookup(i), unapply(i), reverse(i), close(i), strand(i), breach(i), crash(i), late(i),
+          spawn(i) },
+    creditCheck, creditPost, settleRead, settleWrite, resolveByPerson, retryCredit, chargeback,
+    remit, repass, stutter,
+  }
+
+  // --- what must hold ---
+
+  // Once nothing runs, every write-off memo posted is reversed, matched in full under a
+  // written-off head, or recorded stranded under a breached head; a retired key posted none.
+  val memosAccounted: bool = quiet implies REVISIONS.forall(k =>
+    memo.get(k) == "none" or memo.get(k) == "reversed" or memo.get(k) == "retired"
+    or (applied.get(k) == "applied" and matched.get(k) == memoAmount.get(k)
+        and top.state == "written-off")
+    or (stranded.contains(k) and top.state == "breached")
+  )
+
+  // A write-off is kept only on a statement that owed nothing, and, once nothing runs, a debt a
+  // memo forgave is not recorded as discharged. What the bank takes back after the keep is
+  // outside the model, so the ERP's later balance is not asserted.
+  val writeOffsRecorded: bool = all {
+    1.to(headRev).forall(k => revs[k].state != "written-off" or revs[k].owed == 0),
+    quiet implies
+    (top.state != "discharged"
+      or REVISIONS.forall(k => applied.get(k) != "applied" or memo.get(k) == "reversed")),
+  }
+
+  // A write-off is claimed only on the revision a person approved, and only from an open one.
+  val approvedWriteOffs: bool = 1.to(headRev).forall(k =>
+    revs[k].state != "writing-off" or (approved.contains(k - 1) and revs[k - 1].state == "open")
+  )
+
+  // No credit lands on a written-off obligation.
+  val nothingAfterWriteOff: bool = not(creditAfterWriteOff)
+
+  // No run reaches the chain's bound, so no write is dropped for room.
+  val withinBound: bool = revs.length() < MAX_REVISION
+
+  val accounted: bool = memosAccounted and writeOffsRecorded and nothingAfterWriteOff
+  val safe: bool = accounted and approvedWriteOffs and withinBound
+
+  // An admitted credit's settlement ends, once its steps are fairly scheduled.
+  action settlementStep = any {
+    creditCheck, creditPost, settleRead, settleWrite, resolveByPerson, retryCredit,
+  }
+  temporal liveness =
+    weakFair(settlementStep, (revs, approved, stranded, dispute, owed, memo, memoAmount, applied,
+                              matched, chargedBack, remitted, pc, ep, at, w, left, obs, inflight, crashes,
+                              refusals, history, credit, seen, attempts, creditAfterWriteOff))
+      implies eventually(credit == "posted" or credit == "unposted")
+
+  // --- runs that must be reachable, each registered as a check that must break ---
+
+  // A write-off is kept, and a credit then finds its obligation written off.
+  val neverWrittenOff: bool = top.state != "written-off"
+  val neverUnpostedAfterWriteOff: bool = not(history.unpostedWrittenOff)
+  // A successor finds a posted memo another collector left to take back; a dead collector's call
+  // lands late.
+  val neverTookBack: bool = not(history.tookBack)
+  val neverLate: bool = not(history.late)
+  // A collector of an older episode stops once the obligation reopens.
+  val neverSuperseded: bool = not(history.superseded)
+  // A posted memo the ERP will not take back stands under a breached head.
+  val neverStrandedMemo: bool =
+    not(top.state == "breached"
+        and REVISIONS.exists(k => stranded.contains(k) and memo.get(k) == "posted"))
+}
+
+// Safety and the witnesses run on `write_off_all`, where two collectors may die, so a successor's
+// own take-back can be cut short and finished by the next. Liveness, which is the settlement's,
+// runs on `write_off_one`, with one death: the collectors' second death adds states, not schedules
+// of the settlement's steps.
+module write_off_all {
+  import write_off(MAX_CRASHES = 2).*
+}
+
+module write_off_one {
+  import write_off(MAX_CRASHES = 1).*
+}

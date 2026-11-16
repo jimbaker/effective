@@ -15,9 +15,9 @@ model↔code correspondence is held by tests and adversarial agent/HITL review, 
 **v0 — `effective.qnt`** (the harness): one straight-line workflow, the three
 guard-bearing ops, one invariant *with teeth*.
 
-| Invariant | What | Apalache (14 steps) |
+| Invariant | What | Checked |
 |---|---|---|
-| `ledgerNodup` | the ledger never holds a duplicate event-id (reachability cross-check of T3 / Ledger-Idem) | ✅ `NoError` |
+| `ledgerNodup` | the ledger never holds a duplicate event-id (reachability cross-check of T3 / Ledger-Idem) | ✅ TLC, complete state space |
 | `notStuck` | totality, v0 form | ⚠️ **superseded and vacuous — not run.** Every match arm returns `true` (the `Await` arm is literally `or true`), so it has no failure mode, and `scripts/formal_checks.sh` does not invoke it. `total` in `gather.qnt` is the check that replaced it and can go red. |
 
 Teeth: flip `buggyLedger = true` (drop the append guard) → the checker finds a
@@ -39,8 +39,8 @@ Parked (I2-OK); whether it ever resumes is I3, a later rung.
 
 | Property | What | Checked |
 |---|---|---|
-| `total` (I2 totality) | every reachable op-head has a transition-or-park (no suspend-in-gather hole) | ✅ Apalache `NoError` @20 (fixed) |
-| `noDeadlock` | whole-state deadlock-freedom: every non-terminal config can progress or be unblocked by a resumable delivery | ✅ Apalache `NoError` @14 (fixed; ~5min — SMT-heavy) |
+| `total` (I2 totality) | every reachable op-head has a transition-or-park (no suspend-in-gather hole) | ✅ TLC, complete state space (fixed) |
+| `noDeadlock` | whole-state deadlock-freedom: every non-terminal config can progress or be unblocked by a resumable delivery | ✅ TLC, complete state space (fixed) |
 | `ledgerNodup` | the ledger never holds a duplicate (T3 cross-check) | ✅ Apalache `NoError` @20 |
 | `awaitHonored` | branch 0's row after `Await(7)` lands only once event 7 is delivered, so an await that fires early is a violation the stuckness checks cannot see | ✅ TLC, complete state space |
 | `liveness` (I3) | `fairness ⟹ eventually terminated` — a parked await resumes and the workflow completes | ✅ TLC, complete state space (fixed) |
@@ -69,7 +69,7 @@ it does permit `Ledger(30)` to commit before the branch ledgers (a §2.4 orderin
 infidelity, Lean's via T2, not the liveness question).
 
 Teeth — the real bug, machine-found: flip `handlerFixed = false` (a
-handler with no rule for await-in-branch) → Apalache finds the reachable config
+handler with no rule for await-in-branch) → the checker finds the reachable config
 `Step(1) → Gather` (spawn) `→ branch0:Step(2) → branch0 head = Await(7)` that the
 handler can't handle (`total` fails) in ~6s. The non-vacuous content is this *buggy*
 direction (the hole is **reachable**). A nested gather in `branchSpecs` breaks `total` the
@@ -77,11 +77,10 @@ same way, since `rule` gives an in-branch `Gather` none; a guard added beside `r
 action is invisible to `total`, and `liveness` and `nonVacuityWitness` catch it. The teeth
 belong to the reachability argument here: `nonVacuityWitness` only shows a run terminates, which
 a model whose workflow skips the gather also satisfies, and each `handlerFixed = false` tooth
-needs the in-branch await reached. The result is **bounded**
-(Apalache to N steps), but not bound-sensitive — `total` holds at 16/20/24/30 and the
-violation sits at depth ~4; the reachable *shapes* are exhausted well within the bound
-because continuations only shrink and `chk`/`evt`/`led` grow over a tiny finite
-alphabet. The bug is caught for the *whole* (bounded) reachable space.
+needs the in-branch await reached. The model's one gather spawns fixed, finite branches once;
+each continuation then only shrinks, and checkpoints, events and ledger entries are drawn from a
+small set. TLC exhausts the reachable graph for the passing checks, and the buggy handler's
+counterexample sits at depth ~4.
 
 **v2 — `budget_confluence.qnt`** (accrual under gather; the operational half of a
 Lean-led result): budget spend accrued across concurrent branches must be **confluent** —
@@ -90,7 +89,7 @@ here Lean is the state-space reducer: `formal/lean/Effective/Budget.lean` models
 branches as a **`Multiset`** and proves Model-B (per-branch fold) accrual permutation-invariant
 for **all** inputs (`executedB_perm_invariant`) — no interleaving enumeration. This model is
 the *operational* cross-check: `confluent` holds on every interleaving for Model B; flip
-`sharedMeter = true` and Apalache returns the `[a₁,a₂,b₁]` schedule reaching `executed
+`sharedMeter = true` and the checker returns the `[a₁,a₂,b₁]` schedule reaching `executed
 = {10,11} ≠ {10,20}` — the operational witness of Lean's `shared_gate_order_dependent`. The
 model is *atomic* (a step reads-then-writes `spent` in one action = a **locked** meter) and
 still non-confluent: the machine-checked "the lock is not enough." `neverAtTerminal` is registered to be
@@ -105,10 +104,10 @@ payoff of unifying them behind `govern`: a grant and an approval differ only in 
 
 | Invariant | What | Checked |
 |---|---|---|
-| `failClosed` | a crash between park and answer never yields `proceeded` | ✅ Apalache @12 |
-| `exactlyOnce` | each pass's resolution is folded in exactly once, in order (`absorbed = [0..n-1]`) — a re-delivery or a re-run cannot double-count a grant | ✅ Apalache @12 |
-| `awaitingMatchesPass` | a parked worker awaits exactly the name its durable position implies — the no-call/cc claim itself | ✅ Apalache @12 |
-| `bounded` | the gate settles within `maxPasses` rather than parking forever | ✅ Apalache @12 |
+| `failClosed` | a crash between park and answer never yields `proceeded` | ✅ TLC, complete state space |
+| `exactlyOnce` | each pass's resolution is folded in exactly once, in order (`absorbed = [0..n-1]`) — a re-delivery or a re-run cannot double-count a grant | ✅ TLC, complete state space |
+| `awaitingMatchesPass` | a parked worker awaits exactly the name its durable position implies — the no-call/cc claim itself | ✅ TLC, complete state space |
+| `bounded` | the gate settles within `maxPasses` rather than parking forever | ✅ TLC, complete state space |
 | `liveness` (I3) | under fairness (crashes eventually stop; enabled actions fire) the gate settles | ✅ TLC, non-vacuity guarded |
 
 `safe` bundles the four safety invariants for one registered run. Fairness deliberately
@@ -117,7 +116,7 @@ crash-stop assumption, since an adversary who kills the worker forever starves a
 
 Teeth — and this one reproduces a bug the project actually hit: flip `durableName = false` so
 the park name comes from an **in-process counter** instead of `|absorbed|`. It survives a clean
-run and breaks only across worker death; Apalache returns `absorbed: [0], awaiting: 0` — a
+run and breaks only across worker death; the checker returns `absorbed: [0], awaiting: 0` — a
 revived worker awaiting a name whose answer was already consumed. That is the stale-approval
 failure `permission.human`'s run-scoping docstring records (a suite's second run never parked,
 resuming instantly on a persisted approval), caught by a model. The registered gate asserts the violation, so drift that breaks the counterexample
@@ -128,8 +127,10 @@ fails loudly.
 The parent saves the choice and then publishes a flag naming the losers, and a flagged loser
 stops at its next admission. One global crash loses every ephemeral bit, and recovery republishes
 the flag from the saved choice before driving a branch. Each invariant checks one rule of the race,
-read at the moment it can fail, and TLC enumerates the whole graph (11.3M distinct states,
-2026-09-18; `just formal-verify` recomputes it).
+read at the moment it can fail, and TLC exhausts the reachable graph for `safe`; `just
+formal-verify` prints its size. Every transition keeps `k`, so the four initial values partition
+the graph: the registry checks `liveness` on each of `race_k0` to `race_k3`, which fix `k`, and
+runs every other race entry on `race_all`, where `k` is any of 0 to 3.
 
 | Invariant | the rule it checks |
 |---|---|
@@ -288,6 +289,99 @@ reaching a worker deriving another is
 `test_a_resume_deriving_other_terms_is_refused_naming_its_approver`'s. The executor is trusted, as
 the ERP adapter is: the third tooth shows what the approval cannot see.
 
+**v9: `cash_ownership.qnt`** (who runs a claim's work in `settle_cash`): three invocations under one
+executor's name, two branches of one settlement's gather and a second settlement of the same
+invoice. Each claims its settlement's attempt, then the obligation's supervisor successor, then the
+credit's posting generation, the last two shared between the settlements. The first claim of a row
+holds it and a later one reads the holder back. Holding it runs the work behind it; finding the
+attempt held answers `InFlight`, finding the successor held spawns none and goes on, and finding the
+generation held leaves the credit `Unposted`, naming its holder. The model stops there: the
+obligation's next revision, the supervisor's second check and the attempt's ending are outside it.
+A crash loses an invocation's place and keeps its token, a recorded step, so its retry claims again
+as itself. Assumed: a claim and the read of its holder are one step; the work behind a claim is one
+step, its legs' recovery being the saga's; an invocation keeps one token where the code mints one
+per claim, each kept by the engine's retry. TLC exhausts the model, three invocations and at most
+two crashes, within 24 steps.
+
+| Invariant | the rule it checks |
+|---|---|
+| `ownedWork` | only the holder's invocation, or the engine's retry of it, runs the work behind a row |
+| `holderNotRefused` | an invocation is never refused at an attempt or a generation it holds |
+
+`neverInFlight`, `neverHeldPosting`, `neverAllWorked` and the three `neverResumed` checks are
+registered as violations, so the invariants are checked over runs where a claimant finds an attempt
+or the generation another holds, every claim's work runs, and a retry runs the attempt, spawns the
+successor and posts the generation its invocation held when it crashed. Each field of `design` set
+false names a row's holder by the executor rather than the token, and breaks `ownedWork` by
+admitting a non-holder to that row's work. The tests sample each row:
+`test_another_task_under_the_same_executor_is_not_the_attempts_owner`,
+`test_two_branches_finding_one_collector_ended_spawn_one_successor` and
+`test_a_filing_under_the_same_executor_finds_anothers_generation_held`.
+
+**v10: `write_off.qnt`** (a write-off across its collector's death): a collector writes off an
+invoice's obligation while a filing's settlement posts a credit beside it. The obligation is a chain
+of revisions, each landing only on the head it follows, and each belonging to an episode that a
+reopening starts. After a person approves a write-off of the head's revision, the collector lands a
+`writing-off` revision on it, the lock: the settlement records nothing over it, and only a collector
+of its episode moves it on. Keyed by that revision, the collector posts and applies a memo of what
+was approved, keeps the write-off (`written-off`) only when the memo has nothing left to match and
+the statement owes nothing, and otherwise unapplies, reverses and records what is owed. A step the
+ERP will not take back records the revision stranded, then breaches it.
+
+A collector dies between any two steps, for good, and an ERP call it had sent may land later: the
+engine's lease fences its ledger writes, not the ERP. A successor finding a `writing-off` head never
+keeps that write-off: it retires the memo's key, an ERP step that answers the entry the key names
+or, naming none, claims the key so that no memo lands under it later; it takes back what stands,
+records what is owed and asks again. A collector stops when
+the head belongs to another episode, so the collector of an episode a reopening ended does not work
+beside the new one's. The settlement holds a dispute open until it ends, posts its credit unless the
+obligation is written off, and records what the statement shows; a person may resolve the dispute
+of a refused credit. The customer may pay the rest, and the customer's bank may take back an earlier
+payment.
+
+| the model's ERP | lands | a replay of its key | refused |
+|---|---|---|---|
+| memo | an entry of the amount | answers the entry | the entry reversed, or the key retired |
+| retire | claims a key naming no entry | answers the entry | never |
+| apply | matches the lesser of the memo and what is owed | answers from its claim | its undo claimed, the memo reversed, nothing owed |
+| unapply | claims the apply's key, restores its match | moves nothing | by the ERP's choice |
+| reverse | the entry reversed | moves nothing | by the ERP's choice |
+| credit | a payment of 1 where the invoice owes it | the settlement's saga | by the ERP's choice, or nothing owed |
+
+Assumed or left out, each a limit on what the properties say:
+
+| the model | the code |
+|---|---|
+| an approval, the settlement's read of the head and statement, and each ERP call are one step | each is several; the reads are ordered as `_owed` orders them |
+| `Retire` is an ERP op | the port has none yet: the adapters hold each key as a row of their own (Odoo's `ir.model.data`), which a retirement claims |
+| amounts are whole units, the credit 1 and the invoice 2 | amounts are cents, and a credit may match in part |
+| a chargeback lands before any write-off is kept, and not after a breach | one after a kept write-off leaves a written-off debt owed again, which nothing reopens; the properties speak of the statement a write-off was kept on |
+| four collectors, two deaths (one for `liveness`), one ERP refusal, one retry of the credit | unbounded; a run that spends the collectors with a write-off in flight is not judged, since the settlement would spawn another |
+
+| Property | the rule it checks |
+|---|---|
+| `memosAccounted` | once nothing runs, every memo posted is reversed, matched in full under a written-off head, or stranded under a breached head |
+| `writeOffsRecorded` | a written-off revision records a statement owing nothing, and, once nothing runs, a debt a memo forgave is not recorded as discharged |
+| `approvedWriteOffs` | a `writing-off` revision follows an open revision a person approved |
+| `nothingAfterWriteOff` | no credit lands on a written-off obligation |
+| `liveness` | under weak fairness of the settlement's steps, an admitted credit's settlement ends |
+
+The properties hold of the runs that end quiet; nothing here shows that every write-off in flight
+is eventually taken up, which rests on the settlement spawning the next collector. Safety and the
+witnesses run on `write_off_all`, two deaths; `liveness` runs on `write_off_one`, one death.
+
+`neverWrittenOff`, `neverUnpostedAfterWriteOff`, `neverTookBack`, `neverLate`, `neverSuperseded` and
+`neverStrandedMemo` are registered as violations, so the properties are checked over runs where a
+write-off is kept, a credit's attempt finds its obligation written off, a successor finds a posted
+memo another left to take back, a dead collector's call lands late, an older episode's collector stops, and a
+posted memo stands stranded under a breached head. Each field of `design` set false is a rejected
+design, registered against the property it breaks: a claim on a moved head writes off a revision no
+one approved; a settlement recording over a write-off in flight records a forgiven debt as
+discharged; a successor resuming another's write-off, or a lookup that leaves an unused key open,
+leaves a late memo standing; a write-off kept without its residual or its
+statement leaves a memo unmatched or a written-off debt owed; and an older episode's collector
+working beside the new one's lets one take back the other's live write-off.
+
 ## Run
 
 Toolchain: **pinned per-machine via `just formal-setup`** (idempotent; nothing global) —
@@ -302,8 +396,10 @@ checker → SMT/Z3; needs a JDK ≥ 17) into `~/.quint/`, and both `formal-setup
 just formal-setup    # install + hash-verify the pinned toolchain on this machine
 just formal          # fast gate: lake build + quint typecheck (seconds)
 just formal-image    # build the sandbox image once per device (hash-gated build)
-just formal-verify   # every registered check (~8 min) — sandboxed by default:
-                     #   --network=none, read-only /spec, tmpfs workdir
+just formal-verify   # every registered entry, sandboxed by default: --network=none,
+                     #   read-only /spec, tmpfs workdir; entries run side by side, as many
+                     #   as available memory and cores allow or FORMAL_JOBS, each container
+                     #   held to FORMAL_MEMORY (default 3g)
 just formal-verify-host   # bare-metal fallback (no Podman; run-time hash guard)
 ```
 

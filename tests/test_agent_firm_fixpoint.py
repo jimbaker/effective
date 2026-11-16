@@ -248,6 +248,7 @@ def test_a_posting_another_run_holds_leaves_the_case_in_flight_opening_no_attemp
         credit=credit.digest,
         generation=1,
         executor="run-0",
+        token="another-invocation",
     )
     driven(engine, scripted, lambda run: claim_ledger(holder))
     match settled_as(driven(engine, scripted, firmed([bob])).result):

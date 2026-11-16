@@ -10,6 +10,7 @@
 // below is a rejected design, and flipping it must violate the invariant named beside it.
 
 module race {
+  const KS: Set[int]           // the `k`s a run may race for, chosen at init
   pure val B: Set[int] = Set(0, 1, 2)
   pure val L: int = 2          // ops per branch
   pure val D: int = 2          // the deadline; the race starts at time 0
@@ -122,7 +123,7 @@ module race {
     else h
 
   action init = {
-    nondet kk = oneOf(Set(0, 1, 2, 3))
+    nondet kk = oneOf(KS)
     nondet ss = oneOf(B.setOfMaps(Set(true, false)))
     all {
       d' = {
@@ -362,4 +363,27 @@ module race {
 
   // Expected VIOLATED: the counterexample is a fair run that returns.
   temporal nonVacuityWitness = fairness implies always(not(d.returned))
+}
+
+// `race_all` draws `k` from 0 to 3; each `race_k` instance fixes it. Every transition keeps `d.k`,
+// so the four instances partition `race_all`'s behaviors, under the same transitions and the same
+// fairness.
+module race_all {
+  import race(KS = Set(0, 1, 2, 3)).*
+}
+
+module race_k0 {
+  import race(KS = Set(0)).*
+}
+
+module race_k1 {
+  import race(KS = Set(1)).*
+}
+
+module race_k2 {
+  import race(KS = Set(2)).*
+}
+
+module race_k3 {
+  import race(KS = Set(3)).*
 }

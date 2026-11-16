@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from effective.api import Effect
+from effective.api import Effect, claim_ledger
 from effective.domain import CallTool
 from effective.engines.sqlite import SqliteApp, SqliteLedger
 from effective.handlers.durable import DurableHandler
 from effective.layers import op_layer
-from effective.ops import AppendLedgerRow, Step, WorkflowOp
+from effective.ops import AppendLedgerRow, LedgerRow, Step, WorkflowOp
 from examples.agent_firm.ar import Planned, key_of
 from examples.agent_firm.cases import SLA_CAP
 from examples.agent_firm.erp.odoo import OdooErp
@@ -47,6 +47,7 @@ from examples.agent_firm.sla.posting import (
     Unposted,
     admitting,
     fact_of,
+    generation_of,
     plan_of,
     posted,
 )
@@ -143,18 +144,21 @@ class Books:
             return None
         return done.result
 
-    def post(self, executor: str = "run-1") -> Any:
-        return self.run(lambda: posted(CREDIT, executor=executor))
+    def post(self, executor: str = "run-1", token: str | None = None) -> Any:
+        """A posting by the invocation `token` names, under `executor`, in a task of its own; the
+        token defaults to the executor's name, and a call passing an earlier call's token is that
+        invocation's retry."""
+        return self.run(lambda: posted(CREDIT, executor=executor, token=token or executor))
 
     def inline(self, executor: str, layers: tuple[Any, ...] = ()) -> Any:
-        """A posting by `executor` run on this thread, in a task of its own, so it can run inside
-        another posting's call to the ERP."""
+        """A posting by `executor`'s own invocation run on this thread, in a task of its own, so it
+        can run inside another posting's call to the ERP."""
         task = self.app.spawn("inline", {})
         ledger = SqliteLedger(self.app.conn, str(task), self.app.write_lock)
         handler = DurableHandler(
             self.app.context(task), self.world.domain(), ledger=ledger, op_layers=layers
         )
-        return handler.run(lambda: posted(CREDIT, executor=executor))
+        return handler.run(lambda: posted(CREDIT, executor=executor, token=executor))
 
     def owed(self) -> Decimal:
         read = self.erp.inner.perform(Read(invoice=INVOICE), "read")
@@ -273,12 +277,34 @@ def test_a_second_executor_cannot_post_inside_a_generations_reversal(sqlite_app)
     assert books.memos() == [Kind.CREDIT_MEMO, Kind.REVERSAL, Kind.CREDIT_MEMO]
 
 
-def test_an_open_generation_waits_for_its_own_executor(sqlite_app):
+@pytest.mark.parametrize("executor", ["run-1", "run-2"], ids=["same-executor", "another-executor"])
+def test_an_open_generation_waits_for_the_invocation_that_claimed_it(sqlite_app, executor):
+    """Run 1's posting crashes inside its generation. Another invocation, under run 1's executor
+    or another, finds the generation held and posts nothing; run 1's retry resumes it."""
     books = Books(sqlite_app, Faulty(ScriptedOdoo.seeded([SLA_CAP]).erp(), crash_apply=True))
+    assert books.post("run-1", token="first") is None
+    held = InFlight.model_validate(books.post(executor, token="second"))
+    assert held == InFlight(generation=0, executor="run-1")
+    assert CreditPosted.model_validate(books.post("run-1", token="first")).generation == 0
+    assert CreditPosted.model_validate(books.post(executor, token="second")).generation == 0
+
+
+def test_an_open_generation_claimed_with_no_token_is_left_to_a_person(books):
+    """A generation open on the ledger names its executor and no invocation's token, as one claimed
+    before generations were held by token does: no posting of the credit runs, its executor's
+    included, and the refusal names the generation."""
+    before = books.owed()
+    untokened = LedgerRow(
+        event_id=generation_of(CREDIT, 0),
+        kind=GENERATION,
+        credit=CREDIT.digest,
+        generation=0,
+        executor="run-1",
+    )
+    books.run(lambda: claim_ledger(untokened))
     assert books.post("run-1") is None
-    assert InFlight.model_validate(books.post("run-2")) == InFlight(generation=0, executor="run-1")
-    assert CreditPosted.model_validate(books.post("run-1")).generation == 0
-    assert CreditPosted.model_validate(books.post("run-2")).generation == 0
+    assert [failure.kind for failure in books.failures] == ["Untokened"]
+    assert (books.memos(), books.owed()) == ([], before)
 
 
 def test_a_caller_that_loses_the_claim_to_a_finished_executor_answers_its_memo(books):
@@ -342,7 +368,7 @@ def test_a_credit_its_revisions_row_does_not_hold_is_not_posted(
         assert books.post() is not None
     memos, owed, generations = books.memos(), books.owed(), books.rows(GENERATION)
     other = CREDIT.model_copy(update={"claimant": "run-2"})
-    assert books.run(lambda: posted(other, executor="run-2")) is None
+    assert books.run(lambda: posted(other, executor="run-2", token="run-2")) is None
     assert [failure.kind for failure in books.failures] == ["Unadmitted"]
     assert (books.memos(), books.owed(), books.rows(GENERATION)) == (memos, owed, generations)
 

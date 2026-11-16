@@ -20,7 +20,7 @@ It runs in this order:
 | credit       | a filing is admitted on its period's chain (`sla.claim`); its row is the  |
 |              | op the gate's mandate rules on; credits admitted earlier and not posted   |
 |              | are posted first, and the result lists each                               |
-| posting      | `sla.posting`: in generations, one executor to each                       |
+| posting      | `sla.posting`: in generations, each held by the attempt's invocation      |
 | what is left | the invoice's obligation: its latest revision read, then the statement,   |
 |              | and its next revision claimed on that evidence, both read again when      |
 |              | another settlement claims first                                           |
@@ -243,7 +243,7 @@ class Contended(Ended):
 
 class Unposted(Ended):
     """The credit admitted and approved, and not posted: its generation compensated, or another
-    executor holds it, and a later attempt posts it; or its invoice's obligation was written off,
+    invocation holds it, and a later attempt posts it; or its invoice's obligation was written off,
     which ends the settlement with the admission standing and posting nothing."""
 
     result: Literal["unposted"] = "unposted"
@@ -428,23 +428,23 @@ def _discounted(invoice: str, leg: str) -> Named:
 
 
 def _credited(
-    request: SlaFiling, settlement: Settlement, decision: Decided | None
+    request: SlaFiling, settlement: Settlement, decision: Decided | None, token: str
 ) -> Effect[dict[str, Any]]:
     """The filing's credit, as the fields of its result: its posting, or what the chain and the
     gate answered instead; the credit admitted carries `decision` for its approver."""
     earlier: list[EarlierPosting] = []
     for credit in (yield from _unposted(request.claim)):
-        retried = yield from _posting(credit, settlement)
+        retried = yield from _posting(credit, settlement, token)
         memo, generation = retried.get("memo"), int(retried.get("generation", 0))
         earlier.append(EarlierPosting(credit=credit, generation=generation, memo=memo))
         if retried["result"] != "settled":
             return retried | {"earlier": tuple(earlier), "pending": True}
-    own = yield from _admitted(request, settlement, decision)
+    own = yield from _admitted(request, settlement, decision, token)
     return own | {"earlier": tuple(earlier), "pending": False}
 
 
 def _admitted(
-    request: SlaFiling, settlement: Settlement, decision: Decided | None
+    request: SlaFiling, settlement: Settlement, decision: Decided | None, token: str
 ) -> Effect[dict[str, Any]]:
     """The filing admitted on its chain, its row carrying `decision`, and its credit posted."""
     found = entitlement(request.contract, request.telemetry)
@@ -479,7 +479,7 @@ def _admitted(
                 raise
     match admission:
         case chain.Credit() as credit:
-            return (yield from _posting(credit, settlement))
+            return (yield from _posting(credit, settlement, token))
         case chain.AlreadyGranted(stated=stated, granted=granted):
             return {"result": "already-granted", "stated": stated, "granted": granted}
         case chain.Exhausted(entitled=entitled, granted=granted):
@@ -529,7 +529,7 @@ WRITTEN_OFF = "the obligation was written off"
 """Why a credit is left unposted for good: its invoice's debt was forgiven before it posted."""
 
 
-def _posting(credit: chain.Credit, settlement: Settlement) -> Effect[dict[str, Any]]:
+def _posting(credit: chain.Credit, settlement: Settlement, token: str) -> Effect[dict[str, Any]]:
     """`credit` posted by the plan its row approved, or left unposted, ending the settlement, once
     its invoice's obligation is written off: the invoice owes nothing a credit could apply to."""
     obligation = yield from head(credit.invoice)
@@ -544,7 +544,7 @@ def _posting(credit: chain.Credit, settlement: Settlement) -> Effect[dict[str, A
             "reason": WRITTEN_OFF,
         }
     answer: posting.CreditPosted | posting.Unposted | posting.InFlight = yield from posting.posted(
-        credit, executor=settlement.executor
+        credit, executor=settlement.executor, token=token
     )
     match answer:
         case posting.CreditPosted(memo=memo, generation=generation):
@@ -561,7 +561,7 @@ def _posting(credit: chain.Credit, settlement: Settlement) -> Effect[dict[str, A
                 "result": "unposted",
                 "credit": credit,
                 "generation": generation,
-                "reason": "another executor holds the posting",
+                "reason": "another invocation holds the posting",
                 "held_by": executor,
             }
         case unreachable:
@@ -897,23 +897,32 @@ def _decided_before(request: Request, n: int) -> Effect[Decided | None]:
 
 
 def _held_posting(
-    before: dict[str, Any] | None, settlement: Settlement
+    before: dict[str, Any] | None, token: str
 ) -> Effect[tuple[chain.Credit, posting.InFlight] | None]:
-    """The credit the last attempt left unposted, and another executor's hold on its posting, if
+    """The credit the last attempt left unposted, and another invocation's hold on its posting, if
     one holds it, so the settlement opens no attempt that could only find it held."""
     match before:
         case {"result": {"result": "unposted", "credit": dict() as left}}:
             credit = chain.Credit.model_validate(left)
         case _:
             return None
-    holding = yield from posting.holder(credit, settlement.executor)
+    holding = yield from posting.holder(credit, token)
     return None if holding is None else (credit, holding)
 
 
 def _ended(request: Request, row: dict[str, Any]) -> Effect[Result]:
-    """The settlement's canonical ending: `row`, or the ending another run claimed first."""
+    """The settlement's canonical ending, `row` or the ending another run claimed first, with its
+    obligation and that obligation's supervisor as they stand now: the ending row keeps them as
+    they stood when the settlement ended, and collection goes on after it."""
     held = yield from claim_ledger(LedgerRow(event_id=_ended_key(request), kind=ENDED, result=row))
-    return RESULT.validate_python(held["result"])
+    ended = RESULT.validate_python(held["result"])
+    if not isinstance(ended, Ended):
+        return ended
+    obligation = yield from head(request.invoice.id)
+    if obligation is None:
+        return ended
+    collector = yield from _collector(obligation)
+    return ended.model_copy(update={"obligation": obligation, "collector": collector})
 
 
 def _attempted(
@@ -922,6 +931,7 @@ def _attempted(
     n: int,
     before: dict[str, Any] | None,
     decide: Decide | None,
+    token: str,
 ) -> Effect[dict[str, Any]]:
     """Attempt `n`'s work: the request's credit or discount. A filing whose last attempt left its
     own credit unposted posts that credit; one whose last attempt left an earlier settlement's
@@ -936,7 +946,7 @@ def _attempted(
             match before:
                 case {"result": {"result": "unposted", "pending": False, "credit": dict() as own}}:
                     credit = chain.Credit.model_validate(own)
-                    return (yield from _posting(credit, settlement)) | {"pending": False}
+                    return (yield from _posting(credit, settlement, token)) | {"pending": False}
                 case _:
                     pass
             decision = yield from _decided_before(request, n)
@@ -959,7 +969,7 @@ def _attempted(
                         decision = answered
                     case unreachable:
                         assert_never(unreachable)
-            return (yield from _credited(request, settlement, decision))
+            return (yield from _credited(request, settlement, decision, token))
         case unreachable:
             assert_never(unreachable)
 
@@ -973,12 +983,16 @@ def settle_cash(
     The attempt is claimed first, by the executor and a token minted for this run, so another run
     finding it held does nothing; the owner, or the engine's retry of it, applies the cash and
     records the obligation before `decide`, the models' work, runs. An ended settlement, or one
-    whose last attempt ended it, answers with its ending, which the first run to end it claimed."""
+    whose last attempt ended it, answers with its ending, which the first run to end it claimed,
+    and with its obligation as it stands now."""
     request, settlement = yield from _opened(request, settlement)
     n, before = yield from _current(request)
     if before is not None and before["result"].get("final"):
         return (yield from _ended(request, before["result"]))
-    if (held_posting := (yield from _held_posting(before, settlement))) is not None:
+    token = yield from step(
+        CLAIMANT, CallTool(name=CLAIMANT, args={}, result_schema=str), idempotency_key=Minted()
+    )
+    if (held_posting := (yield from _held_posting(before, token))) is not None:
         credit, holding = held_posting
         obligation = yield from head(request.invoice.id)
         return InFlight(
@@ -989,9 +1003,6 @@ def settle_cash(
             generation=holding.generation,
             collector=(yield from _collector(obligation)),
         )
-    token = yield from step(
-        CLAIMANT, CallTool(name=CLAIMANT, args={}, result_schema=str), idempotency_key=Minted()
-    )
     held = yield from claim_ledger(
         LedgerRow(
             event_id=_attempt_key(request, n),
@@ -1016,7 +1027,7 @@ def settle_cash(
     if isinstance(request, SlaFiling):
         yield from disputes.opened(invoice.id, resolution)
     yield from _supervisor(cashed, invoice, settlement)
-    fields = yield from _attempted(request, settlement, n, before, decide)
+    fields = yield from _attempted(request, settlement, n, before, decide, token)
     result = str(fields["result"])
     final = (
         result in TERMINAL

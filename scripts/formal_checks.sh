@@ -18,8 +18,8 @@ FORMAL_CHECKS=(
     # complete state graph, at the paper's figures and at another entitlement.
     "verify sla_cap.qnt --main=sla_cap_paper --invariant=capHolds --backend=tlc"
     "verify sla_cap.qnt --main=sla_cap_seven --invariant=capHolds --backend=tlc"
-    "verify effective.qnt --invariant=ledgerNodup --max-steps=14"
-    "verify gather.qnt --invariant=total --max-steps=16"
+    "verify effective.qnt --invariant=ledgerNodup --backend=tlc --max-steps=14"
+    "verify gather.qnt --invariant=total --backend=tlc --max-steps=16"
     "verify gather.qnt --invariant=awaitHonored --max-steps=16 --backend=tlc"
     # noDeadlock on the explicit-state backend: the model is finite and tiny (54 states,
     # diameter 12), so TLC enumerates it COMPLETELY in ~4 s. The verdict is unbounded, and
@@ -30,15 +30,18 @@ FORMAL_CHECKS=(
     # Budget accrual: Model B (per-branch fold) is confluent operationally, the cross-check
     # of Lean's Effective.Budget.operational_run_eq_executedB (which proves it for ALL
     # schedules).
-    "verify budget_confluence.qnt --invariant=confluent --max-steps=8"
+    "verify budget_confluence.qnt --invariant=confluent --backend=tlc --max-steps=8"
     # The govern park protocol: park -> request ->
     # deliver -> resume -> worker-death, covering BOTH gates through the shared transition.
-    "verify govern_park.qnt --invariant=safe --max-steps=12"
+    "verify govern_park.qnt --invariant=safe --backend=tlc --max-steps=12"
     "verify govern_park.qnt --temporal=liveness --max-steps=10 --backend=tlc"
     # Race and quorum: the choice, the flag and one global crash. TLC enumerates the
     # whole graph, so each verdict is unbounded.
-    "verify race.qnt --invariant=safe --max-steps=40 --backend=tlc"
-    "verify race.qnt --temporal=liveness --max-steps=40 --backend=tlc"
+    "verify race.qnt --main=race_all --invariant=safe --max-steps=40 --backend=tlc"
+    "verify race.qnt --main=race_k0 --temporal=liveness --max-steps=40 --backend=tlc"
+    "verify race.qnt --main=race_k1 --temporal=liveness --max-steps=40 --backend=tlc"
+    "verify race.qnt --main=race_k2 --temporal=liveness --max-steps=40 --backend=tlc"
+    "verify race.qnt --main=race_k3 --temporal=liveness --max-steps=40 --backend=tlc"
     # Retries: each tape read's outcome is the environment's, among its transition-table rows.
     "verify retry.qnt --invariant=safe --max-steps=30 --backend=tlc"
     # A race's branch errors across task retries, in two orders and both readers.
@@ -53,6 +56,14 @@ FORMAL_CHECKS=(
     # rounds. TLC enumerates the whole graph (diameter 32), so each verdict is unbounded.
     "verify plan_license.qnt --invariant=licensed --max-steps=40 --backend=tlc"
     "verify plan_license.qnt --invariant=approvedByAnother --max-steps=40 --backend=tlc"
+    # Who runs a claim's work in settle_cash. TLC exhausts this finite model, three invocations
+    # under one executor's name and at most two crashes, within the steps given.
+    "verify cash_ownership.qnt --invariant=ownedWork --max-steps=24 --backend=tlc"
+    "verify cash_ownership.qnt --invariant=holderNotRefused --max-steps=24 --backend=tlc"
+    # A write-off across its collector's death, the dead collector's late ERP calls, a later
+    # episode's collector and a settlement's credit. TLC exhausts the model within the steps.
+    "verify write_off.qnt --main=write_off_all --invariant=safe --max-steps=200 --backend=tlc"
+    "verify write_off.qnt --main=write_off_one --temporal=liveness --max-steps=200 --backend=tlc"
 )
 
 # Checks on the UNMODIFIED models that must VIOLATE.
@@ -69,22 +80,22 @@ FORMAL_EXPECT_VIOLATION=(
     "sla_cap.qnt|--main=sla_cap_paper --invariant=neverBothDone --backend=tlc|both claims run to an end"
     "sla_cap.qnt|--main=sla_cap_seven --invariant=neverStale --backend=tlc|a claim on another entitlement retries"
     "sla_cap.qnt|--main=sla_cap_seven --invariant=neverBothDone --backend=tlc|both claims on another entitlement end"
-    "effective.qnt|--invariant=neverFinished --max-steps=14|a workflow runs to its end"
-    "budget_confluence.qnt|--invariant=neverAtTerminal --max-steps=8|a schedule drains every branch"
+    "effective.qnt|--invariant=neverFinished --max-steps=14 --backend=tlc|a workflow runs to its end"
+    "budget_confluence.qnt|--invariant=neverAtTerminal --max-steps=8 --backend=tlc|a schedule drains every branch"
     "gather.qnt|--temporal=nonVacuityWitness --max-steps=14 --backend=tlc|gather fairness is satisfiable"
     "gather.qnt|--invariant=neverParked --max-steps=16 --backend=tlc|a head parks on an undelivered event"
     "govern_park.qnt|--temporal=nonVacuityWitness --max-steps=10 --backend=tlc|govern fairness is satisfiable"
-    "race.qnt|--temporal=nonVacuityWitness --max-steps=40 --backend=tlc|race fairness is satisfiable"
+    "race.qnt|--main=race_all --temporal=nonVacuityWitness --max-steps=40 --backend=tlc|race fairness is satisfiable"
     # Each choice kind is reachable, so no invariant above holds by never seeing one.
-    "race.qnt|--invariant=neverWinners --max-steps=40 --backend=tlc|a race can choose winners"
-    "race.qnt|--invariant=neverImpossible --max-steps=40 --backend=tlc|a race can answer impossible"
-    "race.qnt|--invariant=neverTimeout --max-steps=40 --backend=tlc|a race can time out"
-    "race.qnt|--invariant=neverZeroReturns --max-steps=40 --backend=tlc|a race for zero returns"
-    "race.qnt|--invariant=neverFullQuorumReturns --max-steps=40 --backend=tlc|a quorum of every branch returns"
+    "race.qnt|--main=race_all --invariant=neverWinners --max-steps=40 --backend=tlc|a race can choose winners"
+    "race.qnt|--main=race_all --invariant=neverImpossible --max-steps=40 --backend=tlc|a race can answer impossible"
+    "race.qnt|--main=race_all --invariant=neverTimeout --max-steps=40 --backend=tlc|a race can time out"
+    "race.qnt|--main=race_all --invariant=neverZeroReturns --max-steps=40 --backend=tlc|a race for zero returns"
+    "race.qnt|--main=race_all --invariant=neverFullQuorumReturns --max-steps=40 --backend=tlc|a quorum of every branch returns"
     # The race's strongest reading, and what breaks it: a loser never reruns an op that a crash
     # interrupted after the choice, so the op has no result and its ledger row no checkpoint.
-    "race.qnt|--invariant=everyAdmittedRecordedAtBarrier --max-steps=40 --backend=tlc|a crash loses a loser's admitted op"
-    "race.qnt|--invariant=everyRowHasItsCheckpoint --max-steps=40 --backend=tlc|a loser's row keeps no checkpoint"
+    "race.qnt|--main=race_all --invariant=everyAdmittedRecordedAtBarrier --max-steps=40 --backend=tlc|a crash loses a loser's admitted op"
+    "race.qnt|--main=race_all --invariant=everyRowHasItsCheckpoint --max-steps=40 --backend=tlc|a loser's row keeps no checkpoint"
     "retry.qnt|--invariant=neverFailedEarly --max-steps=30 --backend=tlc|a task can fail early"
     "retry.qnt|--invariant=neverDone --max-steps=30 --backend=tlc|a task can complete"
     "retry.qnt|--invariant=neverExhausted --max-steps=30 --backend=tlc|a task can spend every attempt"
@@ -112,6 +123,18 @@ FORMAL_EXPECT_VIOLATION=(
     "plan_license.qnt|--invariant=neverSuperseded --max-steps=40 --backend=tlc|a worker finds its round claimed"
     "plan_license.qnt|--invariant=neverRefusedAtClaim --max-steps=40 --backend=tlc|a restart that finds the case clean is refused at its own claim"
     "plan_license.qnt|--invariant=neverCleanSent --max-steps=40 --backend=tlc|a clean plan claimed first is sent"
+    "cash_ownership.qnt|--invariant=neverInFlight --max-steps=24 --backend=tlc|a claimant finds an attempt another holds"
+    "cash_ownership.qnt|--invariant=neverHeldPosting --max-steps=24 --backend=tlc|a claimant finds the generation another holds"
+    "cash_ownership.qnt|--invariant=neverAllWorked --max-steps=24 --backend=tlc|every claim's work runs"
+    "cash_ownership.qnt|--invariant=neverResumedAttempt --max-steps=24 --backend=tlc|a retry runs the attempt it held at its crash"
+    "cash_ownership.qnt|--invariant=neverResumedSuccessor --max-steps=24 --backend=tlc|a retry spawns the successor it held at its crash"
+    "cash_ownership.qnt|--invariant=neverResumedGeneration --max-steps=24 --backend=tlc|a retry posts the generation it held at its crash"
+    "write_off.qnt|--main=write_off_all --invariant=neverWrittenOff --max-steps=200 --backend=tlc|a write-off is kept"
+    "write_off.qnt|--main=write_off_all --invariant=neverUnpostedAfterWriteOff --max-steps=200 --backend=tlc|a credit's attempt finds its obligation written off"
+    "write_off.qnt|--main=write_off_all --invariant=neverTookBack --max-steps=200 --backend=tlc|a successor finds a posted memo another collector left to take back"
+    "write_off.qnt|--main=write_off_all --invariant=neverLate --max-steps=200 --backend=tlc|a dead collector's ERP call lands late"
+    "write_off.qnt|--main=write_off_all --invariant=neverSuperseded --max-steps=200 --backend=tlc|a collector of an older episode stops at a reopened obligation"
+    "write_off.qnt|--main=write_off_all --invariant=neverStrandedMemo --max-steps=200 --backend=tlc|a posted memo the ERP will not take back stands under a breached head"
 )
 
 # TEETH: flip a model's design toggle to the KNOWN-BUGGY value and assert the checker finds
@@ -126,33 +149,33 @@ FORMAL_TEETH=(
     "sla_cap.qnt|design = { atomic: true }|design = { atomic: false }|--main=sla_cap_seven --invariant=capHolds --backend=tlc|two claims post above another entitlement without the guard"
     # The shared-meter design MUST violate confluence: the machine-checked "the lock is not
     # enough". Lean's shared_gate_order_dependent is the kernel-checked sibling.
-    "budget_confluence.qnt|sharedMeter: bool = false|sharedMeter: bool = true|--invariant=confluent --max-steps=8|Model S must violate confluence"
+    "budget_confluence.qnt|sharedMeter: bool = false|sharedMeter: bool = true|--invariant=confluent --max-steps=8 --backend=tlc|Model S must violate confluence"
     # An in-process park name breaks the re-bind-by-name mechanism across worker death: a
     # revived worker awaits a name whose answer was already consumed (the stale-approval
     # failure).
-    "govern_park.qnt|durableName: bool = true|durableName: bool = false|--invariant=awaitingMatchesPass --max-steps=12|an ephemeral park name must strand a resolution"
+    "govern_park.qnt|durableName: bool = true|durableName: bool = false|--invariant=awaitingMatchesPass --max-steps=12 --backend=tlc|an ephemeral park name must strand a resolution"
     # A handler with no rule for await-in-branch: the suspend-in-gather hole.
-    "gather.qnt|handlerFixed: bool = true|handlerFixed: bool = false|--invariant=total --max-steps=16|the suspend-in-gather hole must break totality"
+    "gather.qnt|handlerFixed: bool = true|handlerFixed: bool = false|--invariant=total --max-steps=16 --backend=tlc|the suspend-in-gather hole must break totality"
     "gather.qnt|handlerFixed: bool = true|handlerFixed: bool = false|--invariant=noDeadlock --max-steps=14 --backend=tlc|the suspend-in-gather hole must deadlock"
     "gather.qnt|handlerFixed: bool = true|handlerFixed: bool = false|--temporal=liveness --max-steps=14 --backend=tlc|the suspend-in-gather hole must stall even under fairness"
     # Dropping the ledger append guard must produce a duplicate event id.
-    "effective.qnt|buggyLedger: bool = false|buggyLedger: bool = true|--invariant=ledgerNodup --max-steps=14|an unguarded append must duplicate an event id"
+    "effective.qnt|buggyLedger: bool = false|buggyLedger: bool = true|--invariant=ledgerNodup --max-steps=14 --backend=tlc|an unguarded append must duplicate an event id"
     # The race's rejected designs. A flag published before the choice is saved stops a branch
     # that a re-run after a crash then records as the winner.
-    "race.qnt|flagBeforeChoice: bool = false|flagBeforeChoice: bool = true|--invariant=everyStopHasItsChoice --max-steps=40 --backend=tlc|a flag before the choice must stop a loser for an unsaved choice"
-    "race.qnt|flagBeforeChoice: bool = false|flagBeforeChoice: bool = true|--invariant=noWinnerWasStopped --max-steps=40 --backend=tlc|a flag before the choice must let a crash crown a stopped branch"
-    "race.qnt|lateFlagCheck: bool = false|lateFlagCheck: bool = true|--invariant=noAdmitAfterFlag --max-steps=40 --backend=tlc|a loser that skips the flag must admit under it"
-    "race.qnt|abandonAdmitted: bool = false|abandonAdmitted: bool = true|--invariant=admittedRecordedAtBarrier --max-steps=40 --backend=tlc|a loser dropping its admitted op must leave it unrecorded"
-    "race.qnt|deadlineFromRestart: bool = false|deadlineFromRestart: bool = true|--invariant=deadlineNotExtended --max-steps=40 --backend=tlc|a deadline taken at restart must move later"
-    "race.qnt|innerIgnoresFlag: bool = false|innerIgnoresFlag: bool = true|--invariant=noInnerChoiceAfterOuterFlag --max-steps=40 --backend=tlc|an inner race deaf to the flag must choose under it"
-    "race.qnt|recoveryDrivesBeforeChoice: bool = false|recoveryDrivesBeforeChoice: bool = true|--invariant=noAdmitAfterFlag --max-steps=40 --backend=tlc|recovery driving a loser before the flag must admit under a published flag"
-    "race.qnt|choiceInMemory: bool = false|choiceInMemory: bool = true|--invariant=choiceStable --max-steps=40 --backend=tlc|a choice held in memory must change across a crash"
-    "race.qnt|else unresolved == Set() and eligible.size() < d.k|else eligible.size() + unresolved.size() < d.k|--invariant=impossibleOnlyWhenHopeless --max-steps=40 --backend=tlc|impossible before every branch ends must answer with a branch unresolved"
-    "race.qnt|impossibleFromOutcomes: bool = false|impossibleFromOutcomes: bool = true|--invariant=impossibleOnlyWhenHopeless --max-steps=40 --backend=tlc|impossible from unseen outcomes must answer while hope remains"
-    "race.qnt|tieIsInTime: bool = false|tieIsInTime: bool = true|--invariant=winnersBeforeDeadline --max-steps=40 --backend=tlc|a completion at the deadline must not win"
-    "race.qnt|returnBeforeQuiescent: bool = false|returnBeforeQuiescent: bool = true|--invariant=returnsQuiescent --max-steps=40 --backend=tlc|a return before quiescence must leave a loser live"
-    "race.qnt|zeroStartsBranches: bool = false|zeroStartsBranches: bool = true|--invariant=zeroStartsNothing --max-steps=40 --backend=tlc|a race for zero that starts a branch must admit an op"
-    "race.qnt|earlyTimeout: bool = false|earlyTimeout: bool = true|--invariant=timeoutOnlyAtDeadline --max-steps=40 --backend=tlc|a timeout before the deadline must be saved early"
+    "race.qnt|flagBeforeChoice: bool = false|flagBeforeChoice: bool = true|--main=race_all --invariant=everyStopHasItsChoice --max-steps=40 --backend=tlc|a flag before the choice must stop a loser for an unsaved choice"
+    "race.qnt|flagBeforeChoice: bool = false|flagBeforeChoice: bool = true|--main=race_all --invariant=noWinnerWasStopped --max-steps=40 --backend=tlc|a flag before the choice must let a crash crown a stopped branch"
+    "race.qnt|lateFlagCheck: bool = false|lateFlagCheck: bool = true|--main=race_all --invariant=noAdmitAfterFlag --max-steps=40 --backend=tlc|a loser that skips the flag must admit under it"
+    "race.qnt|abandonAdmitted: bool = false|abandonAdmitted: bool = true|--main=race_all --invariant=admittedRecordedAtBarrier --max-steps=40 --backend=tlc|a loser dropping its admitted op must leave it unrecorded"
+    "race.qnt|deadlineFromRestart: bool = false|deadlineFromRestart: bool = true|--main=race_all --invariant=deadlineNotExtended --max-steps=40 --backend=tlc|a deadline taken at restart must move later"
+    "race.qnt|innerIgnoresFlag: bool = false|innerIgnoresFlag: bool = true|--main=race_all --invariant=noInnerChoiceAfterOuterFlag --max-steps=40 --backend=tlc|an inner race deaf to the flag must choose under it"
+    "race.qnt|recoveryDrivesBeforeChoice: bool = false|recoveryDrivesBeforeChoice: bool = true|--main=race_all --invariant=noAdmitAfterFlag --max-steps=40 --backend=tlc|recovery driving a loser before the flag must admit under a published flag"
+    "race.qnt|choiceInMemory: bool = false|choiceInMemory: bool = true|--main=race_all --invariant=choiceStable --max-steps=40 --backend=tlc|a choice held in memory must change across a crash"
+    "race.qnt|else unresolved == Set() and eligible.size() < d.k|else eligible.size() + unresolved.size() < d.k|--main=race_all --invariant=impossibleOnlyWhenHopeless --max-steps=40 --backend=tlc|impossible before every branch ends must answer with a branch unresolved"
+    "race.qnt|impossibleFromOutcomes: bool = false|impossibleFromOutcomes: bool = true|--main=race_all --invariant=impossibleOnlyWhenHopeless --max-steps=40 --backend=tlc|impossible from unseen outcomes must answer while hope remains"
+    "race.qnt|tieIsInTime: bool = false|tieIsInTime: bool = true|--main=race_all --invariant=winnersBeforeDeadline --max-steps=40 --backend=tlc|a completion at the deadline must not win"
+    "race.qnt|returnBeforeQuiescent: bool = false|returnBeforeQuiescent: bool = true|--main=race_all --invariant=returnsQuiescent --max-steps=40 --backend=tlc|a return before quiescence must leave a loser live"
+    "race.qnt|zeroStartsBranches: bool = false|zeroStartsBranches: bool = true|--main=race_all --invariant=zeroStartsNothing --max-steps=40 --backend=tlc|a race for zero that starts a branch must admit an op"
+    "race.qnt|earlyTimeout: bool = false|earlyTimeout: bool = true|--main=race_all --invariant=timeoutOnlyAtDeadline --max-steps=40 --backend=tlc|a timeout before the deadline must be saved early"
     # The retry rule's discarded designs, and what each fails early or spends.
     "retry.qnt|noFutileRule: bool = false|noFutileRule: bool = true|--invariant=noFutileAttemptBurned --max-steps=30 --backend=tlc|a retry with no futile rule must follow a replayed error"
     "retry.qnt|staticWalkMark: bool = false|staticWalkMark: bool = true|--invariant=noRecoverableTaskFailedEarly --max-steps=30 --backend=tlc|a mark that ignores substrate reads must fail a recoverable task"
@@ -182,4 +205,16 @@ FORMAL_TEETH=(
     "plan_license.qnt|checkContinuation: true|checkContinuation: false|--invariant=licensed --max-steps=40 --backend=tlc|a continuation that compares no plan must send a changed reminder"
     "plan_license.qnt|executorFromPlan: true|executorFromPlan: false|--invariant=licensed --max-steps=40 --backend=tlc|an executor mapping arguments outside the plan must send what was not approved"
     "plan_license.qnt|checkClaimedPlan: true|checkClaimedPlan: false|--invariant=licensed --max-steps=40 --backend=tlc|a claim that compares no plan must let a clean plan run under an approved round"
+    # A claim's holder named by the executor rather than the invocation's token.
+    "cash_ownership.qnt|attemptByToken: true|attemptByToken: false|--invariant=ownedWork --max-steps=24 --backend=tlc|an executor comparison must admit a non-holder to the attempt's work"
+    "cash_ownership.qnt|generationByToken: true|generationByToken: false|--invariant=ownedWork --max-steps=24 --backend=tlc|an executor comparison must admit a non-holder to the generation's posting"
+    "cash_ownership.qnt|successorByToken: true|successorByToken: false|--invariant=ownedWork --max-steps=24 --backend=tlc|an executor comparison must admit a non-holder to the successor's spawn"
+    # Each rule of the write-off's recovery, against the property it keeps.
+    "write_off.qnt|claimOnHead: true|claimOnHead: false|--main=write_off_all --invariant=approvedWriteOffs --max-steps=200 --backend=tlc|a write-off claimed on a moved head must write off a revision no one approved"
+    "write_off.qnt|settlementYields: true|settlementYields: false|--main=write_off_all --invariant=writeOffsRecorded --max-steps=200 --backend=tlc|a settlement recording over a write-off in flight must record a forgiven debt as discharged"
+    "write_off.qnt|takeBack: true|takeBack: false|--main=write_off_all --invariant=memosAccounted --max-steps=200 --backend=tlc|a successor resuming another's write-off under its keys must leave a late memo standing"
+    "write_off.qnt|retireKey: true|retireKey: false|--main=write_off_all --invariant=memosAccounted --max-steps=200 --backend=tlc|a lookup that leaves an unused key open must let a late memo land after it"
+    "write_off.qnt|keepOnResidual: true|keepOnResidual: false|--main=write_off_all --invariant=memosAccounted --max-steps=200 --backend=tlc|a write-off kept with its memo left to match must leave the memo unmatched"
+    "write_off.qnt|keepOnStatement: true|keepOnStatement: false|--main=write_off_all --invariant=writeOffsRecorded --max-steps=200 --backend=tlc|a write-off kept on a statement still owing must record a written-off debt as owed"
+    "write_off.qnt|watchEpisode: true|watchEpisode: false|--main=write_off_all --invariant=accounted --max-steps=200 --backend=tlc|an older episode's collector working beside the new one's must let one take back the other's live write-off"
 )
