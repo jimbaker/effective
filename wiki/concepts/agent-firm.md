@@ -8,7 +8,7 @@ answers to. Its worked example is an accounts-receivable firm, `src/examples/age
 customer pays short of an invoice, and the firm applies the payment, records what is still owed,
 has its model explain the gap and an outside critic check it against the contract, posts the
 credit the contract grants once a ruler other than its proposer approves it, and supervises the
-rest (`settle_cash`, ADR-0029). `uv run python -m examples.agent_firm sla-cap` runs one case
+rest (`settle_cash`, ADR-0027). `uv run python -m examples.agent_firm sla-cap` runs one case
 through the firm's tasks (`assembly.py`); the module docstring has the others. `uv run python -m
 examples.agent_firm.gaps` runs two controls the firm holds. The round-based sections below
 describe the `ar.settle` library and its saga.
@@ -23,10 +23,10 @@ describe the `ar.settle` library and its saga.
 | explain | an ask through a `Gated` channel: a credit within the shortfall, on the case's documents and the firm's rules | `engage.py`, `resolve.py` |
 | engage | an outside critic's review of the proposal, re-asked with the reason when a citation is not held: a `fixpoint` under `repair:engage`, one level per ask | `engage.py`, `critic.py` |
 | claim | the round, read and then claimed on the ledger by the settlement's claimant, a name minted from its task and placement that replay reads back: a settlement whose round another holds ends `Superseded` whatever its credit, before it asks when the read finds the holder and at the claim when the holder claimed after the read | `ar.py` |
-| authorize | a `govern` policy parking the claim on any case that breaks an invariant, a $0 credit included, until an approver the host names, other than its proposer, approves it; the ask names the credit and the deduction and binds the digest of the terms row, which carries the digest of the settlement's plan, and the ruling names that digest, so a credit nobody approved holds no round and a plan nobody approved runs no leg (ADR-0028); each ask and each ruling is a ledger row, paired by pass | `resolve.py` |
+| authorize | a `govern` policy parking the claim on any case that breaks an invariant, a $0 credit included, until an approver the host names, other than its proposer, approves it; the ask names the credit and the deduction and binds the digest of the terms row, which carries the digest of the settlement's plan, and the ruling names that digest, so a credit nobody approved holds no round and a plan nobody approved runs no leg (ADR-0027 §4 and §15); each ask and each ruling is a ledger row, paired by pass | `resolve.py` |
 | act | `saga` over the legs built from the settlement's plan, which is data: compensable legs, at most one pivot, then retriable legs, checked at construction; a retriable leg is a `fixpoint` under `retry:{leg}`, one level per attempt, which a grantor may extend | `saga.py`, `ar.py` |
 | end | how the settlement ended, appended to the ledger once its saga does: completed, compensated or unlanded; a round after the first opens only once the round before it ended compensated | `ar.py` |
-| settle the books | `firm`: a `fixpoint` under `firm:{books}` whose passes advance every open case concurrently by its settlement's records (`settle_cash`), until two passes agree and no open case is one a later pass can move, or the pass budget runs out (ADR-0027, ADR-0029 §6 and §7) | `firm.py` |
+| settle the books | `firm`: a `fixpoint` under `firm:{books}` whose passes advance every open case concurrently by its settlement's records (`settle_cash`), until two passes agree and no open case is one a later pass can move, or the pass budget runs out (ADR-0027 §11 and §12) | `firm.py` |
 
 | leg | kind | ERP op or tool | undone by |
 |---|---|---|---|
@@ -124,7 +124,7 @@ reaches the ERP under the key it was first sent with.
 
 ## The firm settles to a fixpoint
 
-A case's state is its settlement's records (`settle_cash`, ADR-0029 §2), so a pass reads them and
+A case's state is its settlement's records (`settle_cash`, ADR-0027 §7), so a pass reads them and
 acts on what it finds; the round-based records of `ar.settle` are the library's own.
 
 | the settlement's records say | the pass | the case is |
@@ -252,7 +252,7 @@ On Odoo Community each op is one of the accounting moves a bookkeeper would make
 | `Read` | the invoice's residual and the entries on its customer's account |
 
 Two rounds of one case can meet on one match: an earlier round's late unapply and a later round's
-apply that adopted the match. The match is owned by its claims ([ADR-0027](../../docs/adr/0027-the-firm-settles-to-a-fixpoint.md) §2), so an unapply
+apply that adopted the match. The match is owned by its claims ([ADR-0027](../../docs/adr/0027-how-the-firm-settles.md) §2), so an unapply
 releases only its own key's hold. `formal/quint/erp_claim.qnt` checks that protocol over every
 interleaving of two attempts in each of two rounds, reaching every state of the model within its
 30-step bound: the books hold the decision once settled, a live claim has its match, no round opens before the one before it ended, and a case

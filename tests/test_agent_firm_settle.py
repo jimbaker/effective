@@ -7,14 +7,17 @@ scripted Odoo; the gate holds the credit's mandate and the positive-amount polic
 the engine's clock is held on the day Bob paid."""
 
 import json
+import threading
 from collections.abc import Generator
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from functools import partial
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
+from _cash import CONTROLLER, POLICIES, driven, fresh, settlement, world
 from _month import (
     ALICE,
     BOB,
@@ -25,12 +28,17 @@ from _month import (
 from _paper import ENTITLED
 from pydantic import ValidationError
 
+from effective.api import gather
+from effective.domain import CallTool
 from effective.engines.sqlite import SqliteLedger
-from effective.keys import Subject, compose_key
+from effective.keys import Segment, Subject, compose_key
 from effective.layers import op_layer
-from effective.ops import AppendLedgerRow, LedgerRow, Named, ReadLedgerRow, WorkflowOp
+from effective.ledgerread import sqlite_payloads
+from effective.ops import AppendLedgerRow, LedgerRow, Named, ReadLedgerRow, Step, WorkflowOp
+from effective.parked import answer
 from examples.agent_firm import settle as settle_module
 from examples.agent_firm.ar import key_of
+from examples.agent_firm.assembly import register
 from examples.agent_firm.cases import (
     BOB_CONTRACT,
     BOB_OUTAGE,
@@ -43,11 +51,16 @@ from examples.agent_firm.cases import (
 )
 from examples.agent_firm.critic import REVIEW
 from examples.agent_firm.erp.port import (
+    Kind,
     Unapply,
 )
+from examples.agent_firm.qtc import disputes
+from examples.agent_firm.qtc.collect import DISPUTED, WRITE_OFF, collect
 from examples.agent_firm.qtc.events import Remittance, remit_event
-from examples.agent_firm.qtc.obligation import State
+from examples.agent_firm.qtc.obligation import Obligation, State, opened, written
+from examples.agent_firm.resolve import ASKED, bindings
 from examples.agent_firm.settle import (
+    SUPERVISED,
     SUPERVISOR,
     AlreadyGranted,
     Billed,
@@ -65,6 +78,7 @@ from examples.agent_firm.settle import (
     request_of,
 )
 from examples.agent_firm.sla.authority import APPROVE_CREDIT, POSITIVE
+from examples.agent_firm.sla.claim import CREDIT
 
 
 @pytest.fixture
@@ -149,6 +163,44 @@ def test_a_compensated_posting_is_posted_again_by_the_next_settlement(sqlite_app
     assert posted.memo is not None
 
 
+def test_a_later_settlement_posts_an_earlier_credit_on_the_date_its_approval_holds(sqlite_app):
+    """Alice approved the deduction's credit to post on the day Bob paid. Its application is
+    rejected, and the email's settlement, which has no remittance and would date its own credit
+    on the invoice's day, posts that credit again on the day Bob paid."""
+    dates: list[str] = []
+
+    @op_layer
+    def memos(op: WorkflowOp) -> Generator[WorkflowOp, Any, Any]:
+        match op:
+            case Step(op=CallTool(name="erp", args={"op": "post-memo", "date": str(day)})):
+                dates.append(day)
+            case _:
+                pass
+        return (yield op)
+
+    month = Month(sqlite_app, rejecting="sla-memo:apply-credit", layers=(memos,))
+    first = month.settle(filing("deduction"))
+    month.rule(first, "approve")
+    Unposted.model_validate(month.result(first))
+    later = month.settle(filing("email", paid=False), executor="run-2")
+    Exhausted.model_validate(month.result(later))
+    assert month.endings() == [(0, "compensated"), (1, "completed")]
+    assert dates == [PAID.received.isoformat()] * 2
+
+
+def test_the_credits_approver_reads_the_date_and_the_plan_it_posts_by(month):
+    """Alice is asked with the day Bob paid and the digest of the plan the credit's row then
+    carries."""
+    task = month.settle(filing("deduction"))
+    (ask,) = [row for row in sqlite_payloads(month.app.conn, str(task)) if row["kind"] == ASKED]
+    (detail,) = ask["detail"]
+    month.rule(task, "approve")
+    (credit,) = [
+        row for row in sqlite_payloads(month.app.conn, str(task)) if row["kind"] == CREDIT
+    ]
+    assert (detail["dated"], detail["plan"]) == (PAID.received.isoformat(), credit["plan"])
+
+
 def test_a_filing_of_nothing_is_refused_before_anyone_is_asked(month):
     task = month.settle(filing("email", claimed=0, paid=False))
     denied = Denied.model_validate(month.result(task))
@@ -229,6 +281,144 @@ def test_a_supervisor_another_settlement_holds_is_not_spawned_again(month):
     assert Denied.model_validate(month.result(task)).collector is None
     spawned = month.app.conn.execute("SELECT count(*) FROM tasks WHERE name = 'collect'")
     assert spawned.fetchone()[0] == 0
+
+
+def supervised(month: Month) -> list[dict[str, Any]]:
+    """The rows recording each collector a settlement spawned, oldest first."""
+    rows = month.app.conn.execute(
+        "SELECT payload FROM ledger WHERE kind = ? ORDER BY seq", (SUPERVISED,)
+    )
+    return [json.loads(row[0]) for row in rows]
+
+
+def collectors(month: Month) -> dict[str, str]:
+    """Each spawned collector's task, by id, and the state it is in."""
+    rows = month.app.conn.execute("SELECT task_id, state FROM tasks WHERE name = 'collect'")
+    return {
+        str(UUID(bytes=task) if isinstance(task, bytes) else task): state for task, state in rows
+    }
+
+
+def test_a_filing_waiting_on_its_approval_has_a_live_collector(month):
+    """The deduction parks on Alice's approval with $30,000 open: its collector is spawned and
+    waits for the next remittance until the due date."""
+    task = month.settle(filing("deduction"))
+    assert [p for p in month.app.parked() if p.task_id == task], "the credit waits for Alice"
+    (row,) = supervised(month)
+    assert collectors(month) == {row["task"]: "waiting"}
+
+
+class Died(Exception):
+    """The collector's worker died, and the engine had no attempt left."""
+
+
+@pytest.mark.parametrize(
+    ("ended", "cause"),
+    [("exhausted", "levels"), ("disputed", "disputed"), ("failed", None)],
+)
+def test_an_ended_collector_of_an_open_obligation_is_replaced(month, ended, cause):
+    """The deduction's collector ends while the credit waits for Alice, and her denial leaves
+    $30,000 open: the settlement spawns a successor in its place as its attempt returns. The
+    successor is the firm's own collector and watches, so the email's settlement names it and
+    spawns none."""
+
+    def collect(params: dict[str, Any], ctx: Any) -> Any:
+        if cause is None:
+            raise Died(params["obligation"])
+        rows = month.app.conn.execute(
+            "SELECT payload FROM ledger WHERE kind = 'obligation' ORDER BY seq DESC LIMIT 1"
+        )
+        held = Obligation.model_validate(json.loads(rows.fetchone()[0]))
+        return {"settled": False, "cause": cause, "obligation": held.model_dump(mode="json")}
+
+    month.app.register_task("collect", default_max_attempts=1)(collect)
+    first = month.settle(filing("deduction"))
+    month.rule(first, "deny")
+    month.collected()
+    later = month.settle(filing("email", paid=False), executor="run-2")
+    month.rule(later, "deny")
+    spawned = supervised(month)
+    assert [(row.get("replaces"), row.get("ended")) for row in spawned] == [
+        (None, None),
+        (spawned[0]["task"], ended),
+    ]
+    successor = spawned[1]["task"]
+    assert [Denied.model_validate(month.result(task)).collector for task in (first, later)] == [
+        successor,
+        successor,
+    ]
+    gone = "failed" if cause is None else "completed"
+    assert collectors(month) == {spawned[0]["task"]: gone, successor: "waiting"}
+
+
+def test_a_credit_posted_while_the_obligation_is_offered_is_left_out_of_its_write_off(month):
+    """The collector offers the $30,000 up the ladder while Alice weighs the credit; her approval
+    posts $12,000, and once the offers lapse the write-off it asks is of the $18,000 left."""
+    task = month.settle(filing("deduction"))
+    collector = UUID(supervised(month)[0]["task"])
+    month.clock.advance_to(datetime(2026, 10, 2, tzinfo=UTC))
+    month.app.run_until_result(collector)
+    month.rule(task, "approve")
+    assert Settled.model_validate(month.result(task)).obligation.state == State.OFFERED
+    month.clock.advance_to(datetime(2026, 11, 15, tzinfo=UTC))
+    month.app.run_until_result(collector)
+    (park,) = month.app.parked()
+    rows = sqlite_payloads(month.app.conn, str(collector))
+    assert [row["detail"][0]["amount"] for row in rows if row["kind"] == ASKED] == ["1800000"]
+    bound = bindings(rows, park.wake_event)
+    approved = {"answers": {WRITE_OFF: {"decision": "approve", "effect": bound[WRITE_OFF]}}}
+    answer(month.app, park, approved, by=Segment(ALICE))
+    assert month.app.run_until_result(collector).state == "completed"
+    memos = [entry.amount for entry in month.erp.entries(BOB.id) if entry.kind is Kind.CREDIT_MEMO]
+    assert (memos, month.owed()) == ([Decimal(12000), Decimal(18000)], 0)
+
+
+def test_two_branches_finding_one_collector_ended_spawn_one_successor(backend):
+    """Two gather branches of one executor find the obligation's collector ended and reach the
+    successor's claim together: one spawns and names its task, and the other names none, as it
+    would for another settlement's claim."""
+    tag = f"two-{uuid4().hex[:8]}"
+    owed = opened(
+        tag,
+        tag,
+        "the invoice owes nothing",
+        "accounts-receivable",
+        date(2026, 12, 1),
+        1_800_000,
+        {},
+        "opened",
+    )
+    invoice = Billed(id=tag, issued=date(2026, 9, 1), due=date(2026, 12, 1), amount=1_800_000)
+    scripted = world(backend, [])
+    backend.register_body("collect", lambda params, ctx: None)
+
+    def first(run: str) -> Any:
+        yield from written(owed)
+        return (yield from settle_module._supervisor(owed, invoice, settlement(run)))
+
+    def spawned() -> list[UUID]:
+        return [
+            task for task, params in backend.enqueued("collect") if params["obligation"] == tag
+        ]
+
+    driven(backend, scripted, first)
+    (ended,) = spawned()
+    assert backend.run_until_result(ended).state == "completed"
+    barrier = threading.Barrier(2)
+
+    @op_layer
+    def together(op: WorkflowOp) -> Generator[WorkflowOp, Any, Any]:
+        if isinstance(op, AppendLedgerRow) and op.row.kind == SUPERVISOR:
+            barrier.wait(10)
+        return (yield op)
+
+    def both(run: str) -> Any:
+        claim = partial(settle_module._supervisor, owed, invoice, settlement(run))
+        return (yield from gather([claim, claim]))
+
+    run = driven(backend, scripted, both, inner=(together,))
+    (_, successor) = spawned()
+    assert sorted(run.result, key=str) == sorted([str(successor), None], key=str)
 
 
 def test_a_settlement_never_moves_the_obligation_on_a_statement_older_than_it(month):
@@ -664,3 +854,79 @@ def test_service_level_terms_name_whom_their_credits_are_paid():
 def test_a_reviews_scenario_changes_with_what_a_model_reads_and_not_with_the_terms(change, same):
     changed = replace(REVIEW, case=change(REVIEW.case))
     assert (changed.digest == REVIEW.digest) is same
+
+
+def without_offices(run: str) -> Any:
+    """The settlement's process with no office to offer to, so its collector asks the write-off
+    at the due date."""
+    held = settlement(run)
+    return held.model_copy(
+        update={"supervision": held.supervision.model_copy(update={"ladder": ()})}
+    )
+
+
+def test_a_credit_whose_posting_was_undone_holds_the_write_off_until_it_posts(backend):
+    """The ERP refuses the approved $12,000 credit's application once, so the deduction's attempt
+    ends unposted with its dispute open: the collector, due at once, asks no write-off of the
+    $30,000 and stops disputed, the next attempt posts the credit, and its successor watches the
+    $18,000 left."""
+    case = fresh(SLA_CAP)
+    scripted = world(backend, [case], refused=1)
+    register(backend.engine, backend.ledger, scripted, POLICIES)
+
+    def settled(run: str) -> Any:
+        return settle_module.settle_cash(request_of(case, run), without_offices(run))
+
+    first = driven(backend, scripted, settled)
+    assert (first.result["result"], first.result["final"]) == ("unposted", False)
+    collector = UUID(first.result["collector"])
+    held = backend.run_until_result(collector)
+    assert held.state == "completed", held
+    assert held.result["cause"] == DISPUTED
+    assert backend.parked(collector) == []
+    second = driven(backend, scripted, settled)
+    assert (second.result["result"], second.result["balances"]["open"]) == ("settled", 1_800_000)
+    assert second.result["collector"] != str(collector)
+
+
+def test_a_credit_left_unposted_when_its_invoice_is_written_off_ends_the_settlement(backend):
+    """The credit's posting is undone, a person resolves its dispute, and a collector the person
+    runs writes the $30,000 off: the settlement's next attempt posts nothing and ends, its credit
+    unposted for good, every memo on the invoice matched."""
+    case = fresh(SLA_CAP)
+    scripted = world(backend, [case], refused=1)
+    register(backend.engine, backend.ledger, scripted, POLICIES)
+    request = request_of(case, "deduction")
+    process = without_offices("deduction")
+
+    def settled(run: str) -> Any:
+        return settle_module.settle_cash(request, without_offices(run))
+
+    first = driven(backend, scripted, settled)
+    assert first.result["result"] == "unposted"
+    invoice = case.invoice.id
+    driven(backend, scripted, lambda _: disputes.resolved(settle_module.resolution_of(request)))
+    collector = driven(
+        backend,
+        scripted,
+        lambda _: collect(invoice, invoice, 1, process.supervision),
+        rulers=(),
+        finished=False,
+    )
+    (park,) = backend.parked(collector.task_id)
+    bound = bindings(backend.ledger_payloads(collector.run_id), park.wake_event)[WRITE_OFF]
+    ruling = {"answers": {WRITE_OFF: {"decision": "approve", "effect": bound}}}
+    answer(backend.engine, park, ruling, by=CONTROLLER)
+    collected = backend.run_until_result(collector.task_id)
+    assert collected.result["cause"] == State.WRITTEN_OFF
+    entries = len(scripted.erp.entries(invoice))
+    ended = driven(backend, scripted, settled)
+    answered = Unposted.model_validate(ended.result)
+    assert (answered.final, answered.reason) == (True, settle_module.WRITTEN_OFF)
+    assert len(scripted.erp.entries(invoice)) == entries, "nothing more posted"
+    assert {
+        scripted.erp.residual(entry.id)
+        for entry in scripted.erp.entries(invoice)
+        if entry.kind == Kind.CREDIT_MEMO
+    } == {Decimal(0)}
+    assert driven(backend, scripted, settled).result == ended.result

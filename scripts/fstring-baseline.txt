@@ -683,8 +683,6 @@ src/effective/voi.py :: 'probe+$' :: text
 src/examples/agent_firm/__main__.py :: 'the run ended ' :: raise -> structured exception
 src/examples/agent_firm/ar.py :: ' is not ' :: raise -> structured exception
 src/examples/agent_firm/ar.py :: 'an ending the ledger cannot hold: ' :: raise -> structured exception
-src/examples/agent_firm/ar.py :: "the round's approval bound plan , and its settlement now plans " :: raise -> structured exception
-src/examples/agent_firm/ar.py :: "the round's claim recorded plan , and its settlement now plans " :: raise -> structured exception
 src/examples/agent_firm/ar.py :: 'the shortfall  is not in whole cents' :: raise -> structured exception
 src/examples/agent_firm/ar.py :: 'the statement of  reads as ' :: raise -> structured exception
 src/examples/agent_firm/critic.py :: 'the run ended ' :: raise -> structured exception

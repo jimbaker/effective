@@ -16,10 +16,11 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 from effective.api import Effect
 from effective.budget import MeasuredBudget
-from effective.domain import SPAWN_TOOL
+from effective.domain import SPAWN_TOOL, CallTool
 from effective.engines import Engine
 from effective.govern import govern
 from effective.handlers.durable import DurableHandler, LedgerWriter
@@ -29,7 +30,7 @@ from .knowledge import load_knowledge
 from .manifest import Manifest
 from .qtc.collect import Supervision, collect, write_off_mandate
 from .resolve import announced, resolve_cash, ruled
-from .settle import Result
+from .settle import TASK_STATE, Result
 from .sla.authority import credit_mandate, positive
 from .sla.claim import CREDIT
 from .sla.contract import Cents
@@ -61,8 +62,21 @@ def gate(policies: Policies, run: str) -> Any:
     )
 
 
+def task_state(engine: Engine) -> Callable[[CallTool[Any]], dict[str, Any]]:
+    """The tool that reads where a task is on `engine`, and its result once it completed."""
+
+    def read(op: CallTool[Any]) -> dict[str, Any]:
+        held = engine.fetch_task_result(UUID(str(op.args["task"])))
+        if held is None:
+            return {"state": None, "result": None}
+        return {"state": str(held.state), "result": held.result}
+
+    return read
+
+
 def operations(engine: Engine) -> dict[str, Any]:
-    """The world's spawn tool, enqueuing a child task, a supervisor say, on `engine`."""
+    """The world's tools on `engine`: the spawn, enqueuing a child task, a supervisor say, and
+    the read of where a spawned task is."""
 
     def spawner(
         task_name: str,
@@ -74,7 +88,7 @@ def operations(engine: Engine) -> dict[str, Any]:
     ) -> str:
         return str(engine.spawn(task_name, params, idempotency_key=idempotency_key))
 
-    return {SPAWN_TOOL: spawn_tool(spawner)}
+    return {SPAWN_TOOL: spawn_tool(spawner), TASK_STATE: task_state(engine)}
 
 
 def resolution(admission: Manifest) -> Callable[[], Effect[Result]]:

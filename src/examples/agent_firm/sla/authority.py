@@ -54,13 +54,14 @@ def credit_mandate(rulers: Mapping[str, Cents]) -> Policy:
     )
 
 
-EVIDENCE = ("decided", "cites")
-"""What a credit's row may carry beside the credit for its approver: the models' decision."""
+EVIDENCE = ("decided", "cites", "dated", "plan")
+"""What a credit's row may carry beside the credit for its approver: the models' decision, and
+the date and digest of the plan that posts it."""
 
 
 def _credit_terms(row: Mapping[str, object]) -> dict[str, str]:
-    """What the approver of a credit reads: the credit, and the models' decision when its row
-    carries one."""
+    """What the approver of a credit reads: the credit, and what its row carries of the models'
+    decision and the plan that posts it."""
     named = ("invoice", "period", "amount", "recipient", "revision")
     return {k: str(row[k]) for k in named} | {k: str(row[k]) for k in EVIDENCE if k in row}
 

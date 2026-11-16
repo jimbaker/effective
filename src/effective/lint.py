@@ -253,6 +253,7 @@ WORKFLOW_ROLE_SRCS: tuple[str, ...] = _own(
     "src/examples/agent_firm/qtc/obligation.py",
     "src/examples/agent_firm/qtc/events.py",
     "src/examples/agent_firm/qtc/collect.py",
+    "src/examples/agent_firm/qtc/disputes.py",
     "src/examples/coder/machine.py",
     "src/examples/deep_research/research.py",
     "src/examples/startup/asking.py",

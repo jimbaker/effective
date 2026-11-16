@@ -350,7 +350,7 @@ as occurrences (`d:0;…#2`), so its names depend on how far the first ran. Give
 runs a `fixpoint` gets its `Unconverged` back as a value, and returning the inner value unchecked
 can hand the outer loop the same value twice, which reads as convergence. The AR firm is a
 `fixpoint` over the books: each pass advances every open case, and the firm stops when two passes
-leave the same cases open ([ADR-0027](adr/0027-the-firm-settles-to-a-fixpoint.md)).
+leave the same cases open ([ADR-0027](adr/0027-how-the-firm-settles.md)).
 
 ## 5. The temporal shapes
 

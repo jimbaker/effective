@@ -1,7 +1,8 @@
 """Posting an admitted credit in generations: once, resumed under its keys after a crash, posted
 again in a new generation after a compensation with one net credit in the books, the compensated
-generation fenced, and a generation whose compensation the port rejects left open. The ERP is the
-scripted Odoo behind a wrapper that rejects or crashes the memo's first application."""
+generation fenced, and a generation whose compensation the port rejects left open; a plan changed
+since the credit's approval, and a credit no row admits, are refused before any leg. The ERP is
+the scripted Odoo behind a wrapper that rejects or crashes the memo's first application."""
 
 import json
 from collections.abc import Callable, Generator
@@ -12,11 +13,12 @@ from typing import Any
 import pytest
 
 from effective.api import Effect
+from effective.domain import CallTool
 from effective.engines.sqlite import SqliteApp, SqliteLedger
 from effective.handlers.durable import DurableHandler
 from effective.layers import op_layer
-from effective.ops import AppendLedgerRow, WorkflowOp
-from examples.agent_firm.ar import key_of
+from effective.ops import AppendLedgerRow, Step, WorkflowOp
+from examples.agent_firm.ar import Planned, key_of
 from examples.agent_firm.cases import SLA_CAP
 from examples.agent_firm.erp.odoo import OdooErp
 from examples.agent_firm.erp.port import (
@@ -30,8 +32,10 @@ from examples.agent_firm.erp.port import (
     Refused,
     Reverse,
     Statement,
+    Unapply,
 )
 from examples.agent_firm.erp.scripted import ScriptedOdoo
+from examples.agent_firm.sla import posting
 from examples.agent_firm.sla.claim import Credit
 from examples.agent_firm.sla.posting import (
     APPLY,
@@ -41,7 +45,9 @@ from examples.agent_firm.sla.posting import (
     CreditPosted,
     InFlight,
     Unposted,
+    admitting,
     fact_of,
+    plan_of,
     posted,
 )
 from examples.agent_firm.world import World
@@ -63,6 +69,8 @@ CREDIT = Credit(
     claimant="run-1",
 )
 """The paper's $12,000 credit, admitted as the period's first revision."""
+DAY = "2026-09-28"
+"""The day Bob paid, which the credit's approved plan posts it on."""
 
 
 class Crashed(Exception):
@@ -106,12 +114,17 @@ class Faulty:
 class Books:
     sqlite_app: Callable[..., SqliteApp]
     erp: Faulty = field(default_factory=lambda: Faulty(ScriptedOdoo.seeded([SLA_CAP]).erp()))
+    admitted: bool = True
+    """Whether the credit's row is claimed, with the plan that posts it on the day Bob paid."""
 
     def __post_init__(self) -> None:
         self.app = self.sqlite_app(":memory:")
         self.world = World(erp=self.erp)
         self.runs = 0
         self.app.register_task("inline")(lambda params, ctx: None)
+        self.failures: list[Any] = []
+        if self.admitted:
+            assert self.run(lambda: admitting(DAY)(CREDIT)) is not None
 
     def run(self, program: Callable[[], Effect[Any]]) -> Any:
         """`program` as a task of its own: the result, or `None` when the task failed."""
@@ -125,10 +138,13 @@ class Books:
         self.app.register_task(name, default_max_attempts=1)(task)
         done = self.app.run_until_result(self.app.spawn(name, {}))
         assert done is not None
-        return done.result if done.state == "completed" else None
+        if done.state != "completed":
+            self.failures.append(done.failure)
+            return None
+        return done.result
 
     def post(self, executor: str = "run-1") -> Any:
-        return self.run(lambda: posted(CREDIT, "2026-09-28", executor=executor))
+        return self.run(lambda: posted(CREDIT, executor=executor))
 
     def inline(self, executor: str, layers: tuple[Any, ...] = ()) -> Any:
         """A posting by `executor` run on this thread, in a task of its own, so it can run inside
@@ -138,7 +154,7 @@ class Books:
         handler = DurableHandler(
             self.app.context(task), self.world.domain(), ledger=ledger, op_layers=layers
         )
-        return handler.run(lambda: posted(CREDIT, "2026-09-28", executor=executor))
+        return handler.run(lambda: posted(CREDIT, executor=executor))
 
     def owed(self) -> Decimal:
         read = self.erp.inner.perform(Read(invoice=INVOICE), "read")
@@ -150,8 +166,11 @@ class Books:
         return [entry.kind for entry in self.erp.entries(INVOICE) if entry.kind in kinds]
 
     def endings(self) -> list[dict[str, Any]]:
-        rows = self.app.conn.execute("SELECT payload FROM ledger WHERE kind = ?", (POSTED,))
-        return [json.loads(row[0]) for row in rows]
+        return self.rows(POSTED)
+
+    def rows(self, kind: str) -> list[dict[str, Any]]:
+        found = self.app.conn.execute("SELECT payload FROM ledger WHERE kind = ?", (kind,))
+        return [json.loads(row[0]) for row in found]
 
 
 @pytest.fixture
@@ -198,7 +217,7 @@ def test_a_compensated_posting_posts_again_in_a_new_generation_and_credits_once(
 def test_a_compensated_generations_memo_key_is_fenced(sqlite_app):
     books = Books(sqlite_app, Faulty(ScriptedOdoo.seeded([SLA_CAP]).erp(), reject_apply=True))
     books.post()
-    memo = PostMemo(invoice=INVOICE, amount=Decimal(12000), date="2026-09-28", reason="x")
+    memo = PostMemo(invoice=INVOICE, amount=Decimal(12000), date=DAY, reason="x")
     match books.erp.inner.perform(memo, key_of(fact_of(CREDIT, 0, MEMO))):
         case Refused(reason=reason):
             assert reason == "the key names a reversed move"
@@ -279,3 +298,64 @@ def test_a_caller_that_loses_the_claim_to_a_finished_executor_answers_its_memo(b
     lost = CreditPosted.model_validate(books.inline("run-2", (first_to_claim,)))
     assert lost == CreditPosted.model_validate(ran[0])
     assert books.memos() == [Kind.CREDIT_MEMO]
+
+
+def redated(plan: list[Planned]) -> list[Planned]:
+    """The memo dated two days after the day the plan was approved with."""
+    act = plan[0].act.model_copy(update={"args": plan[0].act.args | {"date": "2026-09-30"}})
+    return [plan[0].model_copy(update={"act": act}), *plan[1:]]
+
+
+def unapplied(plan: list[Planned]) -> list[Planned]:
+    """The memo posted and never applied to the invoice."""
+    return [leg for leg in plan if leg.name != APPLY]
+
+
+def unreversed(plan: list[Planned]) -> list[Planned]:
+    """The memo left standing when its application is rejected."""
+    return [leg.model_copy(update={"undo": None}) if leg.name == MEMO else leg for leg in plan]
+
+
+@pytest.mark.parametrize("changed", [redated, unapplied, unreversed])
+def test_a_plan_changed_since_its_approval_is_refused_before_any_leg(books, changed, monkeypatch):
+    """The credit's row approved the plan that posts it on the day Bob paid; the code now plans
+    another posting date, other legs or another compensation."""
+    before = books.owed()
+    monkeypatch.setattr(posting, "plan_of", lambda credit, day: changed(plan_of(credit, day)))
+    assert books.post() is None
+    assert [failure.kind for failure in books.failures] == ["Replanned"]
+    assert (books.memos(), books.owed(), books.rows(GENERATION)) == ([], before, [])
+
+
+@pytest.mark.parametrize(
+    ("admitted", "posted_first"),
+    [(False, False), (True, False), (True, True)],
+    ids=["no-row", "another-credits-row", "after-its-posting"],
+)
+def test_a_credit_its_revisions_row_does_not_hold_is_not_posted(
+    sqlite_app, admitted, posted_first
+):
+    """The revision's row is missing, or holds the credit another run proposed, whether or not
+    that credit's posting completed."""
+    books = Books(sqlite_app, admitted=admitted)
+    if posted_first:
+        assert books.post() is not None
+    memos, owed, generations = books.memos(), books.owed(), books.rows(GENERATION)
+    other = CREDIT.model_copy(update={"claimant": "run-2"})
+    assert books.run(lambda: posted(other, executor="run-2")) is None
+    assert [failure.kind for failure in books.failures] == ["Unadmitted"]
+    assert (books.memos(), books.owed(), books.rows(GENERATION)) == (memos, owed, generations)
+
+
+def test_the_unapply_a_plan_holds_undoes_the_application_of_the_generation_running_it():
+    """The application is the plan's last leg, so the saga never reaches its undo; the plan still
+    holds it, keyed by reference, and the generation running it fills in its own key."""
+    (_, apply) = posting._legs(plan_of(CREDIT, DAY), CREDIT, 3)
+    assert apply.undo is not None
+    sending = apply.undo({MEMO: "MEMO-1", APPLY: None})
+    match next(sending):
+        case Step(op=CallTool(args=args)):
+            sending.close()
+        case unexpected:
+            pytest.fail(repr(unexpected))
+    assert Unapply.model_validate(args).undoes == key_of(fact_of(CREDIT, 3, APPLY))

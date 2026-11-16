@@ -219,17 +219,25 @@ ERP = "erp"
 
 class Sent(BaseModel, frozen=True):
     """A step a leg sends: the step's name, the tool it calls and its arguments, each argument in
-    `filled` taken from what the leg it names landed. The arguments are JSON values, the form the
-    plan's digest reads, and each send gets its own copy, so what a tool does with them leaves the
-    plan as approved."""
+    `filled` taken from what the leg it names landed, and each in `keyed` the idempotency key the
+    step it names is sent under in the run. The arguments are JSON values, the form the plan's
+    digest reads, and each send gets its own copy, so what a tool does with them leaves the plan
+    as approved."""
 
     step: str
     tool: str
     args: dict[str, JsonValue]
     filled: dict[str, str] = Field(default_factory=dict)
+    keyed: dict[str, str] = Field(default_factory=dict)
 
-    def args_with(self, landed: Mapping[str, Any]) -> dict[str, Any]:
-        return deepcopy(self.args) | {arg: landed[leg] for arg, leg in self.filled.items()}
+    def args_with(self, landed: Mapping[str, Any], key: Callable[[str], str]) -> dict[str, Any]:
+        """The arguments sent, given what the legs `landed` and the `key` each step is sent
+        under."""
+        return (
+            deepcopy(self.args)
+            | {arg: landed[leg] for arg, leg in self.filled.items()}
+            | {arg: key(step) for arg, step in self.keyed.items()}
+        )
 
 
 class Planned(BaseModel, frozen=True):
@@ -319,7 +327,7 @@ def legs_of(
     def sending(sent: Sent, retried: bool) -> Callable[[int, Mapping[str, Any]], Effect[Outcome]]:
         def send(attempt: int, landed: Mapping[str, Any]) -> Effect[Outcome]:
             fact = about(case, round, sent.step, *((attempt, continued) if retried else ()))
-            args = sent.args_with(landed)
+            args = sent.args_with(landed, lambda step: key_of(about(case, round, step)))
             if sent.tool == ERP:
                 return performed(sent.step, OPS.validate_python(args), fact)
             return _told(sent.step, sent.tool, args, fact)
@@ -341,8 +349,16 @@ def planned(plan: list[Planned]) -> Segment:
 
 
 class Replanned(ValueError, Unretryable):
-    """A settlement or a continuation planning other legs than the plan its round's claim
-    recorded, refused before any leg runs."""
+    """A settlement, a continuation or a posting whose plan changed since it was approved, refused
+    before any leg runs: `approval` names the row that recorded the plan, and `approved` and
+    `planning` are the digests of the plan it recorded and the plan now."""
+
+    def __init__(self, approval: str, approved: object, planning: object) -> None:
+        super().__init__(approval, approved, planning)
+        self.approval, self.approved, self.planning = approval, approved, planning
+
+    def __str__(self) -> str:
+        return f"{self.approval} recorded plan {self.approved}, and it now plans {self.planning}"
 
 
 def settle(
@@ -388,10 +404,7 @@ def settle(
             if held.get("claimant") != claimant:
                 return Superseded(credit=credit, held=Decimal(held["credit"]))
             if (claimed := held.get("plan")) != digest:
-                raise Replanned(
-                    f"the round's claim recorded plan {claimed}, and its settlement now plans "
-                    f"{digest}"
-                )
+                raise Replanned("the round's claim", claimed, digest)
             return None
 
         read = yield from read_ledger(settled)
@@ -429,10 +442,7 @@ def resume(case: Case, round: Round) -> Callable[[], Effect[Ended | Uncontinued]
             ]:
                 plan = settlement(case, Decimal(credit), reason, round)
                 if (approved := held.get("plan")) != (digest := planned(plan)):
-                    raise Replanned(
-                        f"the round's approval bound plan {approved}, and its settlement now "
-                        f"plans {digest}"
-                    )
+                    raise Replanned("the round's approval", approved, digest)
                 unlanded, continued = Unlanded.model_validate(result), len(endings)
                 legs = legs_of(plan, case, round, continued=continued)
                 outcome = yield from resumed(legs, unlanded.landed, unlanded.leg)()

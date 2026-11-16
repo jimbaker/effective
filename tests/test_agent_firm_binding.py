@@ -268,7 +268,7 @@ def test_a_continuation_under_another_plan_is_refused_before_its_leg(backend, mo
 def test_a_step_sends_arguments_detached_from_its_plan():
     """A tool that changes what it was sent leaves the approved plan as it was."""
     sent = Sent(step="notify", tool="notify", args={"note": {"owed": "18000.00"}})
-    args = sent.args_with({})
+    args = sent.args_with({}, str)
     args["note"]["owed"] = "999999.00"
     assert sent.args == {"note": {"owed": "18000.00"}}
 

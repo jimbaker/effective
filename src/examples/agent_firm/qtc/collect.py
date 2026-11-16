@@ -1,8 +1,8 @@
-"""`collect`: supervise an obligation after the run that opened it has ended.
+"""`collect`: supervise an obligation in a durable task of its own.
 
-The supervisor is its own durable task, spawned once for the obligation, so the debt keeps a
-watcher whatever happened to the run that opened it. Each watch is a level of a `fixpoint` that
-reads the world once and writes the obligation's next revision.
+The supervisor runs apart from the run that opened the obligation, so the debt keeps a watcher
+whatever happens to that run. Each watch is a level of a `fixpoint` that reads the world once and
+writes the obligation's next revision.
 
 - **Offered:** it waits for the offeree's reply. The offeree's acceptance opens it again with a
   grace period; another office's reply, or none by the deadline, declines it, and the offerer
@@ -20,8 +20,24 @@ approver's limit must cover the amount. Approved, it posts and applies a memo, s
 the obligation, say the invoice owes nothing; refused, the obligation is breached and stays on the
 record against the office that held it.
 
+Before a write-off is asked, and again once it is approved, the supervisor reads the obligation's
+latest revision, the invoice's disputes (`qtc.disputes`) and its statement: a revision another
+writer made, or a statement owing another amount, hands the next watch that revision, and a
+dispute open on the invoice, a filing's settlement not yet ended, stops the supervisor
+`disputed`.
+
+An approved write-off's memo and application are keyed by the revision it was asked of. It is kept
+only when the memo, applied, has nothing left to match and the invoice owes nothing; otherwise the
+memo is unapplied and reversed, and the next watch asks again of what is owed then. A credit
+applied before the write-off's application so leaves the write-off undone; one applied after finds
+the invoice owing nothing. A memo the ERP will not take back is recorded under its revision, and
+every supervisor of the obligation then stops `stranded` short of another write-off. A supervisor
+that ends between its memo and its application leaves the memo unapplied until a successor's
+write-off of the same revision, asked and approved again, applies it under the same keys.
+
 `Collected(settled=True)` is a settled obligation. `settled=False` is the watch budget spent with
-the obligation still open, which a later supervisor, or a person, has to take up.
+the obligation still open, or the supervisor stopped `disputed`, which a later supervisor, or a
+person, has to take up.
 """
 
 from datetime import date, timedelta
@@ -31,17 +47,20 @@ from typing import Annotated, assert_never
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from effective.api import Effect, claim_ledger, scoped
+from effective.api import Effect, claim_ledger, read_ledger, scoped, step
 from effective.combinators import Converged, Unconverged, fixpoint
+from effective.domain import CallTool
 from effective.govern import Policy, Refusal, Refused, Unbound
-from effective.keys import Subject, compose_key
+from effective.keys import Index, Key, Name, Subject, compose_key
 from effective.ops import Arrived, Expired, LedgerRow, Named, WaitOutcome
 
-from ..ar import performed, statement
-from ..erp.port import Apply, PostMemo, Statement
+from ..ar import ERP, key_of, performed, statement
+from ..erp.port import RESULTS, Applied, Apply, ErpResult, PostMemo, Reverse, Statement, Unapply
+from ..erp.port import Refused as Declined
 from ..mandate import mandate
 from ..saga import Landed, Outcome, Rejected
 from ..sla.contract import Cents, amount
+from .disputes import unresolved
 from .events import OfferAnswer, Remittance, midnight, offer_event, remit_event, world_event_until
 from .events import statement_evidence as evidence_of
 from .obligation import Obligation, StaleObligation, State, head, settled, written
@@ -51,6 +70,24 @@ WRITE_OFF = "approve-write-off"
 
 WRITE_OFF_KIND = "write-off"
 """The ledger kind of a proposed write-off."""
+
+DISPUTED = "disputed"
+"""The cause a supervisor stops with when its write-off waits on a filing's open settlement."""
+
+MEMO, APPLY, UNAPPLY, REVERSE = (
+    "write-off-memo",
+    "apply-write-off",
+    "unapply-write-off",
+    "reverse-write-off",
+)
+"""The ERP steps of a write-off, each keyed by the obligation and the revision it was asked of."""
+
+NOT_POSTED = "write-off approved and not posted"
+
+STRANDED, STRANDED_KIND = "stranded", "write-off-stranded"
+"""The cause a supervisor stops with, and the ledger kind it records, when the ERP will not take
+back a write-off's memo: the memo stands for a person, and no supervisor asks another write-off of
+the obligation."""
 
 
 class Supervision(BaseModel):
@@ -78,6 +115,10 @@ class Watch(BaseModel):
     """The offerees whose offers lapsed or were answered by another office."""
     lapsed: date | None = None
     """The deadline of the last offer declined, from which the next office's window runs."""
+    held: bool = False
+    """Whether the watch stopped at a write-off a dispute on the invoice holds."""
+    stranded: bool = False
+    """Whether the watch stopped at a write-off memo the ERP would not take back."""
 
 
 class Collected(BaseModel):
@@ -95,6 +136,21 @@ class MissingObligation(LookupError):
 
     def __str__(self) -> str:
         return f"no obligation {self.id} on the ledger"
+
+
+class UnreadableWriteOff(RuntimeError):
+    """An ERP answer to a write-off's application that is neither an application nor a
+    refusal."""
+
+    def __init__(self, obligation: str, revision: int, answer: object) -> None:
+        super().__init__(obligation, revision, answer)
+        self.obligation, self.revision, self.answer = obligation, revision, answer
+
+    def __str__(self) -> str:
+        return (
+            f"the write-off of {self.obligation} at revision {self.revision} was answered "
+            f"{self.answer!r}"
+        )
 
 
 class FractionalCents(ValueError):
@@ -126,7 +182,8 @@ def write_off_mandate(rulers: dict[str, Cents]) -> Policy:
 
 def collect(id: str, invoice: str, remitted: int, supervision: Supervision) -> Effect[Collected]:
     """Watch obligation `id` on `invoice`, whose first `remitted` remittances the firm has read,
-    until it is settled or the watch budget is spent."""
+    until it is settled, the watch budget is spent, or a dispute on the invoice stops its
+    write-off."""
     start = yield from head(id)
     if start is None:
         raise MissingObligation(id)
@@ -147,9 +204,13 @@ def collect(id: str, invoice: str, remitted: int, supervision: Supervision) -> E
         Watch(obligation=start, remitted=remitted),
         watched,
         budget=supervision.watches,
-        converged=lambda _before, after: settled(after.obligation),
+        converged=lambda _before, after: settled(after.obligation) or after.held or after.stranded,
     )
     match (yield from scoped(compose_key(t"collect:{Subject(id)}"), loop)):
+        case Converged(value=Watch(obligation=obligation, stranded=True)):
+            return Collected(settled=False, cause=STRANDED, obligation=obligation)
+        case Converged(value=Watch(obligation=obligation, held=True)):
+            return Collected(settled=False, cause=DISPUTED, obligation=obligation)
         case Converged(value=Watch(obligation=obligation)):
             return Collected(settled=True, cause=obligation.state, obligation=obligation)
         case Unconverged(value=Watch(obligation=obligation), cause=cause):
@@ -275,8 +336,11 @@ def _remitted(watch: Watch, invoice: str, remittance: Remittance) -> Effect[Watc
 
 
 def _proposed(obligation: Obligation, invoice: str) -> LedgerRow:
+    """The write-off of `obligation`'s revision: one per revision, so a write-off asked of a
+    revision since moved leaves the next one to be asked."""
+    at = Index(obligation.revision)
     return LedgerRow(
-        event_id=compose_key(t"write-off:{Subject(obligation.id)}"),
+        event_id=compose_key(t"write-off:{Subject(obligation.id)},rev={at:default=0}"),
         kind=WRITE_OFF_KIND,
         obligation=obligation.id,
         revision=obligation.revision,
@@ -286,7 +350,48 @@ def _proposed(obligation: Obligation, invoice: str) -> LedgerRow:
     )
 
 
+def _changed(watch: Watch, invoice: str) -> Effect[Watch | None]:
+    """The watch a write-off of the watch's revision gives way to, read again before the ask
+    and after the approval; `None` when nothing changed:
+
+    | what is read                                  | the watch it gives way to          |
+    |-----------------------------------------------|------------------------------------|
+    | another writer moved the obligation past it   | the latest revision                |
+    | a write-off memo of it stands, not taken back | this one, stopped `stranded`       |
+    | a dispute on the invoice is open              | this one, stopped `disputed`       |
+    | the statement shows another amount owed       | the revision that observes it      |
+
+    A dispute opened after the second read is not seen; a credit applied after it is, by the memo
+    left something to match, or by the invoice owing nothing when the credit is applied."""
+    latest = yield from head(watch.obligation.id)
+    if latest is not None and latest.revision != watch.obligation.revision:
+        return watch.model_copy(update={"obligation": latest})
+    if (yield from _stranded(watch.obligation)):
+        return watch.model_copy(update={"stranded": True})
+    if (yield from unresolved(invoice)):
+        return watch.model_copy(update={"held": True})
+    obligation = watch.obligation
+    read = yield from statement(invoice)
+    owed = _cents(invoice, read)
+    if owed == obligation.owed:
+        return None
+    note = "the statement read before a write-off"
+    if owed == 0:
+        settled_by = obligation.discharged(obligation.office, 0, evidence_of(read), note, {})
+        return (yield from _moved(watch, settled_by))
+    return (
+        yield from _moved(
+            watch, obligation.observed(obligation.office, owed, evidence_of(read), note, {})
+        )
+    )
+
+
 def _written_off(watch: Watch, invoice: str) -> Effect[Watch]:
+    """The obligation's write-off, asked of its approver and posted only while nothing
+    `_changed` reads has changed since the watch read its revision: the revision the latest, no
+    dispute open on the invoice, the statement owing what the revision does."""
+    if (changed := (yield from _changed(watch, invoice))) is not None:
+        return changed
     obligation = watch.obligation
     try:
         yield from claim_ledger(_proposed(obligation, invoice))
@@ -303,41 +408,140 @@ def _written_off(watch: Watch, invoice: str) -> Effect[Watch]:
                 return (yield from _moved(watch, breach))
             case _:
                 raise
+    if (changed := (yield from _changed(watch, invoice))) is not None:
+        return changed
+    return (yield from _posted(watch, invoice))
+
+
+def _fact(step: str, obligation: str, revision: int) -> Named:
+    at = Index(revision)
+    return Named(
+        compose_key(t"write-off-erp:{Name(step)},{Subject(obligation)},rev={at:default=0}")
+    )
+
+
+def _applied(obligation: Obligation, entry: str, invoice: str) -> Effect[Decimal | None]:
+    """The memo `entry` applied to `invoice`: what it has left to match, or `None` when the ERP
+    refused the application."""
+    op = Apply(entry=entry, invoice=invoice)
+    call = CallTool(name=ERP, args=op.model_dump(mode="json"), result_schema=dict)
+    fact = _fact(APPLY, obligation.id, obligation.revision)
+    result: ErpResult = RESULTS.validate_python(
+        (yield from step(APPLY, call, idempotency_key=fact))
+    )
+    match result:
+        case Applied(residual=residual):
+            return residual
+        case Declined():
+            return None
+        case _:
+            raise UnreadableWriteOff(obligation.id, obligation.revision, result)
+
+
+def stranded_of(obligation: str, revision: int) -> Key:
+    """Where the ledger records a write-off memo of `obligation`'s `revision` left standing."""
+    at = Index(revision)
+    return compose_key(t"write-off-stranded:{Subject(obligation)},rev={at:default=0}")
+
+
+def _stranded(obligation: Obligation) -> Effect[bool]:
+    """Whether a write-off memo of any revision of `obligation` stands, not taken back."""
+    for revision in range(obligation.revision + 1):
+        if (yield from read_ledger(stranded_of(obligation.id, revision))) is not None:
+            return True
+    return False
+
+
+BREACH_ATTEMPTS = 3
+"""How many revisions other writers may claim first before a stranded memo's breach is left to the
+row that records it."""
+
+
+def _left(watch: Watch, entry: str, step: str, reason: str) -> Effect[Watch]:
+    """The watch stopped `stranded` at the write-off memo `entry` the ERP refused to take back at
+    `step`: recorded under the revision, which no other writer claims, then the obligation breached
+    against its office, at the latest revision while one is open."""
+    obligation = watch.obligation
+    detail = {"memo": entry, "step": step, "reason": reason}
+    yield from claim_ledger(
+        LedgerRow(
+            event_id=stranded_of(obligation.id, obligation.revision),
+            kind=STRANDED_KIND,
+            obligation=obligation.id,
+            revision=obligation.revision,
+            **detail,
+        )
+    )
+    note = "write-off memo not taken back"
+    for _ in range(BREACH_ATTEMPTS):
+        latest = watch.obligation
+        if latest.state != State.OPEN:
+            break
+        watch = yield from _moved(watch, latest.breached(latest.office, note, detail))
+        if watch.obligation.state == State.BREACHED:
+            break
+    return watch.model_copy(update={"stranded": True})
+
+
+def _posted(watch: Watch, invoice: str) -> Effect[Watch]:
+    """The approved write-off of the watch's revision: its memo posted and applied, and kept only
+    when the memo has nothing left to match and the invoice owes nothing. Otherwise the memo is
+    unapplied and reversed, and the obligation read again at a revision of its own, so the next
+    write-off is asked of what is owed then; a memo the ERP will not take back stops every
+    supervisor of the obligation short of another write-off (`_left`). Each step is keyed by the
+    obligation and the revision."""
+    obligation = watch.obligation
+    by, keyed = (
+        obligation.office,
+        partial(_fact, obligation=obligation.id, revision=obligation.revision),
+    )
     memo = PostMemo(
         invoice=invoice,
         amount=amount(obligation.owed),
         date=obligation.due.isoformat(),
         reason="write-off",
     )
-    posted: Outcome = yield from performed(
-        "write-off-memo", memo, Named(compose_key(t"write-off-memo:{Subject(invoice)}"))
-    )
+    posted: Outcome = yield from performed(MEMO, memo, keyed(MEMO))
     match posted:
         case Landed(value=str(entry)):
             pass
         case Rejected(reason=reason):
-            note = "write-off approved and not posted"
-            breach = obligation.breached(obligation.office, note, {"reason": reason})
-            return (yield from _moved(watch, breach))
+            return (
+                yield from _moved(watch, obligation.breached(by, NOT_POSTED, {"reason": reason}))
+            )
         case Landed():
-            note = "write-off approved and not posted"
-            breach = obligation.breached(obligation.office, note, {"reason": "no memo entry"})
-            return (yield from _moved(watch, breach))
+            detail = {"reason": "no memo entry"}
+            return (yield from _moved(watch, obligation.breached(by, NOT_POSTED, detail)))
         case unreachable:
             assert_never(unreachable)
-    fact = Named(compose_key(t"apply-write-off:{Subject(invoice)}"))
-    yield from performed("apply-write-off", Apply(entry=entry, invoice=invoice), fact)
+    left = yield from _applied(obligation, entry, invoice)
     read = yield from statement(invoice)
-    owed, detail = _cents(invoice, read), {"memo": entry}
-    if owed != 0:
-        note = "write-off posted and money still owed"
-        breach = obligation.breached(obligation.office, note, detail | {"owed": str(read.owed)})
-        return (yield from _moved(watch, breach))
-    closed = obligation.written_off(obligation.office, 0, evidence_of(read), "written off", detail)
-    return (yield from _moved(watch, closed))
+    detail = {"memo": entry}
+    if left == 0 and _cents(invoice, read) == 0:
+        closed = obligation.written_off(by, 0, evidence_of(read), "written off", detail)
+        return (yield from _moved(watch, closed))
+    undo = Unapply(entry=entry, invoice=invoice, undoes=key_of(keyed(APPLY)))
+    reverse = Reverse(entry=entry, reason="the write-off did not match what was owed")
+    for name, op in ((UNAPPLY, undo), (REVERSE, reverse)):
+        match (yield from performed(name, op, keyed(name))):
+            case Rejected(reason=reason):
+                return (yield from _left(watch, entry, name, reason))
+            case Landed():
+                pass
+            case unreachable:
+                assert_never(unreachable)
+    read = yield from statement(invoice)
+    owed, evidence = _cents(invoice, read), evidence_of(read)
+    note, detail = "write-off undone", detail | {"left": str(left)}
+    if owed == 0:
+        return (yield from _moved(watch, obligation.discharged(by, 0, evidence, note, detail)))
+    return (yield from _moved(watch, obligation.observed(by, owed, evidence, note, detail)))
 
 
 __all__ = [
+    "DISPUTED",
+    "STRANDED",
+    "STRANDED_KIND",
     "WRITE_OFF",
     "WRITE_OFF_KIND",
     "Collected",
@@ -347,5 +551,6 @@ __all__ = [
     "Watch",
     "above",
     "collect",
+    "stranded_of",
     "write_off_mandate",
 ]

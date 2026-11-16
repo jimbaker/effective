@@ -47,6 +47,7 @@ from effective.handlers.base import step_key
 from effective.keys import Index, Name, Tag, compose_key
 from effective.ops import AppendLedgerRow, WorkflowOp
 from effective.parked import answer
+from examples.agent_firm.ar import planned
 from examples.agent_firm.cases import CLEAN, SLA_CAP, Case, Document
 from examples.agent_firm.engage import REPAIRS
 from examples.agent_firm.erp.port import Kind, Read, Statement
@@ -54,9 +55,10 @@ from examples.agent_firm.mandate import NOT_APPROVED
 from examples.agent_firm.paper import AS_CLAIMED
 from examples.agent_firm.qtc.obligation import OBLIGATION
 from examples.agent_firm.resolve import ASKED, RULED, announced, resolve_cash
-from examples.agent_firm.settle import DECISION, OPENED, Settled, Stopped
+from examples.agent_firm.settle import DECISION, OPENED, SUPERVISED, Settled, Stopped
 from examples.agent_firm.sla.authority import APPROVE_CREDIT, credit_mandate
-from examples.agent_firm.sla.claim import CREDIT
+from examples.agent_firm.sla.claim import CREDIT, Credit
+from examples.agent_firm.sla.posting import plan_of
 from examples.agent_firm.world import World
 
 
@@ -79,9 +81,16 @@ def memos(scripted: World, case: Case) -> list[Decimal]:
     return [entry.amount for entry in entries if entry.kind is Kind.CREDIT_MEMO]
 
 
+def plan(case: Case, cents: int) -> str:
+    """The digest of the plan that posts a credit of `cents` against `case`'s invoice on the day
+    it was paid, which reads only the credit's invoice and amount."""
+    credit = Credit.model_construct(invoice=case.invoice.id, amount=cents)
+    return str(planned(plan_of(credit, case.payment.received)))
+
+
 def terms(case: Case, amount: str = "1200000") -> dict[str, str]:
     """What the credit's ask shows on Bob's case: the contract's credit, $12,000 by default, the
-    models' decision beside it, and its proposer."""
+    models' decision beside it, the plan that posts it on the day Bob paid, and its proposer."""
     return {
         "invoice": case.invoice.id,
         "period": "sep-2026",
@@ -90,6 +99,8 @@ def terms(case: Case, amount: str = "1200000") -> dict[str, str]:
         "revision": "1",
         "decided": "1200000",
         "cites": "MSA-BOB",
+        "dated": case.payment.received,
+        "plan": plan(case, int(amount)),
         "proposer": str(PROPOSER),
     }
 
@@ -422,16 +433,23 @@ def undigested(scrubbed: str) -> Any:
 
 
 def keyed(engine, run: Run, tag: str) -> tuple[tuple[str, ...], dict[str, Any]]:
-    """The run's checkpoint names and states, its task, its run id and its case's tag scrubbed,
-    and the states' digests left out, so arms over different books compare."""
+    """The run's checkpoint names and states, its task, its run id, its collector's task and its
+    case's tag scrubbed, and the states' digests left out, so arms over different books
+    compare."""
     scrub = {run.run_id: "{run}", tag: "{tag}"}
+    rows = engine.ledger_payloads(run.run_id)
+    collectors = [str(row["task"]) for row in rows if row["kind"] == SUPERVISED]
     keys = canonical(engine.checkpoint_keys(run.task_id), scrub=scrub)
+
+    def scrubbed(state: Any) -> str:
+        text = json.dumps(state, default=str)
+        for collector in collectors:
+            text = text.replace(collector, "{collector}")
+        return text.replace(str(run.task_id), "{task}").replace(run.run_id, "{run}")
+
     states = {
         canonical([key.display()], scrub=scrub)[0]: undigested(
-            json.dumps(state, default=str)
-            .replace(str(run.task_id), "{task}")
-            .replace(run.run_id, "{run}")
-            .replace(tag, "{tag}")
+            scrubbed(state).replace(tag, "{tag}")
         )
         for key, state in engine.checkpoint_states(run.task_id).items()
     }

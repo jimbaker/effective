@@ -61,7 +61,7 @@ is the policy's: the agent firm's approval counts a ruling only from a ruler the
 set holds. In the
 agent firm the bound effect is the settlement's terms row, which carries the digest of its plan, so
 a credit and a plan nobody approved run nothing ([concepts/agent-firm](agent-firm.md),
-[ADR-0028](../../docs/adr/0028-an-approval-binds-its-effect.md)).
+[ADR-0027](../../docs/adr/0027-how-the-firm-settles.md) §3 to §5 and §15).
 
 | what holds | pin |
 |---|---|

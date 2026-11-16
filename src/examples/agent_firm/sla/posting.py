@@ -19,9 +19,17 @@ After a compensation the port confirms, the admission stands and the next call p
 generation with new keys; the earlier generation is fenced, since the port refuses a key naming a
 reversed memo. A compensation the port rejects fails the run with the generation open and no
 ending recorded, so its executor's next call resumes it under its keys.
+
+The posting's plan is data (`plan_of`): the memo, dated when the credit is admitted, and its
+application, each with the step that undoes it, every argument fixed but the memo's entry and the
+key of the application in the generation running it. The credit's row carries the plan's digest
+and its date (`admitting`), so the ruling that approves the row approves the plan. `posted`
+rebuilds the plan from the row's date and refuses, `Replanned`, before any leg when its digest
+differs from the row's; a generation is the plan's parameter, so one approved plan covers every
+generation, and whichever settlement posts the credit posts it on the date approved.
 """
 
-from functools import partial
+from collections.abc import Callable, Mapping
 from typing import Any, assert_never
 
 from pydantic import BaseModel
@@ -30,10 +38,10 @@ from effective.api import Effect, claim_ledger, read_ledger, scoped
 from effective.keys import Index, Key, Name, Subject, compose_key
 from effective.ops import LedgerRow, Named
 
-from ..ar import key_of, performed
-from ..erp.port import Apply, PostMemo, Reverse, Unapply
+from ..ar import ERP, Planned, Replanned, Sent, key_of, performed, planned
+from ..erp.port import OPS, PostMemo
 from ..saga import Compensated, Completed, Ended, Leg, LegKind, Outcome, Unlanded, saga
-from .claim import Credit
+from .claim import Credit, StaleCredit, committed, credit_of
 from .contract import amount
 
 POSTED, GENERATION = "sla-posted", "sla-generation"
@@ -41,6 +49,9 @@ POSTED, GENERATION = "sla-posted", "sla-generation"
 
 MEMO, APPLY = "post-credit", "apply-credit"
 """The legs of a posting: the memo, and its application to the invoice."""
+
+REVERSE, UNAPPLY = "reverse-credit", "unapply-credit"
+"""The steps that undo the memo and its application."""
 
 
 def ended_of(credit: Credit, generation: int) -> Key:
@@ -101,35 +112,106 @@ class Unposted(BaseModel):
     reason: str
 
 
-def _legs(credit: Credit, generation: int, day: str) -> list[Leg]:
-    fact = partial(fact_of, credit, generation)
+def plan_of(credit: Credit, day: str) -> list[Planned]:
+    """The plan that posts `credit` dated `day`: the memo, reversed if its application is
+    rejected, then its application. The saga requires the application's undo, the unapply under
+    the key the generation applied it with, and never reaches it, since no leg follows."""
     memo = PostMemo(
         invoice=credit.invoice, amount=amount(credit.amount), date=day, reason="service credit"
     )
+    post = Planned(
+        name=MEMO,
+        kind=LegKind.COMPENSABLE,
+        act=Sent(step=MEMO, tool=ERP, args=memo.model_dump(mode="json")),
+        undo=Sent(
+            step=REVERSE,
+            tool=ERP,
+            args={"op": "reverse", "reason": "the credit's application was rejected"},
+            filled={"entry": MEMO},
+        ),
+    )
+    apply = Planned(
+        name=APPLY,
+        kind=LegKind.COMPENSABLE,
+        act=Sent(
+            step=APPLY,
+            tool=ERP,
+            args={"op": "apply", "invoice": credit.invoice},
+            filled={"entry": MEMO},
+        ),
+        undo=Sent(
+            step=UNAPPLY,
+            tool=ERP,
+            args={"op": "unapply", "invoice": credit.invoice},
+            filled={"entry": MEMO},
+            keyed={"undoes": APPLY},
+        ),
+    )
+    return [post, apply]
 
-    def post(attempt: int, landed: Any) -> Effect[Outcome]:
-        return performed(MEMO, memo, fact(MEMO))
 
-    def reverse(landed: Any) -> Effect[Outcome]:
-        undo = Reverse(entry=str(landed[MEMO]), reason="the credit's application was rejected")
-        return performed("reverse-credit", undo, fact("reverse-credit"))
+def admitting(
+    day: str, evidence: Mapping[str, str] | None = None
+) -> Callable[[Credit], Effect[Credit | StaleCredit]]:
+    """The commit that claims a credit's revision with `evidence` and the plan that posts it dated
+    `day`, for whoever approves it."""
 
-    def apply(attempt: int, landed: Any) -> Effect[Outcome]:
-        applied = Apply(entry=str(landed[MEMO]), invoice=credit.invoice)
-        return performed(APPLY, applied, fact(APPLY))
+    def commit(credit: Credit) -> Effect[Credit | StaleCredit]:
+        plan = {"plan": str(planned(plan_of(credit, day))), "dated": day}
+        return committed(credit, {**(evidence or {}), **plan})
 
-    def unapply(landed: Any) -> Effect[Outcome]:
-        undo = Unapply(
-            entry=str(landed[MEMO]),
-            invoice=credit.invoice,
-            undoes=key_of(fact(APPLY)),
-        )
-        return performed("unapply-credit", undo, fact("unapply-credit"))
+    return commit
 
-    return [
-        Leg(MEMO, LegKind.COMPENSABLE, post, reverse),
-        Leg(APPLY, LegKind.COMPENSABLE, apply, unapply),
-    ]
+
+class Unadmitted(ValueError):
+    """A credit to post, by its digest, that its revision's row does not hold."""
+
+    def __init__(self, credit: str) -> None:
+        super().__init__(credit)
+        self.credit = credit
+
+    def __str__(self) -> str:
+        return f"no row admits credit {self.credit}"
+
+
+def _admission(credit: Credit) -> Effect[dict[str, Any]]:
+    """The row that admits `credit`: its revision's row, holding this credit."""
+    row = yield from read_ledger(
+        credit_of(credit.customer, credit.service, credit.period, credit.revision)
+    )
+    if row is None or row.get("digest") != credit.digest:
+        raise Unadmitted(credit.digest)
+    return row
+
+
+def _approved(row: dict[str, Any], credit: Credit) -> list[Planned]:
+    """The plan that posts `credit`, rebuilt from its admission `row`'s date, refused before any
+    leg when its digest is not the one the row carries."""
+    plan = plan_of(credit, str(row.get("dated")))
+    if (approved := row.get("plan")) != (digest := str(planned(plan))):
+        raise Replanned("the credit's approval", approved, digest)
+    return plan
+
+
+def _legs(plan: list[Planned], credit: Credit, generation: int) -> list[Leg]:
+    """The legs that send what `plan` says, each step keyed by `credit` and `generation`."""
+
+    def key(step: str) -> str:
+        return key_of(fact_of(credit, generation, step))
+
+    def sending(sent: Sent) -> Callable[[Any], Effect[Outcome]]:
+        def send(landed: Any) -> Effect[Outcome]:
+            op = OPS.validate_python(sent.args_with(landed, key))
+            return performed(sent.step, op, fact_of(credit, generation, sent.step))
+
+        return send
+
+    def leg(planned: Planned) -> Leg:
+        act = sending(planned.act)
+        undo = None if planned.undo is None else sending(planned.undo)
+        return Leg(planned.name, planned.kind, lambda attempt, landed: act(landed), undo)
+
+    return [leg(planned) for planned in plan]
 
 
 def _answer(generation: int, ending: dict[str, Any]) -> CreditPosted | Unposted | None:
@@ -179,16 +261,17 @@ def holder(credit: Credit, executor: str) -> Effect[InFlight | None]:
     return InFlight(generation=generation, executor=str(held["executor"]))
 
 
-def posted(
-    credit: Credit, day: str, *, executor: str
-) -> Effect[CreditPosted | Unposted | InFlight]:
-    """Post `credit` dated `day` as `executor`: the memo of the generation that completed, a new
-    generation's saga after the last one compensated, or `InFlight` while another executor holds
-    the open generation. A generation's executor claims it before its saga runs, so no two
-    executors run one generation's legs, and the one that claimed it resumes it under its keys."""
+def posted(credit: Credit, *, executor: str) -> Effect[CreditPosted | Unposted | InFlight]:
+    """Post `credit` as `executor`, by the plan its row approved: the memo of the generation that
+    completed, a new generation's saga after the last one compensated, or `InFlight` while another
+    executor holds the open generation. A generation's executor claims it before its saga runs, so
+    no two executors run one generation's legs, and the one that claimed it resumes it under its
+    keys."""
+    row = yield from _admission(credit)
     generation, done = yield from _earliest_open(credit)
     if done is not None:
         return done
+    plan = _approved(row, credit)
     held = yield from claim_ledger(
         LedgerRow(
             event_id=generation_of(credit, generation),
@@ -202,7 +285,7 @@ def posted(
         ending = yield from read_ledger(ended_of(credit, generation))
         answered = None if ending is None else _answer(generation, ending)
         return InFlight(generation=generation, executor=holder) if answered is None else answered
-    run = saga(_legs(credit, generation, day))
+    run = saga(_legs(plan, credit, generation))
     outcome: Ended = yield from scoped(
         compose_key(t"credit-posting:gen={Index(generation):default=0}"), run
     )
@@ -235,13 +318,18 @@ __all__ = [
     "GENERATION",
     "MEMO",
     "POSTED",
+    "REVERSE",
+    "UNAPPLY",
     "CreditPosted",
     "InFlight",
+    "Unadmitted",
     "Unposted",
     "UnreadablePosting",
+    "admitting",
     "ended_of",
     "fact_of",
     "generation_of",
     "holder",
+    "plan_of",
     "posted",
 ]

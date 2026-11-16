@@ -274,27 +274,28 @@ short of its invoice is an exception, and goes through these stages:
 | engage | an outside critic reviews the proposal; what the models decide is evidence for the approver |
 | authorize | the contract computes the credit, and a `govern` policy parks it until a ruler within their mandate, other than its proposer, approves it; the ruling names the digest of the terms |
 | act | the credit memo is posted and applied through an ERP port; a posting that is undone is posted again in the next generation |
-| supervise | a collector task watches the obligation, offers it up a ladder of offices when it falls overdue, and asks a write-off of its own mandate |
+| supervise | a collector task watches the obligation from before the credit's approval, offers it up a ladder of offices when it falls overdue, and asks a write-off of its own mandate, none while a filing's settlement is open, kept only when its memo matches what is owed; the invoice's next settlement replaces a collector that ended while the obligation is unsettled |
 | settle the books | `firm`, a `fixpoint`, repeats the settlement over every open case until two passes agree, and reports what stays open and why |
 
 `uv run python -m examples.agent_firm sla-cap` settles one case through the first six stages and
-enqueues its collector, which runs on a worker over a database kept past the command; `--odoo`
+enqueues its collector in a temporary database the command deletes as it returns (`settle(config,
+kept_in=...)` keeps it for a worker); `--odoo`
 settles it on Odoo Community after `just odoo-up`; `tests/test_agent_firm_fixpoint.py`
-runs the firm over the books. The decisions are [ADR-0027](docs/adr/0027-the-firm-settles-to-a-fixpoint.md) (the fixpoint),
-[ADR-0028](docs/adr/0028-an-approval-binds-its-effect.md) (what an approval binds) and
-[ADR-0029](docs/adr/0029-the-firm-settles-through-settle-cash.md) (the settlement); the controls and the tests that hold each one are in
+runs the firm over the books. The decisions are [ADR-0027](docs/adr/0027-how-the-firm-settles.md): the settlement, what an
+approval binds and the fixpoint; the controls and the tests that hold each one are in
 [`wiki/concepts/agent-firm.md`](wiki/concepts/agent-firm.md).
 
 A settlement is a record of its own, so every pass reads where it stands: it ends settled, already
 granted, exhausted, denied by its mandate, stopped when the models give no usable decision, or
-contended when other runs hold the period's credits past its retries; a posting another run holds
-leaves it in flight. The firm converges when two passes agree and no open case is one a later pass
-can move, naming the cases that stay open as its dissent; it answers unconverged when its pass
-budget runs out first.
+contended when other runs hold the period's credits past its retries, or unposted when its invoice
+was written off first; a posting another run holds leaves it in flight. The firm converges when two
+passes agree and no open case is one a later pass can move, naming the cases that stay open as its
+dissent; it answers unconverged when its pass budget runs out first.
 
 ```mermaid
 flowchart TD
     apply["apply the $70,000 payment"] --> owed["record the $30,000 still owed as an obligation"]
+    owed --> collect["a collector is enqueued to supervise it;<br/>no write-off while the credit waits on its ruling"]
     owed --> explain["explain: a model proposes a credit"]
     explain --> critique["critique: the critic reviews it against the contract"]
     critique --> computed["the contract computes the $12,000 credit;<br/>the models' decision is evidence"]
@@ -302,7 +303,7 @@ flowchart TD
     gate -- denied --> open["denied: the case stays open"]
     gate -- approved --> memo["post and apply the $12,000 credit memo"]
     memo --> settled(["settled: $18,000 owed"])
-    settled --> collect["a collector is enqueued to supervise the $18,000"]
+    settled --> successor["a collector that ended is replaced, to supervise the $18,000"]
     memo -- undone --> again["posted again in the next generation"]
 ```
 
@@ -347,14 +348,14 @@ the approval's digest, the hash of the credit row it approves, for reading:
 <!-- output: examples/configured_firm.py#command -->
 ```text
 $ python -m examples.agent_firm sla-cap
-asked:     1. [approve-sla-credit] approve this service credit? {'invoice': 'INV-BOB-2026-09', 'period': 'sep-2026', 'amount': '1200000', 'recipient': 'acct:bob-operating', 'revision': '1', 'decided': '1200000', 'cites': 'MSA-BOB', 'proposer': 'ar-clerk'}
+asked:     1. [approve-sla-credit] approve this service credit? {'invoice': 'INV-BOB-2026-09', 'period': 'sep-2026', 'amount': '1200000', 'recipient': 'acct:bob-operating', 'revision': '1', 'decided': '1200000', 'cites': 'MSA-BOB', 'dated': '2026-09-28', 'plan': 'sha256-…', 'proposer': 'ar-clerk'}
 approved:  govern:firm,with-critic;ledger;credit:bob,api,sep-2026,rev=1 sha256-… by controller
 result:    settled credited 12000.00 owed 18000.00 held by accounts-receivable
 entry:     invoice 100000.00
 entry:     payment 70000.00
 entry:     credit-memo 12000.00
 owed:      18000.00 on INV-BOB-2026-09
-calls:     {'knowledge': 1, 'claimant': 1, 'erp': 6, 'llm': 1, 'critic': 1, 'spawn': 1}
+calls:     {'knowledge': 1, 'claimant': 3, 'erp': 6, 'spawn': 2, 'llm': 1, 'critic': 1, 'task-state': 1}
 ```
 <!-- /output -->
 
@@ -411,33 +412,60 @@ graph TD
   n9(["ledger-read obligation:INV-BOB-2026-09#2"])
   n10(["ledger-read obligation:INV-BOB-2026-09"])
   n11["tool:statement#2"]
-  n12["llm:explain"]
-  n13["llm:engage"]
-  n14[("settlement-decision")]
-  n15(["ledger-read credit:bob"])
-  n16[("claim:bob")]
-  n17(["ledger-read credit:bob"])
-  n18[("approval-asked:firm")]
-  n19[("approval-ruled:firm")]
-  n20[("credit:bob")]
-  n21(["ledger-read sla-posted:bob"])
-  n22[("sla-generation:bob")]
-  n23["tool:post-credit"]
-  n24["tool:apply-credit"]
-  n25[("sla-posted:bob")]
-  n26(["ledger-read obligation:INV-BOB-2026-09#3"])
-  n27(["ledger-read obligation:INV-BOB-2026-09"])
-  n28["tool:statement#3"]
-  n29[("obligation:INV-BOB-2026-09")]
-  n30(["ledger-read obligation:INV-BOB-2026-09#4"])
+  n12[("dispute:INV-BOB-2026-09")]
+  n13(["ledger-read obligation:INV-BOB-2026-09#3"])
+  n14(["ledger-read obligation:INV-BOB-2026-09"])
+  n15(["ledger-read obligation-supervised:INV-BOB-2026-09"])
+  n16["tool:claimant#2"]
+  n17[("obligation-supervisor:INV-BOB-2026-09")]
+  n18["spawn:collect"]
+  n19[("obligation-supervised:INV-BOB-2026-09")]
+  n20["llm:explain"]
+  n21["llm:engage"]
+  n22[("settlement-decision")]
+  n23(["ledger-read credit:bob"])
+  n24[("claim:bob")]
+  n25(["ledger-read credit:bob"])
+  n26[("approval-asked:firm")]
+  n27[("approval-ruled:firm")]
+  n28[("credit:bob")]
+  n29(["ledger-read obligation:INV-BOB-2026-09#4"])
+  n30(["ledger-read obligation:INV-BOB-2026-09"])
   n31(["ledger-read obligation:INV-BOB-2026-09"])
   n32(["ledger-read obligation:INV-BOB-2026-09"])
-  n33(["ledger-read obligation-supervised:INV-BOB-2026-09"])
-  n34[("obligation-supervisor:INV-BOB-2026-09")]
-  n35["spawn:collect"]
-  n36[("obligation-supervised:INV-BOB-2026-09")]
-  n37[("settlement-attempt-ended")]
-  n38[("settlement-ended")]
+  n33(["ledger-read obligation:INV-BOB-2026-09"])
+  n34(["ledger-read obligation:INV-BOB-2026-09"])
+  n35(["ledger-read credit:bob"])
+  n36(["ledger-read sla-posted:bob"])
+  n37[("sla-generation:bob")]
+  n38["tool:post-credit"]
+  n39["tool:apply-credit"]
+  n40[("sla-posted:bob")]
+  n41(["ledger-read obligation:INV-BOB-2026-09#5"])
+  n42(["ledger-read obligation:INV-BOB-2026-09"])
+  n43(["ledger-read obligation:INV-BOB-2026-09"])
+  n44(["ledger-read obligation:INV-BOB-2026-09"])
+  n45(["ledger-read obligation:INV-BOB-2026-09"])
+  n46(["ledger-read obligation:INV-BOB-2026-09"])
+  n47["tool:statement#3"]
+  n48[("obligation:INV-BOB-2026-09")]
+  n49[("dispute-resolved")]
+  n50(["ledger-read obligation:INV-BOB-2026-09#6"])
+  n51(["ledger-read obligation:INV-BOB-2026-09"])
+  n52(["ledger-read obligation:INV-BOB-2026-09"])
+  n53(["ledger-read obligation:INV-BOB-2026-09"])
+  n54(["ledger-read obligation:INV-BOB-2026-09"])
+  n55(["ledger-read obligation:INV-BOB-2026-09"])
+  n56(["ledger-read obligation:INV-BOB-2026-09"])
+  n57(["ledger-read obligation-supervised:INV-BOB-2026-09#2"])
+  n58(["ledger-read obligation-supervised:INV-BOB-2026-09"])
+  n59["tool:task-state"]
+  n60["tool:claimant#3"]
+  n61[("obligation-supervisor:INV-BOB-2026-09")]
+  n62["spawn:collect#2"]
+  n63[("obligation-supervised:INV-BOB-2026-09")]
+  n64[("settlement-attempt-ended")]
+  n65[("settlement-ended")]
   n0 --> n1
   n1 --> n2
   n2 --> n3
@@ -476,8 +504,35 @@ graph TD
   n35 --> n36
   n36 --> n37
   n37 --> n38
+  n38 --> n39
+  n39 --> n40
+  n40 --> n41
+  n41 --> n42
+  n42 --> n43
+  n43 --> n44
+  n44 --> n45
+  n45 --> n46
+  n46 --> n47
+  n47 --> n48
+  n48 --> n49
+  n49 --> n50
+  n50 --> n51
+  n51 --> n52
+  n52 --> n53
+  n53 --> n54
+  n54 --> n55
+  n55 --> n56
+  n56 --> n57
+  n57 --> n58
+  n58 --> n59
+  n59 --> n60
+  n60 --> n61
+  n61 --> n62
+  n62 --> n63
+  n63 --> n64
+  n64 --> n65
   classDef critic stroke-width:3px,stroke-dasharray:4 2
-  class n13 critic
+  class n21 critic
 ```
 <!-- /output -->
 

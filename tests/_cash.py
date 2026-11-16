@@ -27,7 +27,7 @@ from effective.parked import answer
 from effective.viewing import ViewingCtx
 from examples.agent_firm.__main__ import CONTROLLER, PROPOSER
 from examples.agent_firm.ar import Round
-from examples.agent_firm.assembly import GATE, Policies
+from examples.agent_firm.assembly import GATE, Policies, task_state
 from examples.agent_firm.assembly import gate as firm_gate
 from examples.agent_firm.cases import Case
 from examples.agent_firm.engage import CritiqueWire, Proposal
@@ -38,7 +38,7 @@ from examples.agent_firm.manifest import Manifest
 from examples.agent_firm.paper import AS_CLAIMED
 from examples.agent_firm.qtc.collect import Supervision, write_off_mandate
 from examples.agent_firm.resolve import ASKED, RULED, announced, bindings, ruled
-from examples.agent_firm.settle import Settlement
+from examples.agent_firm.settle import TASK_STATE, Settlement
 from examples.agent_firm.sla.authority import APPROVE_CREDIT, credit_mandate, positive
 from examples.agent_firm.sla.claim import CREDIT
 from examples.agent_firm.world import World
@@ -172,7 +172,10 @@ def world(
         llm=proposer or proposed(),
         critic=lambda op: (CritiqueWire.model_validate(next(queued, CAPPED)), Usage()),
         critiques=frozenset({CritiqueWire}),
-        operations={SPAWN_TOOL: spawn_tool(backend.spawner)},
+        operations={
+            SPAWN_TOOL: spawn_tool(backend.spawner),
+            TASK_STATE: task_state(backend.engine),
+        },
     )
 
 
@@ -339,7 +342,10 @@ def briefed(
             llm=proposer,
             critic=critic,
             critiques=frozenset({CritiqueWire}),
-            operations={SPAWN_TOOL: spawn_tool(backend.spawner)},
+            operations={
+                SPAWN_TOOL: spawn_tool(backend.spawner),
+                TASK_STATE: task_state(backend.engine),
+            },
             **more,
         )
     )

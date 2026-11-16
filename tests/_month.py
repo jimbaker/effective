@@ -181,6 +181,7 @@ class Month:
             return nullcontext(SqliteLedger(self.app.conn, run, self.app.write_lock))
 
         gate = register(self.app, ledger, self.world, POLICIES, self.layers)
+        self.registered = lambda: register(self.app, ledger, self.world, POLICIES, self.layers)
 
         def task(params: dict[str, Any], ctx: Any) -> Any:
             ledger = SqliteLedger(self.app.conn, str(ctx.task_id), self.app.write_lock)
@@ -193,6 +194,10 @@ class Month:
         self.gate = gate
         self.app.register_task("settle")(task)
         self.app.register_task("inline")(lambda params, ctx: None)
+
+    def collected(self) -> None:
+        """Register the firm's own collector again, after a test registered another."""
+        self.registered()
 
     def issue(self, invoice: Billed) -> None:
         self.erp.perform(
