@@ -5,7 +5,7 @@
 // modeling the concurrent branches as a `Multiset` — confluence definitional, the N!
 // orderings collapsed to one theorem. It also exhibits the Model-S counterexample as a
 // decidable fact (`shared_gate_order_dependent`) and the "lock is not enough" coincidence
-// (`shared_total_coincides_but_trip_differs`, axiom-free).
+// (`shared_lock_insufficient`, axiom-free).
 //
 // This model is the §8.3 OPERATIONAL cross-check: that the divergence is reachable in the
 // step relation under NONDETERMINISTIC scheduling — a scheduler actually produces it — not a
@@ -39,7 +39,7 @@ module budget_confluence {
 
   // TOGGLE (the gather.qnt `handlerFixed` idiom): the accrual model under test.
   //  false = Model B: each branch gates against its OWN budget — confluent. The gate below
-  //          HOLDS (Apalache confirms operationally what Lean proves for all inputs).
+  //          HOLDS (TLC confirms operationally what Lean proves for all inputs).
   //  true  = Model S: one shared meter, gated mid-fold. Flip and `verify --invariant=confluent`
   //          returns the [a1,a2,b1] schedule with executed {10,11} != {10,20} — the operational
   //          witness of Effective.Budget.shared_gate_order_dependent. NOTE the model is atomic
