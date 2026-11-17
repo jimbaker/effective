@@ -25,7 +25,9 @@ class World:
     """What the firm's ops reach, as functions, metered: the ERP port behind the `erp` tool, the
     snapshots of its knowledge behind the `knowledge` tool, the firm's model `llm`, an outside
     `critic` that answers every ask whose schema is in `critiques`, a judge, the `claimant` tool,
-    which answers with the idempotency key minted for its call, and any other tool by name.
+    which answers with the idempotency key minted for its call, the customer's channel `notify`,
+    which records each notice it is sent in `sent` and answers it sent unless `tools` names a
+    channel of its own, and any other tool by name.
     `price` is the dollar cost of one call of each kind, so a run's spend is a function of what it
     asked.
 
@@ -60,6 +62,8 @@ class World:
     """Each model ask, the firm's and the critic's, by the schema it answers."""
     answered: dict[str, Any] = field(default_factory=dict)
     """Each keyed tool call's answer, by its idempotency key."""
+    sent: list[dict[str, Any]] = field(default_factory=list)
+    """Each notice the built-in channel sent, in order, once per delivery key."""
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def _model(self, op: AskLLM[Any]) -> tuple[Any, Usage]:
@@ -88,6 +92,11 @@ class World:
                 case "erp", str(key):
                     performed = self.erp.perform(OPS.validate_python(op.args), key)
                     return performed.model_dump(mode="json")
+                case "notify", str(key) if "notify" not in self.tools:
+                    if key not in self.answered:
+                        self.sent.append(dict(op.args))
+                        self.answered[key] = {"ok": True}
+                    return self.answered[key]
                 case name, None:
                     return self.tools[name](op.args)
                 case name, str(key):

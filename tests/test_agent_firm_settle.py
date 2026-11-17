@@ -208,7 +208,7 @@ def test_a_filing_of_nothing_is_refused_before_anyone_is_asked(month):
     assert [p for p in month.app.parked() if p.task_id == task] == []
 
 
-def test_erins_deal_paid_in_full_is_discharged_and_needs_no_supervisor(month):
+def test_erins_deal_paid_in_full_is_discharged_and_its_collector_only_sends_the_notice(month):
     erin = Billed(
         id="INV-ERIN-2026-09", issued=date(2026, 9, 1), due=date(2026, 10, 1), amount=5_000_000
     )
@@ -221,7 +221,12 @@ def test_erins_deal_paid_in_full_is_discharged_and_needs_no_supervisor(month):
         month.result(month.settle(PaidInFull(invoice=erin, remittance=paid)))
     )
     assert settled.balances.model_dump() == {"applied": 5_000_000, "unapplied": 0, "open": 0}
-    assert (settled.obligation.state, settled.collector) == (State.DISCHARGED, None)
+    assert settled.obligation.state == State.DISCHARGED
+    assert settled.collector is not None
+    assert month.app.run_until_result(UUID(settled.collector)).state == "completed"
+    assert [sent["content"] for sent in month.world.sent] == [
+        {"result": "settled", "credited": None, "discount": 0, "earlier": [], "open": 0}
+    ]
 
 
 @pytest.mark.parametrize(

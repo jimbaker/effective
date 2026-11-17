@@ -30,6 +30,10 @@ It runs in this order:
 |              | attempt returns; one that ended (completed, exhausted, stopped by a       |
 |              | dispute, or failed) is replaced by a successor while the obligation is    |
 |              | unsettled                                                                 |
+| notice       | the attempt that ends the settlement logs its notice (how it ended, the   |
+|              | credit posted, what the invoice still owes) before its ending, and hands  |
+|              | it to the episode's collector, spawning one when none will read it,       |
+|              | whether or not the obligation is settled (`qtc.notices`)                  |
 | dispute      | a filing's attempt opens the settlement's dispute on the invoice before   |
 |              | it can park, and the attempt that ends the settlement resolves it, so a   |
 |              | credit left unposted holds every write-off until it posts                 |
@@ -72,6 +76,7 @@ from effective.govern import Refusal, Unbound
 from effective.govern import Refused as Governed
 from effective.handlers.base import content_digest
 from effective.keys import Index, Key, Name, Subject, compose_key
+from effective.keys.grammar import Atom, Coordinate, Term
 from effective.ops import LedgerRow, Minted, Named
 from effective.spawning import spawn_child
 
@@ -91,7 +96,7 @@ from .erp.port import (
     Unapplied,
     Unapply,
 )
-from .qtc import disputes
+from .qtc import disputes, notices
 from .qtc.collect import DISPUTED, STRANDED, SUPERSEDED, Collected, FractionalCents, Supervision
 from .qtc.events import Remittance, statement_evidence
 from .qtc.obligation import (
@@ -114,6 +119,8 @@ AR = "accounts-receivable"
 
 SUPERVISOR, SUPERVISED = "obligation-supervisor", "obligation-supervised"
 """The ledger kinds of who spawns an obligation's supervisor, and of the task it spawned."""
+TAKEOVER = "obligation-supervisor-takeover"
+"""The ledger kind of a claim taken over from a settlement that ended without spawning under it."""
 OPENED, ATTEMPT, DECISION = "settlement-opened", "settlement-attempt", "settlement-decision"
 ATTEMPT_ENDED, ENDED = "settlement-attempt-ended", "settlement-ended"
 """The ledger kinds of a settlement's records: its opening, each attempt, the attempt's decision
@@ -664,6 +671,7 @@ class CollectorEnding(StrEnum):
     | `superseded`| stopped at a revision of a later episode              |
     | `failed`    | failed or was cancelled on its engine                 |
     | `replaced`  | had a successor spawned in its place                  |
+    | `closed`    | closed its notices before a notice handed to it       |
     """
 
     COMPLETED = "completed"
@@ -673,6 +681,7 @@ class CollectorEnding(StrEnum):
     SUPERSEDED = "superseded"
     FAILED = "failed"
     REPLACED = "replaced"
+    CLOSED = "closed"
 
 
 def _supervisor_key(obligation: str, episode: Index, successor: int) -> Key:
@@ -687,6 +696,42 @@ def _supervised_key(obligation: str, episode: Index, successor: int) -> Key:
         t"obligation-supervised:{Subject(obligation)},episode={episode:default=0},"
         t"successor={Index(successor):default=0}"
     )
+
+
+def _takeover_key(obligation: str, episode: Index, successor: int, generation: int) -> Key:
+    return compose_key(
+        t"obligation-supervisor-takeover:{Subject(obligation)},episode={episode:default=0},"
+        t"successor={Index(successor):default=0},generation={Index(generation):default=0}"
+    )
+
+
+def _claiming_task(token: str) -> str | None:
+    """The task a claim's token was minted in: a minted key names its task first
+    (`idempotency_key_for`), and a claim with any other token names none."""
+    if not token.startswith("idempotency:"):
+        return None
+    match Key.parse(token).structure().terms[:1]:
+        case [Term(tag="idempotency", coordinates=[Coordinate(atoms=[Atom(text=task)])])]:
+            return task
+        case _:
+            return None
+
+
+def _abandoned(held: dict[str, Any], supervised: Key) -> Effect[bool]:
+    """Whether the collector claim `held` was abandoned: the task that claimed it has ended on its
+    engine and recorded no collector under it. A task that failed or was cancelled has any ledger
+    write it still had in flight refused by the engine's fence, and one that completed ran to its
+    end, so none records one later. A collector the ended task spawned and did not record can run
+    beside the one a takeover spawns; the notices' delivery keys keep each notice sent once."""
+    task = _claiming_task(str(held.get("token", "")))
+    if task is None:
+        return False
+    call = CallTool(name=TASK_STATE, args={"task": task}, result_schema=dict)
+    match (yield from step(TASK_STATE, call)):
+        case {"state": "completed" | "failed" | "cancelled"}:
+            return (yield from read_ledger(supervised)) is None
+        case _:
+            return False
 
 
 def _supervised(obligation: str) -> Effect[tuple[Index, int, dict[str, Any] | None]]:
@@ -741,23 +786,35 @@ back when the collector that began it ended."""
 
 
 def _supervisor(
-    obligation: Obligation, invoice: Billed, settlement: Settlement
+    obligation: Obligation,
+    invoice: Billed,
+    settlement: Settlement,
+    handed: notices.Told | None = None,
 ) -> Effect[str | None]:
     """The task supervising the obligation's current episode: spawned by the first call that
-    finds the episode unsettled with no collector running, which replaces an ended one, and read
-    back by every later one while it runs. The spawn is claimed with a token minted for this
-    call, so of two calls by one executor, two gather branches say, exactly one spawns."""
+    finds the episode unsettled, or holding a notice `handed` to it, with no collector that will
+    read it, and read back by every later one while it runs. A collector that ended, or that
+    closed the notice log before the notice handed, is replaced. The spawn is claimed with a
+    token minted for this call, so of two calls by one executor, two gather branches say,
+    exactly one spawns."""
     episode, successor, latest = yield from _supervised(obligation.id)
     replaces: dict[str, str] = {}
+    owes = obligation.state in UNSETTLED or handed is not None
     if latest is not None:
         ended = yield from _ending(latest)
+        if (
+            ended is None
+            and handed is not None
+            and (int(episode), successor) in handed.closed_before
+        ):
+            ended = CollectorEnding.CLOSED
         if ended is None:
             return str(latest["task"])
-        if obligation.state not in UNSETTLED:
+        if not owes:
             return None
         successor += 1
         replaces = {"replaces": str(latest["task"]), "ended": str(ended)}
-    elif obligation.state not in UNSETTLED:
+    elif not owes:
         return None
     token = yield from step(
         CLAIMANT, CallTool(name=CLAIMANT, args={}, result_schema=str), idempotency_key=Minted()
@@ -771,8 +828,24 @@ def _supervisor(
             token=token,
         )
     )
-    if held.get("token") != token:
-        return None
+    supervised = _supervised_key(obligation.id, episode, successor)
+    generation = 0
+    while held.get("token") != token:
+        # Each takeover is a claim of its own, numbered, so a takeover's holder that also ends
+        # without spawning is taken over in turn.
+        if not (yield from _abandoned(held, supervised)):
+            return None
+        held = yield from claim_ledger(
+            LedgerRow(
+                event_id=_takeover_key(obligation.id, episode, successor, generation),
+                kind=TAKEOVER,
+                obligation=obligation.id,
+                executor=settlement.executor,
+                token=token,
+                abandoned=str(held.get("token")),
+            )
+        )
+        generation += 1
     child = yield from spawn_child(
         "collect",
         "collect",
@@ -782,6 +855,7 @@ def _supervisor(
             "remitted": settlement.remitted,
             "supervision": settlement.supervision.model_dump(mode="json"),
             "episode": int(episode),
+            "number": successor,
         },
     )
     yield from claim_ledger(
@@ -908,10 +982,12 @@ def _held_posting(
     return None if holding is None else (credit, holding)
 
 
-def _ended(request: Request, row: dict[str, Any]) -> Effect[Result]:
+def _ended(request: Request, settlement: Settlement, row: dict[str, Any]) -> Effect[Result]:
     """The settlement's canonical ending, `row` or the ending another run claimed first, with its
     obligation and that obligation's supervisor as they stand now: the ending row keeps them as
-    they stood when the settlement ended, and collection goes on after it."""
+    they stood when the settlement ended, and collection goes on after it. A settlement whose
+    logged notice has no collector to read it hands the notice again, which takes over a
+    collector claim another settlement abandoned."""
     held = yield from claim_ledger(LedgerRow(event_id=_ended_key(request), kind=ENDED, result=row))
     ended = RESULT.validate_python(held["result"])
     if not isinstance(ended, Ended):
@@ -920,6 +996,10 @@ def _ended(request: Request, row: dict[str, Any]) -> Effect[Result]:
     if obligation is None:
         return ended
     collector = yield from _collector(obligation)
+    if collector is None:
+        handed = yield from notices.found(obligation.id, _identity(request).stored())
+        if handed is not None:
+            collector = yield from _supervisor(obligation, request.invoice, settlement, handed)
     return ended.model_copy(update={"obligation": obligation, "collector": collector})
 
 
@@ -986,7 +1066,7 @@ def settle_cash(
     request, settlement = yield from _opened(request, settlement)
     n, before = yield from _current(request)
     if before is not None and before["result"].get("final"):
-        return (yield from _ended(request, before["result"]))
+        return (yield from _ended(request, settlement, before["result"]))
     token = yield from step(
         CLAIMANT, CallTool(name=CLAIMANT, args={}, result_schema=str), idempotency_key=Minted()
     )
@@ -1035,7 +1115,15 @@ def settle_cash(
     obligation, owed = yield from _owed(invoice, result, settlement.attempts)
     if isinstance(request, SlaFiling) and final:
         yield from disputes.resolved(resolution)
-    collector = yield from _supervisor(obligation, invoice, settlement)
+    handed = None
+    if final:
+        handed = yield from notices.told(
+            obligation.id,
+            notices.NOTICE,
+            _identity(request).stored(),
+            (yield from _notice(request, n, fields, owed)),
+        )
+    collector = yield from _supervisor(obligation, invoice, settlement, handed)
     balances = Balances(applied=applied, unapplied=unapplied, open=owed)
     answered = RESULT.validate_python(
         fields
@@ -1052,8 +1140,50 @@ def settle_cash(
         LedgerRow(event_id=_attempt_ended_key(request, n), kind=ATTEMPT_ENDED, result=row)
     )
     if final:
-        return (yield from _ended(request, row))
+        return (yield from _ended(request, settlement, row))
     return answered
+
+
+def _notice(
+    request: Request, n: int, fields: dict[str, Any], owed: Cents
+) -> Effect[dict[str, Any]]:
+    """What a settlement tells its customer, frozen as its notice, from its ending attempt `n`'s
+    `fields`:
+
+    | field      | holds                                                                  |
+    |------------|------------------------------------------------------------------------|
+    | `result`   | how the settlement ended                                               |
+    | `credited` | its own credit, when it posted; `None` otherwise                       |
+    | `discount` | the discount it applied, in cents                                      |
+    | `earlier`  | each earlier settlement's credit it posted, in any of its attempts     |
+    | `open`     | what the invoice still owes                                            |
+    """
+    match fields:
+        case {"result": "settled", "credit": chain.Credit() | dict() as own}:
+            credited: Cents | None = chain.Credit.model_validate(own).amount
+        case _:
+            credited = None
+    rows = [fields]
+    for k in range(n):
+        ended = yield from read_ledger(_attempt_ended_key(request, k))
+        if ended is not None:
+            rows.append(ended["result"])
+    posted: dict[tuple[str, str, str, int], Cents] = {}
+    for row in rows:
+        for earlier in EARLIER.validate_python(row.get("earlier", ())):
+            if earlier.memo is not None:
+                credit = earlier.credit
+                posted[(credit.customer, credit.service, credit.period, credit.revision)] = (
+                    credit.amount
+                )
+    discount = int(fields.get("discount", 0)) if fields["result"] == "settled" else 0
+    return {
+        "result": str(fields["result"]),
+        "credited": credited,
+        "discount": discount,
+        "earlier": sorted(posted.values()),
+        "open": owed,
+    }
 
 
 class Untermed(ValueError):
@@ -1120,5 +1250,6 @@ def request_of(case: Case, claimant: str) -> Request:
 
 
 RESULT: TypeAdapter[Result] = TypeAdapter(Result)
+EARLIER: TypeAdapter[tuple[EarlierPosting, ...]] = TypeAdapter(tuple[EarlierPosting, ...])
 REQUEST: TypeAdapter[Request] = TypeAdapter(Request)
 DECIDED: TypeAdapter[Decided | Undecided] = TypeAdapter(Decided | Undecided)

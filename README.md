@@ -450,39 +450,42 @@ graph TD
   n47["tool:statement#3"]
   n48[("obligation:INV-BOB-2026-09")]
   n49[("dispute-resolved")]
-  n50(["ledger-read obligation:INV-BOB-2026-09#6"])
-  n51(["ledger-read obligation:INV-BOB-2026-09"])
-  n52(["ledger-read obligation:INV-BOB-2026-09"])
-  n53(["ledger-read obligation:INV-BOB-2026-09"])
+  n50(["ledger-read notice:INV-BOB-2026-09"])
+  n51(["ledger-read notice:INV-BOB-2026-09"])
+  n52[("notice:INV-BOB-2026-09")]
+  n53(["ledger-read obligation:INV-BOB-2026-09#6"])
   n54(["ledger-read obligation:INV-BOB-2026-09"])
   n55(["ledger-read obligation:INV-BOB-2026-09"])
   n56(["ledger-read obligation:INV-BOB-2026-09"])
-  n57(["ledger-read obligation-supervised:INV-BOB-2026-09#2"])
-  n58(["ledger-read obligation-supervised:INV-BOB-2026-09"])
-  n59["tool:task-state"]
-  n60["tool:claimant#3"]
-  n61[("obligation-supervisor:INV-BOB-2026-09")]
-  n62["spawn:collect#2"]
-  n63[("obligation-supervised:INV-BOB-2026-09")]
-  n64[("settlement-attempt-ended")]
-  n65[("settlement-ended")]
-  n66(["ledger-read obligation:INV-BOB-2026-09#7"])
-  n67(["ledger-read obligation:INV-BOB-2026-09"])
-  n68(["ledger-read obligation:INV-BOB-2026-09"])
-  n69(["ledger-read obligation:INV-BOB-2026-09"])
+  n57(["ledger-read obligation:INV-BOB-2026-09"])
+  n58(["ledger-read obligation:INV-BOB-2026-09"])
+  n59(["ledger-read obligation:INV-BOB-2026-09"])
+  n60(["ledger-read obligation-supervised:INV-BOB-2026-09#2"])
+  n61(["ledger-read obligation-supervised:INV-BOB-2026-09"])
+  n62["tool:task-state"]
+  n63["tool:claimant#3"]
+  n64[("obligation-supervisor:INV-BOB-2026-09")]
+  n65["spawn:collect#2"]
+  n66[("obligation-supervised:INV-BOB-2026-09")]
+  n67[("settlement-attempt-ended")]
+  n68[("settlement-ended")]
+  n69(["ledger-read obligation:INV-BOB-2026-09#7"])
   n70(["ledger-read obligation:INV-BOB-2026-09"])
   n71(["ledger-read obligation:INV-BOB-2026-09"])
   n72(["ledger-read obligation:INV-BOB-2026-09"])
-  n73(["ledger-read obligation:INV-BOB-2026-09#8"])
+  n73(["ledger-read obligation:INV-BOB-2026-09"])
   n74(["ledger-read obligation:INV-BOB-2026-09"])
   n75(["ledger-read obligation:INV-BOB-2026-09"])
-  n76(["ledger-read obligation:INV-BOB-2026-09"])
+  n76(["ledger-read obligation:INV-BOB-2026-09#8"])
   n77(["ledger-read obligation:INV-BOB-2026-09"])
   n78(["ledger-read obligation:INV-BOB-2026-09"])
   n79(["ledger-read obligation:INV-BOB-2026-09"])
-  n80(["ledger-read obligation-supervised:INV-BOB-2026-09#3"])
-  n81(["ledger-read obligation-supervised:INV-BOB-2026-09"])
-  n82(["ledger-read obligation-supervised:INV-BOB-2026-09"])
+  n80(["ledger-read obligation:INV-BOB-2026-09"])
+  n81(["ledger-read obligation:INV-BOB-2026-09"])
+  n82(["ledger-read obligation:INV-BOB-2026-09"])
+  n83(["ledger-read obligation-supervised:INV-BOB-2026-09#3"])
+  n84(["ledger-read obligation-supervised:INV-BOB-2026-09"])
+  n85(["ledger-read obligation-supervised:INV-BOB-2026-09"])
   n0 --> n1
   n1 --> n2
   n2 --> n3
@@ -565,6 +568,9 @@ graph TD
   n79 --> n80
   n80 --> n81
   n81 --> n82
+  n82 --> n83
+  n83 --> n84
+  n84 --> n85
   classDef critic stroke-width:3px,stroke-dasharray:4 2
   class n21 critic
 ```

@@ -44,6 +44,12 @@ Each supervisor watches the episode of its obligation it was spawned for, and st
 once it reads a revision of another: the obligation reopened, and that episode's supervisor
 answers for it.
 
+Each watch first delivers what the obligation's log tells the customer (`qtc.notices`): the notices
+settlements handed it and its own reminders. A watch that finds the due date passed reads the
+obligation's latest revision and, when no other writer moved it and no dispute is open on the
+invoice, reminds the customer of what it owes, once per amount owed and due date. As it ends, the
+supervisor delivers the log once more and closes it.
+
 `Collected(settled=True)` is a settled obligation. `settled=False` is the watch budget spent with
 the obligation still open, or the supervisor stopped `disputed`, `stranded` or `superseded`, which
 a later supervisor, or a person, has to take up.
@@ -80,6 +86,7 @@ from ..erp.port import Refused as Declined
 from ..mandate import mandate
 from ..saga import Landed, Outcome, Rejected
 from ..sla.contract import Cents, amount
+from . import notices
 from .disputes import unresolved
 from .events import OfferAnswer, Remittance, midnight, offer_event, remit_event, world_event_until
 from .events import statement_evidence as evidence_of
@@ -128,6 +135,8 @@ class Supervision(BaseModel):
     """How long an office has to accept an obligation offered to it."""
     watches: Annotated[int, Field(ge=1)]
     """How many watches one supervisor makes before it stops unsettled."""
+    deliveries: Annotated[int, Field(ge=1)] = 3
+    """How many times a notice is tried before it is left, unconfirmed, for a person."""
 
 
 class Watch(BaseModel):
@@ -215,28 +224,38 @@ def write_off_mandate(rulers: dict[str, Cents]) -> Policy:
 
 
 def collect(
-    id: str, invoice: str, remitted: int, supervision: Supervision, episode: int
+    id: str,
+    invoice: str,
+    remitted: int,
+    supervision: Supervision,
+    episode: int,
+    number: int = 0,
 ) -> Effect[Collected]:
     """Watch episode `episode` of obligation `id` on `invoice`, whose first `remitted` remittances
     the firm has read, until it is settled, the watch budget is spent, a dispute on the invoice
-    stops its write-off, or it reads a revision of another episode."""
+    stops its write-off, or it reads a revision of another episode; then deliver the obligation's
+    notices and close its log as the episode's collector `number` (`qtc.notices`)."""
     start = yield from head(id)
     if start is None:
         raise MissingObligation(id)
     watch = Watch(obligation=start, episode=episode, remitted=remitted).seeing(start)
     if watch.superseded:
-        return _collected(Converged(value=watch))
-    loop = partial(
-        fixpoint,
-        watch,
-        partial(_watched, invoice=invoice, supervision=supervision),
-        budget=supervision.watches,
-        converged=lambda _before, after: _stopped(after),
-    )
-    return _collected((yield from scoped(compose_key(t"collect:{Subject(id)}"), loop)))
+        ended: Converged[Watch] | Unconverged[Watch] = Converged(value=watch)
+    else:
+        loop = partial(
+            fixpoint,
+            watch,
+            partial(_watched, invoice=invoice, supervision=supervision),
+            budget=supervision.watches,
+            converged=lambda _before, after: _stopped(after),
+        )
+        ended = yield from scoped(compose_key(t"collect:{Subject(id)}"), loop)
+    yield from notices.closed(id, episode, number, supervision.deliveries)
+    return _collected(ended)
 
 
 def _watched(watch: Watch, invoice: str, supervision: Supervision) -> Effect[Watch]:
+    yield from notices.delivered(watch.obligation.id, supervision.deliveries)
     match watch.obligation.state:
         case State.OFFERED:
             return (yield from _offer(watch, supervision))
@@ -334,7 +353,25 @@ def _owed(watch: Watch, invoice: str, supervision: Supervision) -> Effect[Watch]
         case Arrived(payload=Remittance() as remittance):
             return (yield from _remitted(watch, invoice, remittance))
         case Expired():
-            pass
+            # Another writer may have moved the obligation while the watch waited; remind of
+            # what the latest revision owes, on the next watch, rather than of this one.
+            latest = yield from head(obligation.id)
+            if latest is not None and latest.revision != obligation.revision:
+                return watch.seeing(latest)
+            # A dispute open on the invoice holds the reminder, as it holds a write-off.
+            if not (yield from unresolved(invoice)):
+                yield from notices.told(
+                    obligation.id,
+                    notices.REMINDER,
+                    compose_key(
+                        t"reminder:{Index(obligation.owed)},{Index(obligation.due.toordinal())}"
+                    ).stored(),
+                    {
+                        "invoice": invoice,
+                        "owed": obligation.owed,
+                        "due": obligation.due.isoformat(),
+                    },
+                )
         case unreachable:
             assert_never(unreachable)
     next_up: str | None = above(supervision.ladder, obligation.office, watch.declined)

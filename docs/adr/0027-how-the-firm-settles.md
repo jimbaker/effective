@@ -2,7 +2,8 @@
 
 - **Date:** 2026-10-13 (the fixpoint), 2026-10-14 (an approval binds its effect), 2026-11-15
   (the firm settles through `settle_cash`, and the three records merged into this one; the
-  numbers 0028 and 0029 are retired).
+  numbers 0028 and 0029 are retired), 2026-11-16 (the notice log, its delivery bound, and who
+  replaces a collector when no settlement is coming, in §14).
 - **Status:** Accepted, 2026-11-15; built in part, as the table below says.
 - **Relates to:** [ADR-0025](0025-race-and-quorum.md) (the gather a pass's cases run in),
   [ADR-0018](0018-measured-spend-accrual.md) (the recorded format an answer is read under), the
@@ -15,16 +16,16 @@
 |---|---|
 | 1 | the firm's passes, the command line, the gaps example and the test month settle through `settle_cash`, their tasks registered under one gate (`assembly.py`); the round-based `resolve` stays for the knowledge, factors and interaction suites until §13 |
 | 2 to 6 | yes |
-| 7 | the settlement's records and attempts, and the posting plan's digest and date on the credit row; no notice row |
+| 7 | yes |
 | 8 | yes |
 | 9 | yes |
 | 10 | the credit's mandate and the positive-amount policy, the write-off's mandate on the collector, and the posting plan's digest and date on the credit row, checked before any leg (`sla.posting`) |
-| 11 | yes, but for the notice handoff |
-| 12 | for the settlement's dispositions; not the part that waits on a notice |
+| 11 | yes; the ending attempt logs and hands its notice before its ending row, so a pass finds no ended settlement whose notice is unlogged, and a notice handed while another settlement holds the collector's claim waits for that settlement's spawn, or for the claim's takeover once that settlement has ended without one (§14) |
+| 12 | yes, with §11's exception |
 | 13 | no |
-| 14 | the obligation's supervisor spawned before an attempt can park on its approval, a successor for one that ended, write-offs held while a filing's settlement is open, a write-off held by a revision of its own and kept only when its memo matched what was owed, a successor taking back a write-off its predecessor left under way, and a supervisor of an earlier episode stopping; not the notices |
+| 14 | the obligation's supervisor spawned before an attempt can park on its approval, a successor for one that ended, write-offs held while a filing's settlement is open, a write-off held by a revision of its own and kept only when its memo matched what was owed, a successor taking back a write-off its predecessor left under way, a supervisor of an earlier episode stopping, and the notices and reminders; a settlement that finds the supervisor claimed by another settlement, its task not yet recorded, ends naming no supervisor rather than staying in flight: its notice waits for the supervisor the claim's holder spawns, and once the holder's task ends with none spawned, the next settlement of the invoice, or the next call on this one, takes the claim over and spawns it, a takeover whose own holder ends without spawning being taken over in turn; a supervisor the ended settlement spawned and did not record can run beside the takeover's, and the delivery keys keep each notice sent once; not the recovery pass for an obligation no settlement is coming for |
 | 15 | yes |
-| 16 | the settlement, resolution, fixpoint and assembly suites, and the README, example, config and gaps tests on the command line's new route; the posting plan's tests; not the notices' or the decision score's tests, `gaps`'s setting that turns the entitlement off, or the round-based suites' controls still to port |
+| 16 | the settlement, resolution, fixpoint and assembly suites, and the README, example, config and gaps tests on the command line's new route; the posting plan's tests; the notices' tests (`tests/test_agent_firm_notices.py`); not the decision score's tests, `gaps`'s setting that turns the entitlement off, or the round-based suites' controls still to port |
 
 ## 1. The decision
 
@@ -169,7 +170,7 @@ opens; it is worked in numbered attempts, since a ledger row, once claimed, neve
 | decision | `settlement-decision:{invoice},{payment},n` | after the attempt's models answer | the decided credit and what it cites, or why the models stopped |
 | credit | `credit:{customer},{service},{period},rev=r` | at admission, gated | the admitted credit, its posting plan's digest, and the date the plan posts it on (§10) |
 | attempt ending | `settlement-attempt-ended:{invoice},{payment},n` | at the attempt's end | stopped; contended; unposted, naming the credit, its generation, and compensated or held; or the terminal result |
-| notice | `settlement-notice:{invoice},{payment}` | before the settlement ends | the notice's frozen content (§14) |
+| notice | `notice:{obligation},n={position}`, the obligation's next free position in its notice log (§14) | before the settlement ends | the settlement's identity and the notice's frozen content |
 | ending | `settlement-ended:{invoice},{payment}` | last | the terminal result: settled, denied, already granted, exhausted, contended or stopped past its attempts, or unposted once the invoice's obligation is written off |
 
 Attempt n+1 opens only once attempt n has ended, and only while the settlement has no ending; the
@@ -359,6 +360,24 @@ The hand is durable, and the settlement need not wait for the delivery:
 A supervisor ends only once every notice of its obligation is sent, or is in a delivery row a
 successor will read.
 
+The notices of an obligation, and its supervisors' reminders, are one log on the ledger
+(`qtc.notices`), a position claimed per entry. A supervisor delivers the log on each watch and, as
+it ends, claims the next free position as closed, so a notice logged before its close is one it
+tries until sent or out of tries, and one logged after is one it never reads; a settlement whose
+notice lands after the latest supervisor's close treats that supervisor as ended. A notice is tried
+at most the process's `deliveries` times, so a supervisor ends with each notice sent or left
+unconfirmed for a person, its tries on the ledger. A supervisor reminds the customer of an overdue
+debt once per amount owed and due date, after reading the obligation's latest revision. A settlement
+that finds the supervisor's claim held by a settlement whose task has ended with no supervisor
+recorded takes the claim over in a numbered takeover, the first at each number holding it, and
+spawns the supervisor; a takeover whose holder also ends without one is taken over in turn.
+
+When no settlement of the invoice is coming, a recovery pass over the firm's unsettled obligations
+replaces a supervisor that ended with its obligation unsettled. It runs on a trigger the ledger
+records, a dispute resolved, a payment or a deadline passed, rather than on every pass of the
+firm, so a supervisor stopped by a dispute that has not changed stays stopped and the firm's
+passes still converge. Until that pass is built, a person replaces the supervisor.
+
 The supervisor watches while a filing's credit waits on its ruling, so a filing's attempt opens
 the settlement's dispute on the invoice before it can park, and the attempt that ends the
 settlement resolves it (`qtc.disputes`): a credit left unposted holds every write-off until it
@@ -512,7 +531,7 @@ it decides how many attempts a collection gets, and the attempts send the step t
 | `tests/test_agent_firm_posting.py` | the plan as data: the digest across generations, a changed date or undo argument refused, an earlier credit posted by a later filing |
 | `tests/test_agent_firm_fixpoint.py` | every disposition of §11, its precedence, convergence and its falsifiers (§12); concurrent firm runs, an invocation's resume, another invocation's block under any executor |
 | `tests/test_agent_firm_binding.py` | its `ar.settle` pins stay; credit-row binding pins are added |
-| `tests/test_agent_firm_collect.py` | notices and reminders, refused and unknown deliveries, a successor taking unsent notices |
+| `tests/test_agent_firm_notices.py` | notices and reminders, refused and unknown deliveries, the delivery bound, and a notice handed to a running, a claimed, an ended and a closed supervisor |
 | `factors`, `score`, `interaction`, `gaps`, `config` and example tests | the books score and the decision score; `gaps`'s setting |
 | `tests/test_agent_firm_saga.py`, `tests/test_agent_firm_stale_apply.py` | unchanged: they test `ar.settle` |
 | the README's firm section | its diagram, the no-critic row ($12,000 credited, $18,000 open), and the output from the example as it then runs |
