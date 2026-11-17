@@ -170,7 +170,7 @@ def test_the_research_settles_every_cell_with_two_hosts(backend):
 def test_a_contested_cell_sends_a_refuting_search(backend):
     world = World()
     run(backend, investigate, world)
-    assert world.searched[:2] == [LAUNCH_SEED, OPERATOR_SEED]
+    assert set(world.searched[:2]) == {LAUNCH_SEED, OPERATOR_SEED}
     assert len(world.searched) == 4
     assert SUGGESTED in world.searched[2:]
     assert any(refutes(query) for query in world.searched[2:])
@@ -217,12 +217,13 @@ class Lonely(World):
 
 
 def test_a_cell_one_host_quotes_sends_a_search_away_from_that_host(backend):
+    """A step's searches run concurrently on a durable engine, so the assertions read which
+    searches were sent, in any order within a step."""
     world = Lonely()
     outcome = run(backend, investigate, world)
-    assert world.searched[:2] == [LAUNCH_SEED, OPERATOR_SEED]
-    launch, operator = world.searched[2:]
-    assert away_from_news(launch, "2031")
-    assert away_from_news(operator, "orbital survey agency")
+    assert set(world.searched[:2]) == {LAUNCH_SEED, OPERATOR_SEED}
+    assert any(away_from_news(query, "2031") for query in world.searched[2:])
+    assert any(away_from_news(query, "orbital survey agency") for query in world.searched[2:])
     assert outcome.snap.result == {
         "launch": {"value": "2031", "sources": [NEWS, WIKI]},
         "operator": {"value": "orbital survey agency", "sources": [AGENCY, NEWS]},

@@ -29,7 +29,9 @@ two key schemes.
 """
 
 import asyncio
+import copy
 import hashlib
+import inspect
 import json
 import math
 import threading
@@ -37,8 +39,9 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import datetime
+from types import MemberDescriptorType
 from typing import (
     Any,
     Literal,
@@ -154,8 +157,11 @@ def canonical_form(value: Any) -> Any:
     so a value carrying a set would re-serialize differently across a worker-death +
     fresh-worker resume (the exact case the substrate must survive). Sets are therefore
     sorted by each element's own canonical JSON; real lists/tuples keep their
-    (meaningful) order; pydantic models are dumped so their set-typed fields are reached
-    too.
+    (meaningful) order; pydantic models are dumped so their set-typed fields are reached too. A
+    plain dataclass keeps `to_jsonable_python`'s form, the one keys recorded before were taken
+    over, with each list that form made of a set sorted: so a dataclass holding no set, or only
+    sets of one element, keeps its key. A dataclass whose class serializes itself (`Key`, a
+    pydantic dataclass) keeps `to_jsonable_python`'s form whole.
 
     This is the **single canonicalizer** behind both durable serialization boundaries:
     ``content_digest`` (the digest basis, this module) and ``code.canonical`` (the
@@ -165,6 +171,8 @@ def canonical_form(value: Any) -> Any:
     match value:
         case BaseModel():
             return canonical_form(value.model_dump(mode="python"))
+        case _ if _plain_dataclass(value):
+            return _sets_sorted(value, to_jsonable_python(value))
         case dict():
             return {k: canonical_form(v) for k, v in value.items()}
         case set() | frozenset():
@@ -174,6 +182,56 @@ def canonical_form(value: Any) -> Any:
             return [canonical_form(v) for v in value]
         case _:
             return to_jsonable_python(value)
+
+
+def _sets_sorted(value: Any, form: Any) -> Any:
+    """`form`, the `to_jsonable_python` form of `value`, with each list it made of a set sorted as
+    `canonical_form` sorts a set. The walk follows `value` and `form` together, and keeps `form`
+    wherever the two do not line up, as where a serializer reshaped a value.
+
+    A set's list is in the set's iteration order, which this process repeats, so its items pair
+    with the set's."""
+    match value, form:
+        case set() | frozenset(), list() if len(value) == len(form):
+            items = [_sets_sorted(item, shown) for item, shown in zip(value, form, strict=True)]
+            return sorted(items, key=lambda e: json.dumps(e, sort_keys=True, default=str))
+        case BaseModel(), dict():
+            # The model's Python dump keys its fields as its JSON form does, aliases included,
+            # and keeps its sets as sets.
+            return _sets_sorted(value.model_dump(mode="python"), form)
+        case _, dict() if _plain_dataclass(value):
+            names = {f.name for f in fields(value)}
+            return {
+                k: _sets_sorted(getattr(value, k), shown) if k in names else shown
+                for k, shown in form.items()
+            }
+        case dict(), dict():
+            by_text = {_key_text(k): item for k, item in value.items()}
+            return {
+                k: _sets_sorted(by_text[k], shown) if k in by_text else shown
+                for k, shown in form.items()
+            }
+        case list() | tuple(), list() if len(value) == len(form):
+            return [_sets_sorted(item, shown) for item, shown in zip(value, form, strict=True)]
+        case _:
+            return form
+
+
+def _key_text(key: Any) -> Any:
+    """A dict key as `to_jsonable_python` renders it."""
+    return next(iter(to_jsonable_python({key: None})))
+
+
+def _plain_dataclass(value: Any) -> bool:
+    """A dataclass instance whose fields `to_jsonable_python` would dump as they stand: its class
+    declares no serialization of its own."""
+    kind = type(value)
+    return (
+        is_dataclass(value)
+        and not isinstance(value, type)
+        and not hasattr(kind, "__get_pydantic_core_schema__")
+        and not hasattr(kind, "__pydantic_serializer__")
+    )
 
 
 def content_digest(value: Any) -> str:
@@ -545,13 +603,114 @@ def place_through(position: FramePosition, placed: Key) -> Key:
     return here
 
 
+def owned[T](value: T) -> T:
+    """`copy.deepcopy`'s copy of `value`, or `value` itself when it holds something no copy can
+    take, such as a lock. A tape keeps this of an op's data and answer and hands it to each run,
+    so a workflow's mutation of a value it was handed changes neither the tape nor another run,
+    unless the value could not be copied: then the tape and the run share it, and a mutation by
+    one shows in the other. References shared inside the value stay shared within the copy."""
+    try:
+        return copy.deepcopy(value)
+    except TypeError, copy.Error:
+        return value
+
+
+def owned_op(op: WorkflowOp) -> WorkflowOp:
+    """What a tape keeps of `op`: a structure (`Gather`, `Race`, `Scoped`) as it is, since its
+    branches are the workflow's callables, and any other op's data `owned`."""
+    match op:
+        case Gather() | Race() | Scoped():
+            return op
+        case (
+            Step()
+            | AwaitEvent()
+            | AppendLedgerRow()
+            | ReadLedgerRow()
+            | StoreArtifact()
+            | SleepUntil()
+            | Respawn()
+        ):
+            return owned(op)
+        case unreachable:
+            assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
+
+
+def owned_error(error: BaseException | None) -> BaseException | None:
+    """What a tape keeps of a recorded error, and what a run is thrown: `copied_error`'s copy."""
+    return None if error is None else copied_error(error)
+
+
+def copied_error(error: BaseException) -> BaseException:
+    """A copy of `error`, or `error` itself when no copy can be made.
+
+    | the error              | its copy                                                        |
+    |------------------------|-----------------------------------------------------------------|
+    | a group                | the group derived over copies of its errors, with its notes    |
+    | an exception whose     | `copy.deepcopy`'s, which calls the builtin constructor with its |
+    | class defines no       | `args` and keeps state such as `OSError.filename`               |
+    | `__init__` or `__new__`|                                                                 |
+    | any other exception    | made by its nearest builtin base's `__new__` with copies of its |
+    |                        | `args`, attributes and slots, without its class's constructor,  |
+    |                        | whose arguments `args` need not hold                            |
+    """
+    try:
+        match error:
+            case BaseExceptionGroup():
+                copied: BaseException = error.derive(
+                    [copied_error(leaf) for leaf in error.exceptions]
+                )
+                copied.__dict__.update(copy.deepcopy(error.__dict__))
+                return copied
+            case _ if not _constructs_in_python(type(error)):
+                return copy.deepcopy(error)
+            case _:
+                args = copy.deepcopy(error.args)
+                builtin = next(b for b in type(error).__mro__ if b.__module__ == "builtins")
+                copied = builtin.__new__(type(error), *args)
+                copied.args = args
+                copied.__dict__.update(copy.deepcopy(error.__dict__))
+                for name in _slot_names(type(error)):
+                    if hasattr(error, name):
+                        setattr(copied, name, copy.deepcopy(getattr(error, name)))
+                return copied
+    except Exception:
+        return error
+
+
+def _slot_names(kind: type) -> list[str]:
+    """The attributes `kind` and its bases keep in slots: each slot is a member descriptor in its
+    class's namespace, under its mangled name."""
+    return [
+        name
+        for base in kind.__mro__
+        for name, attribute in vars(base).items()
+        if isinstance(attribute, MemberDescriptorType)
+    ]
+
+
+def _constructs_in_python(kind: type) -> bool:
+    """Whether `kind`'s `__init__` or `__new__` is a Python function rather than a builtin's."""
+    new = inspect.getattr_static(kind, "__new__")
+    return inspect.isfunction(kind.__init__) or inspect.isfunction(getattr(new, "__func__", new))
+
+
 @dataclass(frozen=True)
 class TraceEntry:
+    """One recorded op. The entry holds its own copy of the op's data, its result and its error
+    (`owned`, `owned_error`), taken when it is made, so a later mutation of the op's arguments,
+    the result or the error leaves the record as it was, for each value a copy could be made of;
+    a reader hands a run `owned(entry.result)` or `owned_error(entry.error)`."""
+
     key: Key
     op: WorkflowOp
     result: Any
     error: BaseException | None = None  # set when the op was refused/raised, not resolved
     injected: bool = False  # a layer yielded the op, so a walk without the layers never asks it
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "op", owned_op(self.op))
+        object.__setattr__(self, "result", owned(self.result))
+        object.__setattr__(self, "error", owned_error(self.error))
 
 
 def kinded_name(name: str | Key, kind: OpKind) -> Key:

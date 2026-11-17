@@ -41,6 +41,7 @@ from effective.handlers.base import (
     forwards_held,
     keyed_call,
     kinded_name,
+    owned,
     place_through,
     placed_await_name,
     placed_key,
@@ -954,7 +955,7 @@ class RecordingHandler:
             return self._interpret(op, ambient)
         placed, held = self._layers_placement(op)
         if held is not None and held.error is None:
-            return held.result
+            return owned(held.result)
         try:
             result = self._interpret(op, placed)
         except Stopping:

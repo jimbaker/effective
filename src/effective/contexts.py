@@ -22,6 +22,7 @@ from typing import Any
 
 from effective.cost import NEWEST_FORMAT, RecordedFormat
 from effective.engines import wall_clock
+from effective.handlers.base import owned
 from effective.keys import Key
 
 _CANNOT_SUSPEND = "an in-process context cannot suspend; a workflow that waits needs an engine"
@@ -58,7 +59,7 @@ class RecordingCtx(_InProcess):
 
     def step(self, name: Key, thunk: Callable[[], Any]) -> Any:
         result = thunk()
-        self.log[name] = result
+        self.log[name] = owned(result)
         return result
 
     def await_event(self, name: Key) -> Any:
@@ -78,7 +79,7 @@ class ReplayCtx(_InProcess):
         self.log = dict(log)
 
     def step(self, name: Key, thunk: Callable[[], Any]) -> Any:
-        return self.log[name]
+        return owned(self.log[name])
 
     def await_event(self, name: Key) -> Any:
         raise NotImplementedError(f"ReplayCtx: {_CANNOT_SUSPEND}")
@@ -97,9 +98,9 @@ class ResumeCtx(_InProcess):
 
     def step(self, name: Key, thunk: Callable[[], Any]) -> Any:
         if name in self.log:
-            return self.log[name]
+            return owned(self.log[name])
         result = thunk()
-        self.log[name] = result
+        self.log[name] = owned(result)
         self.ran.append(name)
         return result
 

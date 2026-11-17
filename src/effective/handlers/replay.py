@@ -24,7 +24,10 @@ from effective.handlers.base import (
     Stopping,
     TraceEntry,
     barrier_errors,
+    branch_scope,
     ending_of,
+    owned,
+    owned_error,
     placed_key,
     placing,
     race_errors,
@@ -303,15 +306,19 @@ class ReplayHandler:
         self, branch: Callable[[], Any], prefix: str, racing: bool, stopping: bool
     ) -> Any:
         """A branch's value, or its exception held as `BranchRaised`, or its stop, so every
-        branch walks its recorded entries as the recorder ran them."""
-        try:
-            return self._drive(branch(), prefix, in_gather=True, racing=racing, stopping=stopping)
-        except ReplayMismatch:
-            raise
-        except Stopping:
-            return BranchStopped()
-        except Exception as raised:
-            return BranchRaised(raised)
+        branch walks its recorded entries as the recorder ran them. The branch runs in its own
+        `branch_scope()`, as on the recording, so ambient state it accrues stays its own."""
+        with branch_scope():
+            try:
+                return self._drive(
+                    branch(), prefix, in_gather=True, racing=racing, stopping=stopping
+                )
+            except ReplayMismatch:
+                raise
+            except Stopping:
+                return BranchStopped()
+            except Exception as raised:
+                return BranchRaised(raised)
 
     def _stop_before_structure(self, op: WorkflowOp, prefix: str, stopping: bool) -> None:
         """Stop a loser at a structure the record holds nothing of its own for: new work."""
@@ -338,13 +345,15 @@ class ReplayHandler:
 
     def _ahead(self, key: Key) -> Any | None:
         """The result recorded at `key` anywhere ahead of this position, left unconsumed."""
-        return next((entry.result for entry in self.recorded[self._i :] if entry.key == key), None)
+        return next(
+            (owned(entry.result) for entry in self.recorded[self._i :] if entry.key == key), None
+        )
 
     def _entry(self, key: Key) -> Any | None:
         """The result recorded at this position if its key is `key`, consuming it; else `None`."""
         if self._i < len(self.recorded) and self.recorded[self._i].key == key:
             self._i += 1
-            return self.recorded[self._i - 1].result
+            return owned(self.recorded[self._i - 1].result)
         return None
 
     def _race(
@@ -416,4 +425,6 @@ class ReplayHandler:
         self._i += 1
         # A recorded refusal is re-delivered as a throw, so a workflow that caught it on the
         # record run re-catches it identically (deterministic, no re-running the layer).
-        return (expected.error, None) if expected.error is not None else (None, expected.result)
+        if expected.error is not None:
+            return owned_error(expected.error), None
+        return None, owned(expected.result)

@@ -115,6 +115,7 @@ from effective.handlers.base import (
     gated_record,
     keyed_call,
     op_key,
+    owned,
     place_through,
     placed_await_name,
     placed_key,
@@ -937,7 +938,7 @@ class SeedingCtx:
                 )
             case Seeding(), True:  # replay the base; the domain thunk is dead
                 self.consumed.add(name)
-                value = self._seed[name]  # the base's RAW checkpoint state, undecoded
+                value = owned(self._seed[name])  # the base's RAW checkpoint state, undecoded
                 return self._ctx.step(name, lambda: value)
             case Seeding(), False:
                 # A step in the PREFIX that the seed does not cover. By the phase's own definition

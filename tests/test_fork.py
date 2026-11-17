@@ -14,6 +14,7 @@ from effective.combinators import Answered, Deeper, descend
 from effective.cost import MeteredInterpreter, Usage
 from effective.domain import AskLLM, CallTool
 from effective.fork import OpIndex, fork_at, live_drive, replay_prefix
+from effective.govern import Refused
 from effective.handlers.base import TraceEntry, artifact_id, op_key
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.handlers.replay import ReplayMismatch
@@ -346,7 +347,11 @@ def test_a_refused_prefix_op_replays_as_a_refusal_not_as_none():
     assert base.trace[0].error is not None, "the refusal is what the base recorded"
 
     gen, delivery = replay_prefix(_routes_around_a_refusal, base.trace, OpIndex(1))
-    assert delivery.refusal is base.trace[0].error, "the recorded refusal, not a value"
+    recorded = base.trace[0].error
+    assert isinstance(recorded, Refused)
+    assert isinstance(delivery.refusal, Refused), "the recorded refusal, not a value"
+    assert delivery.refusal.reason == recorded.reason
+    assert delivery.refusal is not recorded, "the fork throws its own copy, the tape keeps its"
     taken = op_key(delivery.into(gen)).stored()
     assert taken == called_step("after-refused"), "the branch the base actually took"
 

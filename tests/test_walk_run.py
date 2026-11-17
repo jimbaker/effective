@@ -14,7 +14,8 @@ from dataclasses import dataclass
 
 import pytest
 
-from effective.api import await_event, call_tool, gather, step
+from effective.api import await_event, call_tool, gather, race, step
+from effective.choice import Chosen, Won
 from effective.combinators import Chain, Done, Turn, respawn
 from effective.domain import CallTool
 from effective.handlers.base import walk_run
@@ -126,9 +127,75 @@ def test_a_gather_branch_shares_the_run_but_gets_its_own_scope():
         yield from gather([branch, branch])
         return None
 
-    RecordingHandler({"gather:0,0;leaf": 1, "gather:0,1;leaf": 2}).run(wf)
+    recording = RecordingHandler({"gather:0,0;leaf": 1, "gather:0,1;leaf": 2})
+    recording.run(wf)
     assert seen == [1, 1], "each branch counts in its OWN scope, so neither sees the other's 1"
     assert chain == [(1, 3), (1, 3)], "a branch INHERITS the run's chain state; it must not reset"
+    seen.clear()
+    chain.clear()
+    ReplayHandler(recording.trace).run(wf)
+    assert (seen, chain) == ([1, 1], [(1, 3), (1, 3)])
+
+
+def _branch_counts():
+    """Each branch bumps the cell before and after its leaf and returns both counts, so a branch
+    in its own scope reads 1, then 2; the outer branches hold a gather of two such branches."""
+
+    def leaf_branch():
+        before = _bump()
+        yield from step("leaf", CallTool(name="tl", args={}, result_schema=object))
+        return (before, _bump())
+
+    def outer_branch():
+        before = _bump()
+        inner = yield from gather([leaf_branch, leaf_branch])
+        return (before, inner, _bump())
+
+    def program():
+        return (yield from gather([outer_branch, leaf_branch, outer_branch]))
+
+    return program
+
+
+def test_a_replay_gives_each_branch_its_own_scope_as_the_recording_did():
+    responses = {
+        "gather:0,0;gather:0,0;leaf": 1,
+        "gather:0,0;gather:0,1;leaf": 1,
+        "gather:0,1;leaf": 1,
+        "gather:0,2;gather:0,0;leaf": 1,
+        "gather:0,2;gather:0,1;leaf": 1,
+    }
+    recording = RecordingHandler(responses)
+    recorded = recording.run(_branch_counts())
+    assert recorded == [(1, [(1, 2), (1, 2)], 2), (1, 2), (1, [(1, 2), (1, 2)], 2)]
+    assert ReplayHandler(recording.trace).run(_branch_counts()) == recorded
+
+
+def test_a_replay_gives_each_race_branch_its_own_scope_as_the_recording_did():
+    """The first branch counts and then fails, so the second branch wins, and its counts read
+    its sibling's only if the two share a scope."""
+
+    def failing_branch():
+        _bump()
+        yield from step("leaf", CallTool(name="tl", args={}, result_schema=object))
+        raise ValueError("no answer")
+
+    def leaf_branch():
+        before = _bump()
+        yield from step("leaf", CallTool(name="tl", args={}, result_schema=object))
+        return (before, _bump())
+
+    def program():
+        match (yield from race([failing_branch, leaf_branch])):
+            case Chosen(winners=(Won(value=value),)):
+                return value
+            case unexpected:
+                raise AssertionError(unexpected)
+
+    recording = RecordingHandler({"race:0,0;leaf": 1, "race:0,1;leaf": 1})
+    recorded = recording.run(program)
+    assert recorded == (1, 2)
+    assert ReplayHandler(recording.trace).run(program) == recorded
 
 
 GO = compose_key(t"go:{Segment('x')}")

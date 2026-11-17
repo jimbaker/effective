@@ -14,6 +14,19 @@ processes with different seeds — the same instrument as
 import json
 import subprocess
 import sys
+from dataclasses import InitVar, dataclass, field
+from datetime import UTC, datetime
+from enum import Enum
+from string import ascii_lowercase
+
+import pytest
+from pydantic import BaseModel, ConfigDict, field_serializer
+from pydantic import Field as PydanticField
+from pydantic_core import to_jsonable_python
+
+from effective.combinators import Done
+from effective.handlers.base import canonical_form
+from effective.keys import Key
 
 _ENV_SEED1 = {"PYTHONHASHSEED": "1", "PATH": "/usr/bin:/bin", "PYTHONPATH": "src:tests"}
 _ENV_SEED2 = {"PYTHONHASHSEED": "2", "PATH": "/usr/bin:/bin", "PYTHONPATH": "src:tests"}
@@ -147,3 +160,136 @@ def test_run_code_rebind_survives_fresh_process_resume_with_a_set_arg():
         f"legitimate cross-process resume raised a false re-bind mismatch: {fresh}"
     )
     assert fresh.get("ok"), fresh
+
+
+# --- a dataclass carrying a set: its key must not depend on the hash seed -------
+
+_DATACLASS_SNIPPET = """
+from dataclasses import dataclass
+import json
+from effective.handlers.base import canonical_form, content_digest
+@dataclass(frozen=True)
+class Tagged:
+    tags: frozenset
+    nested: dict
+value = [Tagged(frozenset({"zebra", "apple", "mango"}), {"inner": {"q", "b", "m"}})]
+print(json.dumps([canonical_form(value), content_digest(value)]))
+"""
+
+
+def test_a_dataclass_carrying_a_set_canonicalizes_alike_across_processes():
+    """A dataclass holding nested sets has the same canonical form and digest across hash
+    seeds."""
+    a = _run(_DATACLASS_SNIPPET, _ENV_SEED1)
+    b = _run(_DATACLASS_SNIPPET, _ENV_SEED2)
+    assert a == b, f"a dataclass's canonical form diverged across hash seeds:\n  {a}\n  {b}"
+
+
+@dataclass
+class _Payload:
+    value: object
+
+
+@dataclass
+class _Fields:
+    z: int
+    a: int
+    seed: InitVar[int] = 0
+    computed: int = field(init=False)
+
+    def __post_init__(self, seed: int) -> None:
+        self.computed = seed + 1
+
+
+class _Color(Enum):
+    RED = "red"
+
+
+class _Shown(BaseModel):
+    """A model whose JSON form differs from its Python dump."""
+
+    when: datetime
+
+    @field_serializer("when", when_used="json")
+    def _day(self, when: datetime) -> str:
+        return when.date().isoformat()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _Fields(2, 3, 4),
+        _Payload({1: "a", "x": "b"}),
+        _Payload(datetime(2026, 1, 1, tzinfo=UTC)),
+        _Payload(_Color.RED),
+        _Payload(Key.parse("step;tool:x")),
+        Done({2: "two", 10: "ten"}),
+        _Payload(_Shown(when=datetime(2026, 1, 1, 9, tzinfo=UTC))),
+        _Payload({"tags": {"one"}, "shown": _Shown(when=datetime(2026, 1, 1, 9, tzinfo=UTC))}),
+    ],
+    ids=[
+        "fields",
+        "mixed keys",
+        "datetime",
+        "enum",
+        "key",
+        "library dataclass",
+        "json-only",
+        "one-element set beside json-only",
+    ],
+)
+def test_a_dataclass_with_no_set_of_two_keeps_the_form_its_keys_were_recorded_under(value):
+    """A digest already on record was taken over `to_jsonable_python`'s form of the value."""
+    assert canonical_form(value) == to_jsonable_python(value)
+
+
+def test_a_dataclass_holding_a_set_differs_from_to_jsonable_python_only_in_set_order():
+    shown = _Shown(when=datetime(2026, 1, 1, 9, tzinfo=UTC))
+    letters = list(ascii_lowercase)
+    value = _Payload({1: frozenset(reversed(letters)), "x": ["mango", "kiwi"], "s": shown})
+    assert canonical_form(value) == {
+        "value": {"1": letters, "x": ["mango", "kiwi"], "s": {"when": "2026-01-01"}}
+    }
+
+
+class _SerializedAlias(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+    tags: set[str] = PydanticField(serialization_alias="wire_tags")
+
+
+class _CrossedAliases(BaseModel):
+    """Each field serializes under the other's name, so a walk by name pairs the wrong ones."""
+
+    model_config = ConfigDict(serialize_by_alias=True)
+    tags: set[str] = PydanticField(serialization_alias="ordered")
+    ordered: list[str] = PydanticField(serialization_alias="tags")
+
+
+def test_a_set_under_a_serialization_alias_is_sorted():
+    value = _Payload(_SerializedAlias(tags=set(reversed(ascii_lowercase))))
+    assert canonical_form(value) == {"value": {"wire_tags": list(ascii_lowercase)}}
+
+
+def test_a_list_serialized_under_a_sets_field_name_keeps_its_order():
+    value = _Payload(_CrossedAliases(tags=set(ascii_lowercase), ordered=["z", "a"]))
+    assert canonical_form(value) == {
+        "value": {"ordered": list(ascii_lowercase), "tags": ["z", "a"]}
+    }
+
+
+_ALIASED_SNIPPET = """
+from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict, Field
+from effective.handlers.base import content_digest
+@dataclass
+class Box:
+    value: object
+class Tagged(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+    tags: set[str] = Field(serialization_alias="wire_tags")
+print(content_digest(Box(Tagged(tags=set("abcdefghijklmnopqrstuvwxyz")))))
+"""
+
+
+def test_a_set_under_a_serialization_alias_digests_alike_across_processes():
+    assert _run(_ALIASED_SNIPPET, _ENV_SEED1) == _run(_ALIASED_SNIPPET, _ENV_SEED2)

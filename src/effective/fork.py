@@ -59,6 +59,8 @@ from effective.handlers.base import (
     TraceEntry,
     keyed_call,
     op_key,
+    owned,
+    owned_error,
     placed_await_name,
     placed_key,
     placing,
@@ -195,7 +197,9 @@ class Delivery:
 
     @classmethod
     def of(cls, entry: TraceEntry) -> Delivery:
-        return cls(refusal=entry.error) if entry.error is not None else cls(value=entry.result)
+        if entry.error is not None:
+            return cls(refusal=owned_error(entry.error))
+        return cls(value=owned(entry.result))
 
     def into(self, gen: Any) -> Any:
         """Advance `gen` past this op, re-raising a recorded refusal inside the workflow so a
@@ -568,12 +572,12 @@ def decode_checkpoint(inner: DomainOp[Any], entry: MeteredEntry) -> tuple[Any, U
     transition decides what."""
     match entry:
         case Driven(result=result, usage=usage):
-            return result, usage
+            return owned(result), usage
         case Bridged(state=state) if enveloped(inner):
-            result, usage = _decode_usage_envelope(state)
+            result, usage = _decode_usage_envelope(owned(state))
             return cancelled_or(result), usage
         case Bridged(state=state):
-            return cancelled_or(state), Usage()
+            return cancelled_or(owned(state)), Usage()
         case unreachable:
             assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
 
@@ -794,7 +798,7 @@ class _MeasuredRun:
                     if ran_live:
                         state.live = state.live + usage
                     state.meter = state.meter + usage
-                    state.trace.append(Driven(placed, op, result, usage))
+                    state.trace.append(Driven(placed, op, owned(result), usage))
                     send = result
                 case _:
                     with placing(op, position):
