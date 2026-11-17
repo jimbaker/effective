@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 
 from effective.keys import AuthorityTag, Key, Run, Scope, Segment, compose_key
 from effective.keys.grammar import KeySyntaxError, Term, parse, render_terms
-from effective.ops import LedgerRow, Writer
+from effective.ops import LedgerFence, LedgerRow, Writer
 
 if TYPE_CHECKING:
     from effective.handlers.durable import LedgerWriter
@@ -373,7 +373,9 @@ class ForkLedger:
         self._child_run_id = Segment(child_run_id)
         self.hypothetical = True  # so a nested ForkLedger is refused by its OWN check, below
 
-    def append(self, row: LedgerRow, *, writer: Writer | None = None) -> Mapping[str, Any] | None:
+    def append(
+        self, row: LedgerRow, *, writer: Writer | None = None, fence: LedgerFence | None = None
+    ) -> Mapping[str, Any] | None:
         # Rebuilt rather than mutated: the caller's row is also the payload source, and `LedgerRow`
         # is frozen. Going back through the constructor (not `model_copy`) keeps the rescoped id
         # under the same `is_instance(Key)` check every other append passes — a rescope is still
@@ -383,9 +385,10 @@ class ForkLedger:
         # counterfactual for free: the rescope happens here, above the store, so by the time the
         # store reads back a conflict it is comparing two writers within one hypothetical lineage
         # exactly as it would within the canonical one. A fork that lost a tail row is the case
-        # that made `sealed => valid marginal` false.
+        # that made `sealed => valid marginal` false. The store receives `fence` unchanged, so a
+        # child's append is refused once the child's claim is lost.
         rescoped = fork_scoped(self._child_run_id, row.event_id)
-        return self._base.append(_as_row(row, event_id=rescoped), writer=writer)
+        return self._base.append(_as_row(row, event_id=rescoped), writer=writer, fence=fence)
 
     def read(self, event_id: Key) -> Mapping[str, Any] | None:
         """The child's own row under `event_id`, read under the id an append of it is written

@@ -23,6 +23,8 @@ A `world` transition carries what keeps the futile-retry rule sound across it.
 |            | transitions account for                                                  |
 | `monotone` | a clock found an instant passed, which stays passed on a retry           |
 | `elides`   | it only skips reads whose answer the record already fixes                |
+| `fences`   | it decides only whether a ledger write lands: a refused write is the     |
+|            | engine's lost claim, which ends the attempt with no retry                |
 
 A refusal the domain raised is `record`: a refusal is what a retry gets again, and a governor whose
 answer can change between attempts waits on an event instead. An attempt that raises would raise
@@ -52,7 +54,7 @@ class Outcome(StrEnum):
 
 @dataclass(frozen=True)
 class World:
-    kept_by: Literal["counted", "settled", "suspends", "monotone", "elides"]
+    kept_by: Literal["counted", "settled", "suspends", "monotone", "elides", "fences"]
     counted_at: str | None = None  # the function that counts it, for `counted` and `settled`
 
 
@@ -115,6 +117,7 @@ _BY_CALL: dict[tuple[Site, Source], dict[Outcome, Label]] = {
     ("DurableHandler._join",          "repark"):      {Outcome.ANSWERED: WAKE_RACE,
                                                        Outcome.PARKED: SUSPENDS,
                                                        Outcome.STORE_RAISED: STORE},
+    ("DurableHandler._record_ledger", "ledger_fence"): {Outcome.ANSWERED: World("fences")},
     ("DurableHandler.__init__",       "recorded_format"): {Outcome.ANSWERED: RECORD,
                                                            Outcome.STORE_RAISED: STORE},
     ("_attempt_of",                   "attempt"):     {Outcome.ANSWERED: World("elides"),

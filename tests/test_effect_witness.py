@@ -81,7 +81,7 @@ class ListLedger:
     def __init__(self) -> None:
         self.rows: list[LedgerRow] = []
 
-    def append(self, entry: LedgerRow, *, writer: Any = None) -> None:
+    def append(self, entry: LedgerRow, *, writer: Any = None, fence: Any = None) -> None:
         self.rows.append(entry)
 
 
@@ -91,8 +91,8 @@ class Audited:
     def __init__(self, inner: SqliteLedger) -> None:
         self.inner = inner
 
-    def append(self, entry: LedgerRow, *, writer: Any = None) -> None:
-        self.inner.append(entry, writer=writer)
+    def append(self, entry: LedgerRow, *, writer: Any = None, fence: Any = None) -> None:
+        self.inner.append(entry, writer=writer, fence=fence)
 
 
 @pytest.fixture

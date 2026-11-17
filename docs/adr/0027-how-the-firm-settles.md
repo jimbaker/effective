@@ -375,16 +375,16 @@ nothing left to match and the invoice owes nothing; otherwise the memo is unappl
 
 A supervisor that reads a `writing-off` head another supervisor left takes that write-off back,
 whatever the other had done, and never keeps it. It first lands a revision of its own on the head,
-keyed as `w`: the engine fences a dead attempt's next checkpoint, not the ledger write or ERP call
-it was making, so a revision it was landing follows a head that has moved on, and lands nothing. It
-then retires the memo's key at the ERP (`Retire`), which answers the memo the key posted or holds
-the key so that no memo posts under it later, unapplies and reverses a memo that stands, takes its
-revision back, and asks again. A memo the ERP refuses is taken back the same way, from its key's
-retirement on, since an earlier attempt's post of it may still be in flight. A memo the ERP will
-not take back is recorded under the revision held, which is then breached; a supervisor that reads
-that record under a `writing-off` head breaches it. Each supervisor receives its episode in its
-spawn parameters, and stops `superseded` when its first read of the head, or a later read, finds
-another episode.
+keyed as `w`. A revision the dead attempt was landing lands nothing: the engine refuses a ledger
+write from an attempt whose claim is lost, and the revision's id is taken in any case. The dead
+attempt's ERP call has no such fence, so the supervisor then retires the memo's key at the ERP
+(`Retire`), which answers the memo the key posted or holds the key so that no memo posts under it
+later, unapplies and reverses a memo that stands, takes its revision back, and asks again. A memo
+the ERP refuses is taken back the same way, from its key's retirement on, since an earlier attempt's
+post of it may still be in flight. A memo the ERP will not take back is recorded under the revision
+held, which is then breached; a supervisor that reads that record under a `writing-off` head
+breaches it. Each supervisor receives its episode in its spawn parameters, and stops `superseded`
+when its first read of the head, or a later read, finds another episode.
 
 A dispute opened after the second read is not seen; a credit that then finds the obligation
 written off ends its settlement unposted, with nothing posted against the forgiven debt. A

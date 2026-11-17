@@ -26,7 +26,7 @@ from effective.cost import RecordedFormat, marked
 from effective.engines import REPARK_MARGIN, Failure, TaskFn, TaskSnapshot, TaskState, drain
 from effective.handlers.base import Attempt
 from effective.keys import Key
-from effective.ops import DONE_EVENT_PARAM, WaitOutcome, emitted_name, settled_wait
+from effective.ops import DONE_EVENT_PARAM, RunFence, WaitOutcome, emitted_name, settled_wait
 from effective.parked import ParkedTask, read_absurd_parked
 from effective.ruling import wire_payload
 from effective.spawning import cancelled_payload
@@ -318,6 +318,11 @@ class SdkCtx:
         self._steps = ClaimSteps.of(ctx)
         self._recorded_format: RecordedFormat | None = None
 
+    @property
+    def ledger_fence(self) -> RunFence:
+        """The claimed run, which a ledger append from this ctx is fenced by."""
+        return sdk_ledger_fence(self._ctx)
+
     def step(self, name: Key, thunk: Callable[[], Any], /) -> Any:
         handle = self._steps.begin(self._ctx, name)
         if handle.done:
@@ -423,6 +428,11 @@ def retry_delay(strategy: Any, attempt: int) -> float:
 def retry_waits(strategy: Any, attempt: int = 1) -> bool:
     """Whether a retry after attempt `attempt` waits before it runs under `strategy`."""
     return retry_delay(strategy, attempt) > 0
+
+
+def sdk_ledger_fence(ctx: Any) -> RunFence:
+    """The run an SDK ctx claimed, as the fence a ledger append from it runs under."""
+    return RunFence(queue=ctx._queue_name, run_id=UUID(str(ctx._task["run_id"])))
 
 
 def sdk_claim(ctx: Any) -> SdkClaim:
@@ -581,6 +591,11 @@ class ConcurrentAbsurdCtx:
         self.concurrent_safe = True
         self._steps = ClaimSteps.of(ctx)
         self._recorded_format: RecordedFormat | None = None
+
+    @property
+    def ledger_fence(self) -> RunFence:
+        """The claimed run, which a ledger append from this ctx is fenced by."""
+        return sdk_ledger_fence(self._ctx)
 
     def step(self, name: Key, thunk: Callable[[], Any], /) -> Any:
         with self.write_lock:

@@ -20,14 +20,21 @@
 // revision, the supervisor's second check and the attempt's ending are outside it.
 //
 // An invocation can crash anywhere: its place is lost, its token and the work already sent are
-// kept, and its retry claims again from its attempt.
+// kept, and its retry claims again from its attempt. A claim's work here stands for the ledger
+// writes behind it; an ERP call it sends is the saga's, and no ledger fence refuses one already
+// sent. Work an invocation had sent when it crashed can land after the retry's own steps. A ledger
+// write requires the current attempt: the engine refuses one from an attempt that a retry has
+// superseded (`design.fenced`). The model delivers such work at any later point, and the engine
+// refuses it. Without the fence it lands under the invocation's own token, which its retry keeps,
+// so `ownedWork` and `holderNotRefused` still hold. `ran` records distinct row and invocation
+// pairs, so a row's work run twice by one invocation is outside `ownedWork`.
 //
 // Assumed: a claim and the read of its holder are one step, as `claim_ledger` makes them; the work
-// behind a claim is one step, its legs' own crash recovery being the saga's (plan_license.qnt); an
-// invocation keeps one token, where the code mints one for its attempt and one for its supervisor
-// check, each kept by the engine's retry (`handlers/durable.py`'s minted keys). A pass's read of
-// the generation's holder before it opens an attempt (`posting.holder`) is not modeled: `posted`'s
-// claim decides.
+// behind a claim is one step, its legs' own crash recovery being the saga model's in
+// `plan_license.qnt`; an invocation keeps one token, where the code mints one for its attempt and
+// one for its supervisor check, each kept by the engine's retry (`handlers/durable.py`'s minted
+// keys). A pass's read of the generation's holder before it opens an attempt (`posting.holder`) is
+// not modeled: `posted`'s claim decides.
 
 module cash_ownership {
   pure val INVOCATIONS: Set[int] = Set(1, 2, 3)
@@ -35,7 +42,9 @@ module cash_ownership {
   pure val MAX_CRASHES: int = 2
 
   // --- the design: each claim's holder named by the invocation's token, or by its executor ---
-  pure val design = { attemptByToken: true, generationByToken: true, successorByToken: true }
+  pure val design = {
+    attemptByToken: true, generationByToken: true, successorByToken: true, fenced: true,
+  }
 
   pure def byToken(c: str): bool =
     if (c == "attempt") design.attemptByToken
@@ -62,12 +71,18 @@ module cash_ownership {
   var crashes: int
   var heldAtCrash: Set[(str, int)]  // the rows an invocation held when it crashed
   var resumedRows: Set[str]     // rows whose work a retry ran under the claim held at its crash
+  var late: Set[(str, int)]     // work a crashed invocation had sent: its row and the invocation
+  var lateRefused: bool         // the engine refused a superseded attempt's late work
+  var lateLanded: bool          // a superseded attempt's late work ran, with no fence
 
   action init = all {
     holder' = ROWS.mapBy(_ => 0),
     pc' = INVOCATIONS.mapBy(_ => "attempt"), stopped' = INVOCATIONS.mapBy(_ => ""),
     ran' = Set(), crashes' = 0, heldAtCrash' = Set(), resumedRows' = Set(),
+    late' = Set(), lateRefused' = false, lateLanded' = false,
   }
+
+  action unchangedLate = all { late' = late, lateRefused' = lateRefused, lateLanded' = lateLanded }
 
   pure def workAt(c: str): str =
     if (c == "attempt") "work:attempt" else if (c == "generation") "work:generation"
@@ -94,6 +109,7 @@ module cash_ownership {
       stopped' = stopped.set(i, if (owns or c == "successor") "" else c),
     },
     ran' = ran, crashes' = crashes, heldAtCrash' = heldAtCrash, resumedRows' = resumedRows,
+    unchangedLate,
   }
 
   // Run the work behind the claim held, and go on to the next claim.
@@ -111,27 +127,52 @@ module cash_ownership {
                      else resumedRows,
     },
     holder' = holder, crashes' = crashes, heldAtCrash' = heldAtCrash, stopped' = stopped,
+    unchangedLate,
   }
 
   // A crash loses the invocation's place; the engine's retry starts it again from its attempt.
   action crash(i: int): bool = all {
     crashes < MAX_CRASHES,
     pc.get(i) != "done",
+    val sending = workOf(pc.get(i))
+    nondet sent = oneOf(Set(true, false))
+    late' = if (sending != "" and sent) late.union(Set((rowOf(sending, i), i))) else late,
+    lateRefused' = lateRefused, lateLanded' = lateLanded,
     pc' = pc.set(i, "attempt"), stopped' = stopped.set(i, ""),
     crashes' = crashes + 1,
     heldAtCrash' = heldAtCrash.union(ROWS.filter(r => holder.get(r) == tokenOf(i)).map(r => (r, i))),
     holder' = holder, ran' = ran, resumedRows' = resumedRows,
   }
 
+  // The claim whose work an invocation's place is sending, "" at none.
+  pure def workOf(place: str): str =
+    if (place == "work:attempt") "attempt"
+    else if (place == "work:generation") "generation"
+    else if (place == "work:successor") "successor"
+    else ""
+
+  // Work a crashed invocation had sent reaches its store: refused under the fence, otherwise run.
+  action lateWork(w: (str, int)): bool = all {
+    late.contains(w),
+    late' = late.exclude(Set(w)),
+    lateRefused' = (lateRefused or design.fenced),
+    lateLanded' = (lateLanded or not(design.fenced)),
+    ran' = if (design.fenced) ran else ran.union(Set(w)),
+    holder' = holder, pc' = pc, crashes' = crashes, heldAtCrash' = heldAtCrash,
+    resumedRows' = resumedRows, stopped' = stopped,
+  }
+
   action stutter = all {
     INVOCATIONS.forall(i => Set("done", "inflight", "unposted-held").contains(pc.get(i))),
     holder' = holder, pc' = pc, ran' = ran, crashes' = crashes, heldAtCrash' = heldAtCrash,
-    resumedRows' = resumedRows, stopped' = stopped,
+    resumedRows' = resumedRows, stopped' = stopped, unchangedLate,
   }
 
   action step = any {
     nondet i = oneOf(INVOCATIONS)
     any { claim(i), work(i), crash(i) },
+    nondet w = oneOf(tuples(ROWS, INVOCATIONS))
+    lateWork(w),
     stutter,
   }
 
@@ -157,4 +198,8 @@ module cash_ownership {
   val neverResumedAttempt: bool = not(resumedRows.exists(r => r != "successor" and r != "generation"))
   val neverResumedSuccessor: bool = not(resumedRows.contains("successor"))
   val neverResumedGeneration: bool = not(resumedRows.contains("generation"))
+  // A crashed invocation's work reaches its store after the crash: refused under the fence, and
+  // run without it.
+  val neverLateRefused: bool = not(lateRefused)
+  val neverLateLanded: bool = not(lateLanded)
 }

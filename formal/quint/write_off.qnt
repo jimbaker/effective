@@ -40,8 +40,9 @@
 // | credit   | a payment of 1, where the invoice owes 1   | the settlement's saga  | by the ERP's choice, or nothing owed |
 //
 // A collector dies between any two steps, for good. The one step it had sent, an ERP call or a
-// ledger write, may land later, at any time before the run is quiet: the engine's lease fences the
-// collector's next checkpoint, not the write or the call it was making. The
+// ledger write, may land later, at any time before the run is quiet. The engine refuses a ledger
+// write from an attempt whose claim is lost, but not an ERP call; the model lets either land, so
+// its checks hold on an engine without that fence too. The
 // settlement spawns the next collector of an episode once the one before has ended, and a
 // reopening starts a new episode with its own collector while the old episode's may still run.
 //

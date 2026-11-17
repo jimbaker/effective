@@ -983,6 +983,8 @@ def run_fork(
                 or {"emitted": True}
             ),
         )
+    # The genesis and seal rows bypass the handler, so they carry the claim's fence themselves.
+    fence = getattr(ctx, "ledger_fence", None)
     fork_ledger.append(
         genesis_row(
             child,
@@ -990,7 +992,8 @@ def run_fork(
             forked_at_event=forked_at_event,
             delta=delta,
             at_op_index=at_op_index,
-        )
+        ),
+        fence=fence,
     )
     result = handler.run(workflow)
     # On CLEAN COMPLETION the whole prefix seed must be consumed: a leftover
@@ -1016,7 +1019,7 @@ def run_fork(
             # mid-fork cannot write a failure marker, so absence must mean "not known valid" —
             # covering refusal, crash, and still-running alike. Idempotent by `event_id`, so a
             # crash-replay of the tail cannot double-seal.
-            fork_ledger.append(sealed_row(child_run_id, forked_from=forked_from))
+            fork_ledger.append(sealed_row(child_run_id, forked_from=forked_from), fence=fence)
             return result
         case Seeding():
             raise SeedBoundaryError(

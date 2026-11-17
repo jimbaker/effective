@@ -11,18 +11,25 @@ pulled only by the production/worker path — never by the recording/replay core
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Any, assert_never
+from uuid import UUID
 
+from absurd_sdk import CancelledTask, FailedTask
 from pydantic_core import to_jsonable_python
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, select, text
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, column, select, table, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import Connection
 from sqlmodel import Field, SQLModel, create_engine
 
 import effective.pgkeys  # noqa: F401  — registers the `Key` psycopg dumper
+from effective.engines.absurd import queue_table
 from effective.keys import Key
 from effective.ops import (
+    AttemptFence,
+    LedgerFence,
     LedgerRow,
+    RunFence,
     Writer,
     refuse_a_lineage_collision,
     refuse_placed_writer_collision,
@@ -86,9 +93,19 @@ class PostgresLedger:
         self.workflow_run_id = workflow_run_id
         self.hypothetical = hypothetical
 
-    def append(self, row: LedgerRow, *, writer: Writer | None = None) -> dict[str, Any]:
+    def append(
+        self, row: LedgerRow, *, writer: Writer | None = None, fence: LedgerFence | None = None
+    ) -> dict[str, Any]:
         """The payload on record under the row's id: the row, or the row another task appended
-        first."""
+        first.
+
+        With a `fence`, the row lands only while the fence's run has not failed and its task is
+        not cancelled, and the SDK's `FailedTask` or `CancelledTask` is raised otherwise, as
+        `absurd.set_task_checkpoint_state` raises for a checkpoint. The check share-locks the run
+        and task rows until the transaction commits: an update that would fail the run or cancel
+        the task waits, and the claim sweep, which takes expired runs `FOR UPDATE SKIP LOCKED`,
+        passes over the run until a later sweep. The row lands before the run fails, or not at
+        all."""
         table = LedgerEntry.__table__  # ty: ignore[unresolved-attribute]
         stmt = (
             pg_insert(table)
@@ -109,6 +126,7 @@ class PostgresLedger:
         # has. A concurrent inserter blocks on the unique index until it commits, and the SELECT
         # then reads the committed winner.
         with self._engine.begin() as conn:
+            _hold_the_claim(conn, fence)
             if conn.execute(stmt).first() is not None:
                 return to_jsonable_python(row)
             held = conn.execute(
@@ -141,3 +159,51 @@ class PostgresLedger:
 
     def close(self) -> None:
         self._engine.dispose()
+
+
+class UnfencedRun(LookupError):
+    """A fence naming a run its queue does not hold, so no append can be checked against it."""
+
+    def __init__(self, queue: str, run_id: UUID) -> None:
+        super().__init__(queue, run_id)
+        self.queue = queue
+        self.run_id = run_id
+
+    def __str__(self) -> str:
+        return f"no run {self.run_id} in queue {self.queue} to fence an append by"
+
+
+def _hold_the_claim(conn: Connection, fence: LedgerFence | None) -> None:
+    """Share-lock the fence's run and task rows in `conn`'s transaction, and raise as Absurd's
+    checkpoint write does when the run failed or the task was cancelled."""
+    match fence:
+        case None:
+            return
+        case RunFence(queue=queue, run_id=run_id):
+            runs = table(
+                queue_table("r", queue),
+                column("run_id"),
+                column("task_id"),
+                column("state"),
+                schema="absurd",
+            )
+            tasks = table(
+                queue_table("t", queue), column("task_id"), column("state"), schema="absurd"
+            )
+            held = conn.execute(
+                select(runs.c.state, tasks.c.state)
+                .join_from(runs, tasks, runs.c.task_id == tasks.c.task_id)
+                .where(runs.c.run_id == run_id)
+                .with_for_update(read=True)
+            ).first()
+            match None if held is None else tuple(held):
+                case None:
+                    raise UnfencedRun(queue, run_id)
+                case (_, "cancelled"):
+                    raise CancelledTask()
+                case ("failed", _):
+                    raise FailedTask()
+        case AttemptFence():
+            raise TypeError("a Postgres ledger is fenced by an Absurd run, not a SQLite attempt")
+        case unreachable:
+            assert_never(unreachable)

@@ -40,7 +40,7 @@ import traceback
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, assert_never
 from uuid import UUID, uuid7
 
 from pydantic_core import to_jsonable_python
@@ -58,7 +58,10 @@ from effective.handlers.base import Attempt, EngineSignal, failing_leaf
 from effective.keys import Key
 from effective.ops import (
     DONE_EVENT_PARAM,
+    AttemptFence,
+    LedgerFence,
     LedgerRow,
+    RunFence,
     WaitOutcome,
     Writer,
     emitted_name,
@@ -459,6 +462,22 @@ class ClaimLost(RuntimeError):
     on its last attempt. Absurd's `set_task_checkpoint_state` raises for the same run."""
 
 
+class LedgerClaimLost(ClaimLost):
+    """A ledger append from a claim the task has moved past, refused before the row landed."""
+
+    def __init__(self, task_id: UUID | None, attempt: int, event_id: Key) -> None:
+        super().__init__(task_id, attempt, event_id)
+        self.task_id = task_id
+        self.attempt = attempt
+        self.event_id = event_id
+
+    def __str__(self) -> str:
+        return (
+            f"task {self.task_id} is no longer running as attempt {self.attempt}, so its "
+            f"ledger row {self.event_id.display()!r} was not appended"
+        )
+
+
 class SqliteTaskContext:
     """A durable ``TaskContext`` over SQLite (step/await_event/sleep_until).
 
@@ -521,6 +540,14 @@ class SqliteTaskContext:
     def task_id(self) -> UUID:
         """The task this ctx runs, fixed at construction with the format it reads."""
         return self._task_id
+
+    @property
+    def ledger_fence(self) -> AttemptFence | None:
+        """The claim a ledger append from this ctx runs under, the one its checkpoint writes are
+        fenced by; `None` outside a claim, where checkpoints are written unfenced too."""
+        if self.claimed_as is None:
+            return None
+        return AttemptFence(task_id=self.task_id, attempt=self.claimed_as)
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -755,6 +782,30 @@ class SqliteTaskContext:
         raise _Suspend(until=self._clock() + REPARK_MARGIN)
 
 
+def _claimed_attempt(fence: LedgerFence | None) -> tuple[UUID | None, int | None]:
+    """The task and attempt a SQLite ledger append is fenced by, or neither without a fence."""
+    match fence:
+        case None:
+            return None, None
+        case AttemptFence(task_id=task_id, attempt=attempt):
+            return task_id, attempt
+        case RunFence():
+            raise TypeError("a SQLite ledger is fenced by a task's attempt, not by an Absurd run")
+        case unreachable:
+            assert_never(unreachable)
+
+
+def _runs_as(conn: sqlite3.Connection, task_id: UUID | None, attempt: int) -> bool:
+    """Whether `task_id` is running as `attempt`; called under the write lock."""
+    running = conn.execute(
+        *bind(
+            t"SELECT 1 FROM tasks WHERE task_id={task_id} AND attempt={attempt} "
+            t"AND state='running'"
+        )
+    ).fetchone()
+    return running is not None
+
+
 class SqliteLedger:
     """Append-only canonical ledger over SQLite; idempotent by ``event_id``.
 
@@ -787,9 +838,17 @@ class SqliteLedger:
         self._guard: AbstractContextManager[Any] = write_lock or nullcontext()
         self.hypothetical = hypothetical  # marks the whole lineage, parity with PG
 
-    def append(self, row: LedgerRow, *, writer: Writer | None = None) -> dict[str, Any]:
+    def append(
+        self, row: LedgerRow, *, writer: Writer | None = None, fence: LedgerFence | None = None
+    ) -> dict[str, Any]:
         """The payload on record under the row's id: the row, or the row another task appended
-        first."""
+        first.
+
+        With a `fence`, the row lands only while its task is running as the fence's attempt, the
+        condition `SqliteTaskContext.step` writes a checkpoint under, and `ClaimLost` is raised
+        otherwise. The check and the insert are one statement under the write lock, so no claim
+        lands between them."""
+        fenced_task, claimed_as = _claimed_attempt(fence)
         with self._guard:
             event_id, kind = row.event_id, row.kind
             run_id, payload = self.workflow_run_id, json.dumps(to_jsonable_python(row))
@@ -801,13 +860,17 @@ class SqliteLedger:
                     t"INSERT INTO ledger "
                     t"(event_id, kind, workflow_run_id, payload, recorded_at, hypothetical, "
                     t"writer_task, writer_placement) "
-                    t"VALUES ({event_id}, {kind}, {run_id}, {payload}, {recorded_at}, "
-                    t"{hypothetical}, {task}, {placement}) ON CONFLICT(event_id) DO NOTHING "
-                    t"RETURNING event_id"
+                    t"SELECT {event_id}, {kind}, {run_id}, {payload}, {recorded_at}, "
+                    t"{hypothetical}, {task}, {placement} "
+                    t"WHERE {claimed_as} IS NULL OR EXISTS (SELECT 1 FROM tasks "
+                    t"WHERE task_id={fenced_task} AND attempt={claimed_as} AND state='running') "
+                    t"ON CONFLICT(event_id) DO NOTHING RETURNING event_id"
                 )
             ).fetchone()
             if inserted is not None:
                 return json.loads(payload)
+            if claimed_as is not None and not _runs_as(self.conn, fenced_task, claimed_as):
+                raise LedgerClaimLost(fenced_task, claimed_as, event_id)
             # The append LOST a conflict. `DO NOTHING` returns no row, so read back the winner —
             # in the SAME critical section, the rule `SqliteApp.spawn` states and for the same
             # reason: split the two statements and the row you read is not the one you lost to.

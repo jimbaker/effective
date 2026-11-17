@@ -168,6 +168,7 @@ from effective.ops import (
     AwaitEvent,
     Expired,
     Gather,
+    LedgerFence,
     LedgerRow,
     Minted,
     Named,
@@ -1111,10 +1112,17 @@ class LedgerWriter(Protocol):
     It answers the payload on record under the row's id: the row, or the row another task
     appended first. A store that does not read the record back answers `None`.
 
+    `fence` is the claim the append runs under, read from the ctx's optional `ledger_fence`. A
+    store given one appends only while that claim still holds, the condition the engine writes a
+    checkpoint under, and raises the engine's lost-claim error otherwise: the handler appends a
+    row before it writes the op's checkpoint, so a worker whose lease expired in between would
+    otherwise land a row its successor never decided on. `None` appends unfenced, as a ctx outside
+    a claim writes its checkpoints.
+
     `read` answers the payload on record under an id, or `None` when no row holds it."""
 
     def append(
-        self, row: LedgerRow, *, writer: Writer | None = None
+        self, row: LedgerRow, *, writer: Writer | None = None, fence: LedgerFence | None = None
     ) -> Mapping[str, Any] | None: ...
 
     def read(self, event_id: Key) -> Mapping[str, Any] | None: ...
@@ -2566,7 +2574,10 @@ class DurableHandler:
         # written and only the canonical append is suppressed — the guarantee a fork needs,
         # without the damage. The other half of counterfactual safety (stopping a world-mutating
         # TOOL) is `effective.sandbox.DryRun`; this seam does not cover it.
-        held = None if self.ledger is None else self.ledger.append(row, writer=writer)
+        if self.ledger is None:
+            return _dump(row)
+        fence = getattr(self.ctx, "ledger_fence", None)
+        held = self.ledger.append(row, writer=writer, fence=fence)
         return _dump(row) if held is None else dict(held)
 
     def _read_ledger(self, event_id: Key) -> dict[str, Any] | None:

@@ -58,7 +58,7 @@ PROBE = textwrap.dedent(
             class Ledger:
                 hypothetical = True
 
-                def append(self, row, *, writer=None):
+                def append(self, row, *, writer=None, fence=None):
                     pass
 
             def workflow(run_id):

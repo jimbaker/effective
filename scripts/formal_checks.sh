@@ -52,6 +52,7 @@ FORMAL_CHECKS=(
     "verify erp_claim.qnt --invariant=liveClaimHasMatch --max-steps=30 --backend=tlc"
     "verify erp_claim.qnt --invariant=noRoundBeforeEnded --max-steps=30 --backend=tlc"
     "verify erp_claim.qnt --invariant=creditedOnce --max-steps=30 --backend=tlc"
+    "verify erp_claim.qnt --invariant=endingsAreTheDecision --max-steps=30 --backend=tlc"
     # An approval licenses what a settlement sends, across crashes, deploys, two workers and two
     # rounds. TLC enumerates the whole graph (diameter 32), so each verdict is unbounded.
     "verify plan_license.qnt --invariant=licensed --max-steps=40 --backend=tlc"
@@ -60,6 +61,7 @@ FORMAL_CHECKS=(
     # under one executor's name and at most two crashes, within the steps given.
     "verify cash_ownership.qnt --invariant=ownedWork --max-steps=24 --backend=tlc"
     "verify cash_ownership.qnt --invariant=holderNotRefused --max-steps=24 --backend=tlc"
+    "verify cash_ownership.qnt --invariant=neverLateLanded --max-steps=24 --backend=tlc"
     # A write-off across its collector's death, the dead collector's late ERP calls, a later
     # episode's collector and a settlement's credit. TLC exhausts the model within the steps.
     # Lean proves its safety for any number of deaths; here TLC checks `safe` and the Lean
@@ -116,6 +118,7 @@ FORMAL_EXPECT_VIOLATION=(
     "erp_claim.qnt|--invariant=neverForeignUndone --max-steps=30 --backend=tlc|a compensation removes the match a person made"
     "erp_claim.qnt|--invariant=neverSecondRound --max-steps=30 --backend=tlc|a second round opens and settles"
     "erp_claim.qnt|--invariant=neverContinued --max-steps=30 --backend=tlc|a round that ended unlanded is continued"
+    "erp_claim.qnt|--invariant=neverLateRefused --max-steps=30 --backend=tlc|a superseded attempt's ending row is delivered and refused"
     "plan_license.qnt|--invariant=neverSent --max-steps=40 --backend=tlc|a settlement sends a leg"
     "plan_license.qnt|--invariant=neverCompensated --max-steps=40 --backend=tlc|a rejected leg is compensated"
     "plan_license.qnt|--invariant=neverRefusedOnReplay --max-steps=40 --backend=tlc|a restart under a changed plan is refused at the gate"
@@ -131,6 +134,7 @@ FORMAL_EXPECT_VIOLATION=(
     "cash_ownership.qnt|--invariant=neverResumedAttempt --max-steps=24 --backend=tlc|a retry runs the attempt it held at its crash"
     "cash_ownership.qnt|--invariant=neverResumedSuccessor --max-steps=24 --backend=tlc|a retry spawns the successor it held at its crash"
     "cash_ownership.qnt|--invariant=neverResumedGeneration --max-steps=24 --backend=tlc|a retry posts the generation it held at its crash"
+    "cash_ownership.qnt|--invariant=neverLateRefused --max-steps=24 --backend=tlc|a crashed invocation's work is delivered and refused"
     "write_off.qnt|--main=write_off_all --invariant=neverWrittenOff --max-steps=200 --backend=tlc|a write-off is kept"
     "write_off.qnt|--main=write_off_all --invariant=neverUnpostedAfterWriteOff --max-steps=200 --backend=tlc|a credit's attempt finds its obligation written off"
     "write_off.qnt|--main=write_off_all --invariant=neverTookBack --max-steps=200 --backend=tlc|a successor finds a posted memo another collector left to take back"
@@ -212,6 +216,10 @@ FORMAL_TEETH=(
     "cash_ownership.qnt|attemptByToken: true|attemptByToken: false|--invariant=ownedWork --max-steps=24 --backend=tlc|an executor comparison must admit a non-holder to the attempt's work"
     "cash_ownership.qnt|generationByToken: true|generationByToken: false|--invariant=ownedWork --max-steps=24 --backend=tlc|an executor comparison must admit a non-holder to the generation's posting"
     "cash_ownership.qnt|successorByToken: true|successorByToken: false|--invariant=ownedWork --max-steps=24 --backend=tlc|an executor comparison must admit a non-holder to the successor's spawn"
+    # Without the engine's ledger fence, late work lands; the ownership properties hold anyway, and
+    # a superseded attempt's ending can claim the shared key before its successor's.
+    "cash_ownership.qnt|fenced: true|fenced: false|--invariant=neverLateLanded --max-steps=24 --backend=tlc|an unfenced ledger must let a crashed invocation's work land late"
+    "erp_claim.qnt|fenced: true|fenced: false|--invariant=endingsAreTheDecision --max-steps=30 --backend=tlc|an unfenced ledger must let a superseded attempt's ending claim the key before its successor's"
     # Each rule of the write-off's recovery, against the property it keeps.
     "write_off.qnt|claimOnHead: true|claimOnHead: false|--main=write_off_all --invariant=approvedWriteOffs --max-steps=200 --backend=tlc|a write-off claimed on a moved head must write off a revision no one approved"
     "write_off.qnt|settlementYields: true|settlementYields: false|--main=write_off_all --invariant=writeOffsRecorded --max-steps=200 --backend=tlc|a settlement recording over a write-off in flight must record a forgiven debt as discharged"

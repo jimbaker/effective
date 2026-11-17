@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from typing import Any, Never, assert_never
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 from pydantic_core import PydanticSerializationError, to_jsonable_python
@@ -192,6 +193,29 @@ class AwaitEvent[T]:
     def __post_init__(self) -> None:
         if self.deadline is not None:
             refuse_a_naive_instant(self.deadline, "a wait's deadline")
+
+
+@dataclass(frozen=True)
+class AttemptFence:
+    """A claim on the embedded engine: an append under it lands only while `task_id` is running as
+    `attempt`, the predicate the engine's checkpoint writes carry."""
+
+    task_id: UUID
+    attempt: int
+
+
+@dataclass(frozen=True)
+class RunFence:
+    """A claim on Absurd: an append under it is refused with the SDK's `CancelledTask` once its
+    task is cancelled, and with `FailedTask` once `run_id` has failed, as
+    `absurd.set_task_checkpoint_state` refuses a checkpoint."""
+
+    queue: str
+    run_id: UUID
+
+
+type LedgerFence = AttemptFence | RunFence
+"""The claim a ledger append runs under; a ctx outside a claim offers none."""
 
 
 @dataclass(frozen=True)

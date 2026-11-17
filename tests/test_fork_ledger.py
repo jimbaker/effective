@@ -188,10 +188,7 @@ def test_a_colon_bearing_child_run_id_is_refused_at_every_minting_site():
     class _Hyp:
         hypothetical = True
 
-        # Accepts `writer=`: a double that takes MORE than the contract demands still satisfies
-        # the narrower one. A LEAF stub, so ignoring the value is correct; a delegating wrapper
-        # would have to forward it.
-        def append(self, row, *, writer=None):
+        def append(self, row, *, writer=None, fence=None):
             pass
 
         def read(self, event_id):
@@ -235,10 +232,7 @@ def test_a_fork_ledger_cannot_wrap_another_fork_ledger():
     class _Hyp:
         hypothetical = True
 
-        # Accepts `writer=`: a double that takes MORE than the contract demands still satisfies
-        # the narrower one. A LEAF stub, so ignoring the value is correct; a delegating wrapper
-        # would have to forward it.
-        def append(self, row, *, writer=None):
+        def append(self, row, *, writer=None, fence=None):
             pass
 
         def read(self, event_id):
