@@ -29,7 +29,6 @@ from effective.config.combinator import (
     Scalar,
     UnboundName,
     Undeclared,
-    both,
     declare,
     digest,
     given,
@@ -39,6 +38,7 @@ from effective.config.combinator import (
     over,
     record,
     resolve,
+    union,
     within,
 )
 from effective.config.secrets import SecretRef
@@ -115,10 +115,10 @@ def test_a_name_is_a_dotted_path_of_segments(name):
 
 def test_a_name_is_either_a_record_or_its_leaves():
     with pytest.raises(NameCollision):
-        both(given("models", {"critic": "x"}), given("models.critic", "y"))
+        union(given("models", {"critic": "x"}), given("models.critic", "y"))
     with pytest.raises(NameCollision):
-        both(declare("models", STR), declare("models.critic", STR))
-    leaves = both(given("models.critic", "x"), given("models.proposer", "y"))
+        union(declare("models", STR), declare("models.critic", STR))
+    leaves = union(given("models.critic", "x"), given("models.proposer", "y"))
     assert leaves.names() == (("models", "critic"), ("models", "proposer"))
 
 
@@ -196,7 +196,7 @@ def test_declare_refuses_what_is_no_schema():
 
 def test_two_parts_declaring_one_name_at_two_schemas_refuse():
     with pytest.raises(Mistyped):
-        both(declare("x", INT), declare("x", optional(INT)))
+        union(declare("x", INT), declare("x", optional(INT)))
 
 
 def test_equality_sees_schemas_and_the_digest_does_not():
@@ -225,7 +225,7 @@ def test_signed_zero_is_one_value():
     plus, minus = given("x", 0.0), given("x", -0.0)
     assert plus == minus
     assert hash(plus) == hash(minus)
-    assert both(plus, minus) == plus
+    assert union(plus, minus) == plus
 
 
 def test_a_string_subclass_is_not_a_string():
@@ -238,7 +238,7 @@ def test_a_string_subclass_is_not_a_string():
 
 def test_nothing_a_caller_holds_changes_a_config():
     config = given("l", [1])
-    composed = (both(config), within("n", config), over(config, given("l", [2]), layer="L"))
+    composed = (union(config), within("n", config), over(config, given("l", [2]), layer="L"))
     with pytest.raises(AttributeError):
         config.values[("l",)].append(2)  # ty: ignore[unresolved-attribute]
     with pytest.raises(TypeError):
@@ -262,15 +262,15 @@ def test_a_given_value_is_a_copy():
 
 
 def test_history_records_each_layer_in_order():
-    base = both(given("erp", "scripted"), given("case", "clean"))
+    base = union(given("erp", "scripted"), given("case", "clean"))
     layered = over(over(base, given("erp", "live"), layer="live"), given("erp", "x"), layer="cli")
     assert (history(layered, "erp"), history(layered, "case")) == (("live", "cli"), ())
 
 
-def test_both_merges_differing_histories_of_one_binding_in_sorted_order():
+def test_union_merges_differing_histories_of_one_binding_in_sorted_order():
     a = over(given("x", 1), given("x", 2), layer="live")
     b = over(given("x", 0), given("x", 2), layer="cli")
-    assert history(both(a, b), "x") == history(both(b, a), "x") == ("cli", "live")
+    assert history(union(a, b), "x") == history(union(b, a), "x") == ("cli", "live")
 
 
 TWICE = over(over(given("x", 1), given("x", 2), layer="z"), given("x", 3), layer="a")
@@ -294,12 +294,12 @@ REPEATED = over(over(given("x", 1), given("x", 2), layer="l"), given("x", 3), la
         "a repeated layer, given before",
     ],
 )
-def test_both_keeps_a_chain_of_layers_in_the_order_applied(parts, layers):
-    assert history(both(*parts), "x") == layers
+def test_union_keeps_a_chain_of_layers_in_the_order_applied(parts, layers):
+    assert history(union(*parts), "x") == layers
 
 
 def test_within_prefixes_every_name_whole():
-    nested = within("horizon", both(given("seed", 7), declare("paths.count", INT)))
+    nested = within("horizon", union(given("seed", 7), declare("paths.count", INT)))
     assert nested.names() == (("horizon", "paths", "count"), ("horizon", "seed"))
 
 
@@ -315,7 +315,7 @@ class Firm(BaseModel):
     erp: dict[str, SecretRef]
 
 
-FIRM = both(
+FIRM = union(
     given("case", "sla-cap"),
     given("critic", True),
     given("models.proposer", "scripted"),
@@ -342,16 +342,16 @@ def test_resolve_builds_nested_objects_from_dotted_names():
 
 def test_resolve_refuses_a_hole():
     with pytest.raises(UnboundName) as refused:
-        resolve(both(FIRM, declare("budget", optional(FLOAT))), Firm)
+        resolve(union(FIRM, declare("budget", optional(FLOAT))), Firm)
     assert refused.value.names == (("budget",),)
 
 
 @pytest.mark.parametrize(
     ("config", "names"),
     [
-        (both(FIRM, given("extra", 1)), (("extra",),)),
+        (union(FIRM, given("extra", 1)), (("extra",),)),
         (
-            both(
+            union(
                 given("case", "x"),
                 given("models.proposer", "s"),
                 given("models.critic", "s"),
@@ -502,7 +502,7 @@ def test_resolve_refuses_a_value_of_another_type_than_the_field():
             Ref,
             (("x",), ("x", "name"), ("x", "purpose"), ("x", "scope")),
         ),
-        (both(given("inner.p", 1), given("inner.q", 2)), NestedIgnoring, (("inner", "q"),)),
+        (union(given("inner.p", 1), given("inner.q", 2)), NestedIgnoring, (("inner", "q"),)),
         (given("x", "Decimal('1')"), Decimalized, (("x",),)),
         (given("x", REF), Rescoped, (("x",), ("x", "name"), ("x", "purpose"), ("x", "scope"))),
         (given("x", 1), ShadowedByExtra, (("x",),)),

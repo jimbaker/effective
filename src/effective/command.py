@@ -12,10 +12,12 @@ command's text reaches a stream:
 | `None`              | nothing                          | 0                          |
 | a `Report`          | its text and a newline to stdout | its code, 0 unless it says |
 | a `Refusal`         | its text and a newline to stderr | its code, 2 unless it says |
+| a pydantic model    | its JSON and a newline to stdout | 0                          |
 
 The text is a `Template`, which `run` renders with `effective.markdown.markdown`, or a `Markdown`
 that processor rendered, such as a `table`'s. A `str` built any other way is refused by
-the signature, so a report's values reach the stream escaped.
+the signature, so a report's values reach the stream escaped. A model is data, for a pipe: its
+schema says what it holds, and its JSON is pydantic's.
 
 Any argument parser fits in front: a cyclopts app is the command
 `lambda argv: app(list(argv), result_action="return_value")`. The parser writes its own help and
@@ -27,6 +29,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from string.templatelib import Template
 from typing import TextIO, assert_never
+
+from pydantic import BaseModel
 
 from effective.markdown import Markdown, markdown
 
@@ -49,8 +53,8 @@ class Refusal:
     code: int = 2
 
 
-type Said = int | Report | Refusal | None
-"""What a command returns: its exit code, nothing, or text and the code it exits with."""
+type Said = int | Report | Refusal | BaseModel | None
+"""What a command returns: its exit code, nothing, text and the code it exits with, or data."""
 
 
 def run(command: Callable[[Sequence[str]], Said], argv: Sequence[str]) -> int:
@@ -67,12 +71,17 @@ def run(command: Callable[[Sequence[str]], Said], argv: Sequence[str]) -> int:
         case Refusal(text=text, code=code):
             _write(sys.stderr, text)
             return code
+        case BaseModel() as data:
+            _write(sys.stdout, data)
+            return 0
         case unreachable:
             assert_never(unreachable)
 
 
-def _write(stream: TextIO, text: Text) -> None:
+def _write(stream: TextIO, text: Text | BaseModel) -> None:
     match text:
+        case BaseModel():
+            stream.write(text.model_dump_json(indent=2))
         case Markdown():
             stream.write(text)
         case Template():

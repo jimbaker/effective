@@ -26,8 +26,8 @@ from collections.abc import Callable
 from pathlib import Path
 from uuid import UUID
 
+from effective import config as cfg
 from effective.checkpoints import keys, read_sqlite_conn
-from effective.config.combinator import Conflict, both, digest, given, history
 from effective.graph.lineage import canonical
 from effective.graph.view import Node, from_keys, to_mermaid
 from examples.agent_firm.__main__ import FIRM, NO_CRITIC, main, settle
@@ -61,7 +61,7 @@ def captured(run: Callable[[], object]) -> str:
     return out.getvalue()
 
 
-def settled(config, run_id: str) -> tuple[str, tuple[str, ...]]:
+def settled(config: cfg.Config, run_id: str) -> tuple[str, tuple[str, ...]]:
     """What a run under `config` printed, and its tape's keys with its run id scrubbed."""
     with tempfile.TemporaryDirectory() as directory:
         printed = captured(lambda: settle(config, kept_in=Path(directory), run_id=run_id))
@@ -88,14 +88,14 @@ def main_() -> None:
     print(re.sub(r"sha256-[0-9a-f]+", "sha256-…", runs["the critic"][0]), end="")
 
     section("composition")
-    print('NO_CRITIC = over(FIRM, given("critic", False), layer="no-critic")')
-    print("history(NO_CRITIC, 'critic') ->", history(NO_CRITIC, "critic"))
-    print("digest(FIRM)      ->", digest(FIRM))
-    print("digest(NO_CRITIC) ->", digest(NO_CRITIC))
+    print('NO_CRITIC = cfg.over(FIRM, cfg.given("critic", False), layer="no-critic")')
+    print("cfg.history(NO_CRITIC, 'critic') ->", cfg.history(NO_CRITIC, "critic"))
+    print("cfg.digest(FIRM)      ->", cfg.digest(FIRM))
+    print("cfg.digest(NO_CRITIC) ->", cfg.digest(NO_CRITIC))
     try:
-        both(FIRM, given("critic", False))
-    except Conflict as refused:
-        print('both(FIRM, given("critic", False)) -> Conflict:', refused)
+        cfg.union(FIRM, cfg.given("critic", False))
+    except cfg.Conflict as refused:
+        print('cfg.union(FIRM, cfg.given("critic", False)) -> Conflict:', refused)
 
     section("show")
     print("$ python -m examples.agent_firm sla-cap --no-critic --show", end="\n\n")

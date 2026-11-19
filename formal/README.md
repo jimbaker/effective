@@ -13,7 +13,7 @@ makes. They are not all of it: [`lean/README.md`](lean/README.md) lists every Le
 | sketch | what it shows | technique | tools |
 |---|---|---|---|
 | [1](#1-replay-reproduces-a-run) | replaying a recorded run gives the same outcome without re-running its effects, and the ledger only grows | operational semantics; case analysis on rules; induction on runs | Lean |
-| [2](#2-the-config-combinators-algebra) | `both` composes configs as a commutative, idempotent, associative partial operation; `over` is an ordered update, with right identity and no associativity | algebraic laws of a partial operation; counterexample witnesses; test vectors | Lean, conformance tests |
+| [2](#2-the-config-combinators-algebra) | `union` composes configs as a commutative, idempotent, associative partial operation; `over` is an ordered update, with right identity and no associativity | algebraic laws of a partial operation; counterexample witnesses; test vectors | Lean, conformance tests |
 | [3](#3-budget-accrual-under-gather-is-schedule-independent) | with a budget per branch, the branches of a `gather` run the same ops whatever order their steps interleave in; with one shared budget, even behind a lock, which ops run depends on the order | interleavings; a conserved quantity | Lean and Quint |
 | [4](#4-a-write-off-survives-its-collectors-death) | a write-off is accounted for whatever collectors die, and whenever their late steps land | transition systems; an inductive invariant; one model admitting every run of another | Lean and Quint together |
 
@@ -43,7 +43,7 @@ Three questions follow, and each needs a different kind of mathematics.
 1. **What does one op do to the state?** That is an *operational semantics*: a relation from a
    state and an op to the next state, written as inference rules. Proofs about it go by cases
    over the rules and by induction over runs (sketch 1).
-2. **How do parts compose?** Configs combine with `both` and `over`; branch spends fold at a
+2. **How do parts compose?** Configs combine with `union` and `over`; branch spends fold at a
    barrier; a gate's verdicts fold over its policies. Each is an *algebra*: a set with operations
    and laws such as associativity. Laws over infinitely many values are proved once, by
    induction and case analysis, in Lean (sketch 2).
@@ -356,24 +356,24 @@ crashes a run before each op in turn, on SQLite and Postgres, and checks the rep
 
 ## 2. The config combinator's algebra
 
-**Claim.** `both` composes configs as a partial operation that is commutative, associative
+**Claim.** `union` composes configs as a partial operation that is commutative, associative
 wherever defined, and, on well-formed configs, idempotent with the empty config as its identity: a
 partial commutative idempotent monoid on well-formed configs. `over` applies an ordered update:
 it has a right identity, no left identity, and is not associative. "Equal" here compares whether
 the result is defined and, when it is, every name's schema, value and history of layers.
 
 **Example.** In the README's example, `FIRM` binds `critic` to `True`.
-`NO_CRITIC = over(FIRM, given("critic", False), layer="no-critic")` updates it, and the history
-records the layer: `history(NO_CRITIC, 'critic') == ('no-critic',)`. Composing instead,
-`both(FIRM, given("critic", False))` refuses with `Conflict`: `both` combines parts that agree, and
-these two bind one name to two values.
+`NO_CRITIC = cfg.over(FIRM, cfg.given("critic", False), layer="no-critic")` updates it, and
+the history records the layer: `cfg.history(NO_CRITIC, 'critic') == ('no-critic',)`. Composing
+instead, `cfg.union(FIRM, cfg.given("critic", False))` refuses with `Conflict`: `union`
+combines parts that agree, and these two bind one name to two values.
 
 **Statement.** A config is a function $c : \mathsf{Path} \to \mathsf{Entry}_\varepsilon$, where
 $\varepsilon$ marks a path the config does not declare, and an entry holds a schema and, when the
 name is bound, a value and its history of layers. A config is *well-formed*, $\mathsf{WF}(c)$, when
 no declared path is a proper prefix of another. Composition can refuse, written $\bot$, which is
 distinct from $\varepsilon$: composing two parts that both leave a path undeclared succeeds, with
-the path undeclared. `both` is defined pointwise. At one path, taking the first case that applies:
+the path undeclared. `union` is defined pointwise. At one path, taking the first case that applies:
 
 $$
 \varepsilon \sqcup y = y \qquad x \sqcup \varepsilon = x \qquad
@@ -411,10 +411,10 @@ history of each path $b$ binds.
 | disjoint updates commute | updates binding disjoint paths give the same config in either order | `over_disjoint_comm` |
 | a later update overwrites | when the compositions succeed and the later update binds a path wherever the earlier one does, the value is the later update's alone, and the history is the base's followed by each layer that bound the path, in order | `over_overwrites` |
 
-**Proof.** Two ideas carry the `both` laws.
+**Proof.** Two ideas carry the `union` laws.
 
 *Reduce to one path.* Each law of configs follows from the same law at a single path, because
-`both` works path by path. At one path each argument has one of three shapes (undeclared,
+`union` works path by path. At one path each argument has one of three shapes (undeclared,
 declared and unbound, bound), so associativity there has $3^3 = 27$ cases (`bothD_assoc`). Each
 closes by deciding the schema and value equalities and by the associativity of the history join
 `hjoin`. That join treats an empty history as neutral, so a chain of layers applied in order keeps
@@ -442,15 +442,16 @@ succeeds. Grouping the updates first computes $b \triangleleft c$, which refuses
 declare `y`. Regrouping updates can change whether the composition succeeds.
 
 **Anchors.** `formal/lean/Effective/Config.lean`: the laws above, `within_both` (a prefix
-distributes over `both`) and `canonical_perm` (the digest's input ignores the order names were
-bound in). `formal/lean/Effective/ConfigRefine.lean` proves that the finite evaluator the vectors
-run (`bothF`, `overF`) computes this algebra, so a vector row is the algebra's answer and not only
-an evaluator's.
+distributes over `both`, the Lean model's name for Python's `union`) and `canonical_perm` (the digest's input
+ignores the order names were bound in). `formal/lean/Effective/ConfigRefine.lean` proves that the
+finite evaluator the vectors run (`bothF`, `overF`) computes this algebra, so a vector row is the
+algebra's answer and not only an evaluator's.
 
-**Code.** `both` and `over` in `src/effective/config/combinator.py`.
+**Code.** `union` and `over` in `src/effective/config/combinator.py`, read as `cfg.union` and
+`cfg.over`. The Lean model names the operation `both`, so its theorems are `both_comm` and the rest.
 
 **Tests.** `tests/test_config_conformance.py` runs every row of `formal/config_vectors.json`
-through the Python and, over each row's parts, checks that `both` commutes, groups either way, and
+through the Python and, over each row's parts, checks that `union` commutes, groups either way, and
 that `within` distributes over it. `tests/test_config_laws.py` states the laws and non-laws
 directly, `test_over_is_not_associative` among them.
 

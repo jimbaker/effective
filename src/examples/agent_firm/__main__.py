@@ -37,9 +37,9 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from effective import Usage
+from effective import config as cfg
 from effective.cli import configured
 from effective.command import run as written
-from effective.config.combinator import FLOAT, Config, both, digest, given, optional, over, resolve
 from effective.config.secrets import Credentials, SecretRef
 from effective.engines.sqlite import SqliteApp, SqliteLedger
 from effective.keys import Segment
@@ -98,19 +98,19 @@ def deducted(case: Case) -> Proposal:
     return Proposal(credit=case.gap, rationale="the customer's deduction", cites=cites)
 
 
-FIRM = both(
-    given("case", "sla-cap"),
-    given("critic", True),
-    given("erp", "scripted"),
-    given("models.proposer", "scripted"),
-    given("models.critic", "scripted"),
-    given("approvers", [str(CONTROLLER)]),
-    given("budget", None, optional(FLOAT)),
-    given("odoo.password", ODOO_PASSWORD),
+FIRM = cfg.union(
+    cfg.given("case", "sla-cap"),
+    cfg.given("critic", True),
+    cfg.given("erp", "scripted"),
+    cfg.given("models.proposer", "scripted"),
+    cfg.given("models.critic", "scripted"),
+    cfg.given("approvers", [str(CONTROLLER)]),
+    cfg.given("budget", None, cfg.optional(cfg.FLOAT)),
+    cfg.given("odoo.password", ODOO_PASSWORD),
 )
 """What stands a run of this script up, before any flag."""
 
-NO_CRITIC = over(FIRM, given("critic", False), layer="no-critic")
+NO_CRITIC = cfg.over(FIRM, cfg.given("critic", False), layer="no-critic")
 """The firm without its critic: its models decide the whole deduction, and the contract still
 grants $12,000."""
 
@@ -194,6 +194,7 @@ def run(
     manifest = admit(pinned).model_copy(update={"settlement": settled_as(run_id)})
     world.operations = {**world.operations, **operations(app)}
     limits = {str(ruler): LIMIT for ruler in approvers}
+
     def ledger(run: str) -> AbstractContextManager[SqliteLedger]:
         return nullcontext(SqliteLedger(app.conn, run, app.write_lock))
 
@@ -246,10 +247,12 @@ def scripted_firm(case: Case, erp: Erp, told: Callable[[Mapping[str, Any]], Any]
     )
 
 
-def admits(case: Case, round: Round, config: Config | None = None) -> Callable[[Pinned], Manifest]:
+def admits(
+    case: Case, round: Round, config: cfg.Config | None = None
+) -> Callable[[Pinned], Manifest]:
     """What a run of this script admits, at the knowledge it pins: `config`'s values and its
     digest, where `config` stands up `case`: `FIRM` with `case` as a layer when it is left out."""
-    config = config or over(FIRM, given("case", case.name), layer="case")
+    config = config or cfg.over(FIRM, cfg.given("case", case.name), layer="case")
     settled = resolved(config)
     if settled.case != case.name:
         raise OtherCase(case.name, settled.case)
@@ -262,7 +265,7 @@ def admits(case: Case, round: Round, config: Config | None = None) -> Callable[[
         code=CODE,
         models=settled.models.model_dump(),
         budget=budget,
-        config=digest(config),
+        config=cfg.digest(config),
     )
     return lambda pinned: admit(knowledge=pinned)
 
@@ -278,9 +281,9 @@ class OtherCase(ValueError):
         return f"the config stands up {self.configured}, not {self.case}"
 
 
-def resolved(config: Config) -> FirmConfig:
+def resolved(config: cfg.Config) -> FirmConfig:
     """`config`'s values as the firm reads them."""
-    return resolve(config, FirmConfig)
+    return cfg.resolve(config, FirmConfig)
 
 
 def told(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -292,7 +295,7 @@ def told(args: Mapping[str, Any]) -> dict[str, Any]:
     return {"ok": True}
 
 
-def settle(config: Config, *, kept_in: Path | None = None, run_id: str | None = None) -> None:
+def settle(config: cfg.Config, *, kept_in: Path | None = None, run_id: str | None = None) -> None:
     """Resolve the case `config` names, as `config` stands the firm up, and print what the run
     did. The run's database is kept in `kept_in`, a temporary directory by default."""
     settled = resolved(config)

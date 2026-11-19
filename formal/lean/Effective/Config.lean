@@ -6,10 +6,11 @@ import Mathlib.Data.String.Basic
 /-!
 # Effective: the config combinator's algebra
 
-`effective.config.combinator` composes configs top down: `both` is a compatible union, `over` an
-ordered update checked against the base's declarations, `within` a prefix, and the canonical
-form (the digest's input) the bound names and values in sorted order. This file models that
-algebra and proves the laws `docs/config-combinator-design.md` (effective-workspace) states.
+`effective.config.combinator` composes configs top down: `union`, modeled here as `both`, is a
+compatible union, `over` an ordered update checked against the base's declarations, `within` a
+prefix, and the canonical form (the digest's input) the bound names and values in sorted order.
+This file models that algebra and proves the laws `docs/config-combinator-design.md`
+(effective-workspace) states.
 
 A config is a function from paths to an optional entry: the declared schema, and, when bound,
 the value with its history of layers. Schemas and values are abstract types with decidable
@@ -650,7 +651,7 @@ def failsOf (names : List Path) (f : Path → Except Refusal (Option (Entry S V)
 def joinF (parts : List (FConfig S V)) (p : Path) : Except Refusal (Option (Entry S V)) :=
   parts.foldl (fun acc part => acc.bind (bothAt · (lookupF part p))) (.ok none)
 
-/-- `both` over any number of parts, as Python's variadic `both`: each name's entries joined in
+/-- `both` over any number of parts, as Python's variadic `union`: each name's entries joined in
     part order, then the prefix check on the result. -/
 def bothF (parts : List (FConfig S V)) : Outcome S V :=
   let names := canonSet (parts.flatMap (·.map (·.1)))

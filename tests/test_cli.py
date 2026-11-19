@@ -15,7 +15,6 @@ from effective.config.combinator import (
     SECRET,
     STR,
     Undeclared,
-    both,
     declare,
     digest,
     given,
@@ -24,6 +23,7 @@ from effective.config.combinator import (
     optional,
     over,
     record,
+    union,
 )
 from effective.config.secrets import SecretRef
 from effective.markdown import markdown
@@ -47,7 +47,7 @@ class Firm(BaseModel):
     password: SecretRef
 
 
-FIRM = both(
+FIRM = union(
     given("case", "sla-cap"),
     given("critic", True),
     given("erp", "scripted"),
@@ -138,13 +138,13 @@ def test_a_refusal_is_a_refusal(argv, says):
 
 
 def test_a_hole_the_command_line_leaves_is_refused():
-    refused = firm([], config=both(FIRM, declare("region", STR)))
+    refused = firm([], config=union(FIRM, declare("region", STR)))
     assert isinstance(refused, Refusal)
     assert "unbound region" in hole(refused)
 
 
 def test_a_hole_the_command_line_fills_resolves():
-    holed = both(FIRM, declare("region", STR))
+    holed = union(FIRM, declare("region", STR))
 
     class Regional(Firm):
         region: str
@@ -269,7 +269,7 @@ def test_show_names_no_last_layer_for_two_parts_merged():
     # so `--show` lists the layers and names none of them the last.
     live = over(given("erp", "scripted"), given("erp", "odoo"), layer="live")
     pinned = over(given("erp", "scripted"), given("erp", "odoo"), layer="cli")
-    assert shown(both(live, pinned), [])["erp"] == ['`"odoo"`', "cli, live"]
+    assert shown(union(live, pinned), [])["erp"] == ['`"odoo"`', "cli, live"]
 
 
 def test_configured_hands_the_run_the_layered_config_beside_its_model():

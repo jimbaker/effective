@@ -28,6 +28,8 @@ from effective.keys.grammar import (
     KeySyntaxError,
     parse,
 )
+from effective.refusals import CompositionRefused as CompositionRefused
+from effective.refusals import Unretryable as Unretryable
 
 
 @dataclass(frozen=True)
@@ -540,10 +542,6 @@ type WorkflowOp = (
 )
 
 
-class Unretryable(Exception):
-    """An error a retry would raise again, so its task fails on the attempt that raised it."""
-
-
 class UnreadLedger(Unretryable):
     """A ledger read where no ledger is held, which an answer of `None` would report as a row
     absent."""
@@ -634,19 +632,6 @@ class RecordedValueRejected(ValueError, Unretryable):
 
 def _holds_structure(text: str) -> bool:
     return any(byte in text for byte in METACHARACTERS)
-
-
-class CompositionRefused(ValueError, Unretryable):
-    """The substrate refused a COMPOSITION: the `LOUD` cell of the composition table, typed.
-
-    A programming error: the workflow composed something the substrate cannot run, and replay
-    makes the refusal deterministic, so a retry would raise it again. Its task fails on the attempt
-    that raised it, reported as this error, and a spawned child answers its parent `Failed` first,
-    so a joining parent learns which child failed and why instead of waiting on it.
-
-    One base for every composition refusal, so a refusal added later is `Unretryable` by
-    construction. It subclasses `ValueError`, so an `except ValueError` at a call site still
-    catches one."""
 
 
 class FormattedEventName(CompositionRefused):

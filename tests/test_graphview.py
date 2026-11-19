@@ -1045,6 +1045,40 @@ def test_a_label_the_caller_gives_names_the_node_escaped_like_a_key():
     assert out.splitlines()[1:3] == ['  n0["tool:a"]', '  n1[("r1:he said #quot;hi#quot;")]']
 
 
+def test_grouped_nodes_draw_in_their_group_and_an_edge_across_groups_joins_the_groups():
+    """Mermaid lays a subgraph out in its own direction only while none of its nodes links
+    outside it, so an edge between two groups is drawn between the groups."""
+    graph = from_keys("r1", ["a", "b", "c", "d"])
+    out = to_mermaid(graph, direction="LR", group=lambda node: "one" if node.key < "c" else "two")
+    assert out.splitlines() == [
+        "graph LR",
+        '  subgraph g0["one"]',
+        "  direction TB",
+        '  n0["a"]',
+        '  n1["b"]',
+        "  n0 --> n1",
+        "  end",
+        '  subgraph g1["two"]',
+        "  direction TB",
+        '  n2["c"]',
+        '  n3["d"]',
+        "  n2 --> n3",
+        "  end",
+        "  g0 --> g1",
+    ]
+
+
+def test_a_group_names_its_subgraph_in_entities():
+    """A group's name is author text, so its quote, markup and entity syntax are written as
+    entities, as a node's label is."""
+    graph = from_keys("r1", ["a"])
+    out = to_mermaid(graph, group=lambda node: 'debt <b>held</b> & "q" #1')
+    assert (
+        out.splitlines()[1]
+        == '  subgraph g0["debt #lt;b#gt;held#lt;/b#gt; #amp; #quot;q#quot; #35;1"]'
+    )
+
+
 def test_the_projection_sigil_reaches_every_renderer_unescaped():
     """`*` marks a coordinate a view dropped, so it lands in a label wherever a fold does. It needs
     no escape anywhere the graph renders: XML text and attribute data both take it verbatim, and

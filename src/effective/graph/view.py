@@ -1027,6 +1027,7 @@ def to_mermaid(
     direction: str = "TD",
     title: str | None = None,
     label: Callable[[Node], str] | None = None,
+    group: Callable[[Node], str] | None = None,
 ) -> str:
     """Render a graph as a Mermaid flowchart: the portable target.
 
@@ -1039,11 +1040,18 @@ def to_mermaid(
     A node is labeled by its key, or by `label(node)` when the caller gives one; either label is
     escaped and carries the node's count, state and measurements, and node ids and edges stay
     tied to keys. Node labels carry the count when a folded node stands for more than one
-    execution, and edge labels carry the traversal count when an edge was taken more than once."""
+    execution, and edge labels carry the traversal count when an edge was taken more than once.
+
+    **`group=` draws each node inside a subgraph named by `group(node)`**, the groups in the order
+    their first nodes appear, each laid out top to bottom while the groups run in `direction`.
+    Mermaid keeps a subgraph's own direction only while none of its nodes links outside it, so an
+    edge between two groups is drawn once between the groups, carrying the count of the edges it
+    stands for."""
     ids = {node.key: _ident(i) for i, node in enumerate(graph.nodes)}
     lines = [f"graph {direction}"]
     if title:
         lines.insert(0, f"---\ntitle: {title}\n---")
+    drawn: dict[str, str] = {}
     for node in graph.nodes:
         open_, close = _SHAPES.get(node.kind, ("[", "]"))
         name = node.key if label is None else label(node)
@@ -1066,13 +1074,51 @@ def to_mermaid(
             badge.append(f"{node.duration_ns / 1e6:.0f}ms")
         if badge:
             text = f"{text}<br/>{' · '.join(badge)}"
-        lines.append(f'  {ids[node.key]}{open_}"{text}"{close}')
-    for edge in graph.edges:
-        if edge.src not in ids or edge.dst not in ids:
-            continue
-        arrow = f' -->|"x{edge.count}"| ' if edge.count > 1 else " --> "
-        lines.append(f"  {ids[edge.src]}{arrow}{ids[edge.dst]}")
+        drawn[node.key] = f'  {ids[node.key]}{open_}"{text}"{close}'
+    edges = [edge for edge in graph.edges if edge.src in ids and edge.dst in ids]
+    if group is None:
+        lines.extend(drawn.values())
+        lines.extend(_edge(ids[edge.src], ids[edge.dst], edge.count) for edge in edges)
+        return "\n".join(lines)
+    lines.extend(_grouped(graph, edges, ids, drawn, group))
     return "\n".join(lines)
+
+
+def _grouped(
+    graph: RunGraph,
+    edges: list[Edge],
+    ids: dict[str, str],
+    drawn: dict[str, str],
+    group: Callable[[Node], str],
+) -> list[str]:
+    """`to_mermaid(group=...)`'s subgraphs, each with its nodes and the edges inside it, then one
+    edge between two groups for the edges that cross between them."""
+    of = {node.key: group(node) for node in graph.nodes}
+    named = {name: _flow(t"g{index}") for index, name in enumerate(dict.fromkeys(of.values()))}
+    lines: list[str] = []
+    for name, ident in named.items():
+        lines.append(_flow(t'  subgraph {ident}["{name}"]'))
+        lines.append("  direction TB")
+        lines.extend(line for key, line in drawn.items() if of[key] == name)
+        lines.extend(
+            _edge(ids[edge.src], ids[edge.dst], edge.count)
+            for edge in edges
+            if of[edge.src] == of[edge.dst] == name
+        )
+        lines.append("  end")
+    across: Counter[tuple[str, str]] = Counter()
+    for edge in edges:
+        if of[edge.src] != of[edge.dst]:
+            across[named[of[edge.src]], named[of[edge.dst]]] += edge.count
+    lines.extend(_edge(src, dst, count) for (src, dst), count in across.items())
+    return lines
+
+
+def _edge(src: str, dst: str, count: int) -> str:
+    """One edge's Mermaid statement, labeled with its traversal count when it was taken more than
+    once."""
+    arrow = f' -->|"x{count}"| ' if count > 1 else " --> "
+    return f"  {src}{arrow}{dst}"
 
 
 _SEQUENCE_TEXT = str.maketrans(

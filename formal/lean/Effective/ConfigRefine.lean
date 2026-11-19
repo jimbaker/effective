@@ -27,7 +27,7 @@ refusal lists. A variadic `both` joins each name's entries in part order, as Pyt
 refusal at a name is the first clash in that order; Python visits the names in its own order, so
 the conformance test accepts any listed name with its listed refusal.
 
-**Variadic `both`.** Python's `both(*parts)` joins every name across the parts and checks prefixes
+**Variadic `both`.** Python's `union(*parts)` joins every name across the parts and checks prefixes
 once, at the end. `bothN` folds the binary `both` from `empty`, checking at each step; the two
 agree (`bothF_refines`) because a composition declares at least what each step before it does,
 so a prefix collision at a step remains in the result.
@@ -109,7 +109,7 @@ def stepAt (p : Path) (acc : Except Refusal (Option (Entry S V))) (c : Config S 
     Except Refusal (Option (Entry S V)) :=
   acc.bind (bothAt · (c p))
 
-/-- `both` over `cs` at `p`, joined in part order from nothing, as Python's variadic `both`. -/
+/-- `both` over `cs` at `p`, joined in part order from nothing, as Python's variadic `union`. -/
 def foldAt (cs : List (Config S V)) (p : Path) : Except Refusal (Option (Entry S V)) :=
   cs.foldl (stepAt p) (.ok none)
 

@@ -3,16 +3,16 @@
 `formal/lean/Effective/Config.lean` proves the algebra's laws of a pointwise model,
 `formal/lean/Effective/ConfigValue.lean` a value's canonical form, and
 `formal/lean/ConfigVectors.lean` evaluates that model on finite configs into
-`formal/config_vectors.json`. Each row is an operation (`both` over its parts, `over` with its
-updates in turn, `within`, the canonical form, a record's key orders, a nested value's field
-orders) and the outcome the model gives: the composed config, with each name's schema, value
-and history, or every name that refuses and why. `just formal-vectors-check` shows the file is
-what the model emits now.
+`formal/config_vectors.json`. Each row is an operation (`both`, the Lean model's name for Python's
+`union`, over its parts, `over` with its updates in turn, `within`, the canonical form, a record's
+key orders, a nested value's field orders) and the outcome the model gives: the composed config,
+with each name's schema, value and history, or every name that refuses and why. `just
+formal-vectors-check` shows the file is what the model emits now.
 
 Where several names refuse at once, Python raises the first it meets, so a row accepts any refusal
 the model lists for the type raised, except `Undeclared`, which `over` raises before anything else
 and names in full. Values compare with each leaf's type, so `True` never passes for `1`. Over the
-rows' parts, the tests also check on the live functions that `both` commutes, groups either way,
+rows' parts, the tests also check on the live functions that `union` commutes, groups either way,
 and that `within` distributes over it.
 """
 
@@ -31,13 +31,13 @@ from effective.config.combinator import (
     Mistyped,
     NameCollision,
     Undeclared,
-    both,
     digest,
     given,
     list_of,
     optional,
     over,
     path,
+    union,
     within,
 )
 from effective.config.secrets import SecretRef
@@ -145,9 +145,9 @@ def test_a_row_naming_one_path_twice_is_refused():
 
 
 @pytest.mark.parametrize("row", _rows("both"))
-def test_both_matches_the_model(row: dict[str, Any]):
+def test_union_matches_the_model(row: dict[str, Any]):
     parts = [_config(part) for part in row["parts"]]
-    _matches(row["outcome"], lambda: both(*parts))
+    _matches(row["outcome"], lambda: union(*parts))
 
 
 @pytest.mark.parametrize("row", _rows("over"))
@@ -208,18 +208,18 @@ def _attempt(compose) -> Any:
 
 
 @pytest.mark.parametrize("row", [r for r in _rows("both") if len(r.values[0]["parts"]) == 2])
-def test_both_commutes_and_within_distributes(row: dict[str, Any]):
+def test_union_commutes_and_within_distributes(row: dict[str, Any]):
     a, b = map(_config, row["parts"])
-    assert _attempt(lambda: both(a, b)) == _attempt(lambda: both(b, a))
+    assert _attempt(lambda: union(a, b)) == _attempt(lambda: union(b, a))
     if "ok" in row["outcome"]:
-        assert _held(within("n", both(a, b))) == _held(both(within("n", a), within("n", b)))
+        assert _held(within("n", union(a, b))) == _held(union(within("n", a), within("n", b)))
 
 
 @pytest.mark.parametrize("row", [r for r in _rows("both") if len(r.values[0]["parts"]) == 3])
-def test_both_groups_either_way_where_defined(row: dict[str, Any]):
+def test_union_groups_either_way_where_defined(row: dict[str, Any]):
     a, b, c = map(_config, row["parts"])
-    flat = _attempt(lambda: both(a, b, c))
-    groupings = (_attempt(lambda: both(both(a, b), c)), _attempt(lambda: both(a, both(b, c))))
+    flat = _attempt(lambda: union(a, b, c))
+    groupings = (_attempt(lambda: union(union(a, b), c)), _attempt(lambda: union(a, union(b, c))))
     if isinstance(flat, tuple):
         assert groupings == (flat, flat)
     else:

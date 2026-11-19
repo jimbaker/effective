@@ -17,7 +17,6 @@ from effective.config.combinator import (
     UnboundName,
     Undeclared,
     as_json,
-    both,
     declare,
     from_json,
     given,
@@ -26,6 +25,7 @@ from effective.config.combinator import (
     over,
     record,
     spelled,
+    union,
     unspelled,
 )
 from effective.config.host import read, reads
@@ -47,7 +47,7 @@ from effective.ops import CompositionRefused
 
 REF = SecretRef(scope="firm", name="ledger", purpose="erp")
 
-FIRM = both(
+FIRM = union(
     given("erp", "scripted"),
     given("critic", True),
     given("budget", None, optional(FLOAT)),
@@ -177,8 +177,8 @@ def test_two_reads_in_one_task_are_two_steps():
 
 
 SIZES = {
-    "small": profile(both(given("seeds", [1]), given("critic", False))),
-    "large": profile(both(given("seeds", [1, 2, 3]), given("budget", 50.0))),
+    "small": profile(union(given("seeds", [1]), given("critic", False))),
+    "large": profile(union(given("seeds", [1, 2, 3]), given("budget", 50.0))),
 }
 SIZED = Profile(profiles=SIZES)
 
@@ -380,4 +380,4 @@ def test_a_profile_binding_an_undeclared_name_is_undeclared_whatever_its_value(b
 
 def test_a_profile_holds_bindings_only():
     with pytest.raises(UnboundName):
-        profile(both(given("seeds", [1]), declare("region", STR)))
+        profile(union(given("seeds", [1]), declare("region", STR)))

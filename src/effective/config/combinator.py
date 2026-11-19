@@ -1,16 +1,19 @@
 """Configs composed top down: a base bound in code, then layers over it, each checked against what
 the base declares. Pure: nothing here reads the environment, a file or the clock.
 
-    firm = both(given("case", "sla-cap"), given("critic", True), given("erp", "scripted"))
+    firm = union(given("case", "sla-cap"), given("critic", True), given("erp", "scripted"))
     live = over(firm, given("erp", "live"), layer="live")
     resolve(live, Firm)                  # Firm(case='sla-cap', critic=True, erp='live')
-    both(firm, given("critic", False))   # Conflict: critic is True in one part, False in another
+    union(firm, given("critic", False))  # Conflict: critic is True in one part, False in another
+
+A caller reads these through the package, `from effective import config as cfg`, as `cfg.union`,
+`cfg.over` and the rest.
 
 | combinator | what it does | refuses with |
 |---|---|---|
 | `declare(name, schema)` | a hole a layer or the command line fills | `NameCollision` |
 | `given(name, value, schema=None)` | a binding; the schema is inferred when omitted | `Mistyped` |
-| `both(*parts)` | the union of compatible parts | `Conflict`, `Mistyped`, `NameCollision` |
+| `union(*parts)` | the union of compatible parts | `Conflict`, `Mistyped`, `NameCollision` |
 | `over(base, change, layer=L)` | `change` over `base`, checked | `Undeclared`, `Mistyped` |
 | `within(prefix, config)` | every name under `prefix` | `NameCollision` |
 | `resolve(config, model)` | the values as a model | `UnboundName`, `Undeclared`, `Reshaped` |
@@ -46,8 +49,8 @@ from typing import Any, Literal, assert_never
 from pydantic import BaseModel, RootModel, ValidationError
 
 from effective.config.secrets import SecretRef
-from effective.handlers.base import content_digest
-from effective.ops import CompositionRefused
+from effective.digest import content_digest
+from effective.refusals import CompositionRefused
 
 type Value = bool | int | float | str | SecretRef | Sequence[Value] | Mapping[str, Value] | None
 type Path = tuple[str, ...]
@@ -247,7 +250,7 @@ def from_json(at: Path, schema: Schema, raw: Any) -> Value:
 
 
 class Conflict(CompositionRefused):
-    """Two parts of a `both` bind one name to different values."""
+    """Two parts of a `union` bind one name to different values."""
 
     def __init__(self, at: Path, left: Value, right: Value) -> None:
         super().__init__(at, left, right)
@@ -419,7 +422,7 @@ def _encoded(value: Value) -> str:
 @dataclass(frozen=True, eq=False)
 class Config:
     """Declared names with their schemas, the values bound to some of them, and each bound name's
-    history of layers. Build one with `declare`, `given`, `both`, `over` and `within`; read it
+    history of layers. Build one with `declare`, `given`, `union`, `over` and `within`; read it
     with `value`, `names`, `history`, `digest` and `resolve`.
 
     Built by hand, it is checked to hold what those combinators would build: every name a dotted
@@ -491,7 +494,7 @@ def _canonical(config: Config) -> list[Any]:
 
 
 empty = Config({}, {}, {})
-"""The config with nothing declared: `both`'s identity, and `over`'s on the right."""
+"""The config with nothing declared: `union`'s identity, and `over`'s on the right."""
 
 
 def declare(name: str, schema: Schema) -> Config:
@@ -510,9 +513,9 @@ def given(name: str, value: Value, schema: Schema | None = None) -> Config:
     return Config({at: found}, {at: value}, {at: ()})
 
 
-def both(*parts: Config) -> Config:
+def union(*parts: Config) -> Config:
     """The union of `parts`. A name declared in two parts must have one schema there, and a name
-    bound in two parts one value. Its history is the parts' histories merged, so that `both`
+    bound in two parts one value. Its history is the parts' histories merged, so that `union`
     stays commutative, associative and idempotent:
 
     | the two histories                  | the merged history         |
@@ -580,9 +583,9 @@ def digest(config: Config) -> str:
 def history(config: Config, name: str) -> tuple[str, ...]:
     """The layers that set `name`; empty for a value bound by `given` and never updated.
 
-    Along one chain of `over`s they are in the order applied, and a `both` with a plain `given`
+    Along one chain of `over`s they are in the order applied, and a `union` with a plain `given`
     of the same value keeps that chain: `x` set by `z`, then `a`, has `("z", "a")` either way. A
-    `both` of parts whose nonempty histories differ holds their union sorted, since `both` must
+    `union` of parts whose nonempty histories differ holds their layers sorted, since `union` must
     not depend on the order of its parts: the merged layers say which set the name, and not which
     applied last. An `over` after the merge appends its layer at the end, and an `over` keeps the
     base's history, not the change's."""

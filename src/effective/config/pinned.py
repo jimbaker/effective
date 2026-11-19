@@ -1,6 +1,6 @@
 """Host values read and recorded: the environment, and a deployment profile it selects.
 
-    firm = both(given("erp", "scripted"), given("critic", True))
+    firm = cfg.union(cfg.given("erp", "scripted"), cfg.given("critic", True))
     live = yield from pin("firm.env", Environ(prefix="FIRM"), firm, layer="env")
 
 `pin` is a checkpointed `config.read` tool call, so every replay serves the first checkpointed
@@ -22,7 +22,7 @@ is absent leaves its name to the base; one its schema refuses is `Unparsed`, whi
 variable and never its value, since the value may be a credential set by mistake. The tool
 records the refusal, and `pin` raises it, live and on replay.
 
-Composing in code (`both`, `over`) records nothing: it is deterministic, and a replay reruns it.
+Composing in code (`union`, `over`) records nothing: it is deterministic, and a replay reruns it.
 """
 
 import re
@@ -38,12 +38,12 @@ from effective.config.combinator import (
     UnboundName,
     Undeclared,
     as_json,
-    both,
     from_json,
     given,
     over,
     path,
     spelled,
+    union,
     unspelled,
 )
 from effective.domain import CallTool
@@ -193,7 +193,7 @@ def pin(subject: str, source: Environ | Profile, base: Config, *, layer: str) ->
         raise wire.refused.raised()
     if undeclared := [at for at in map(path, wire.bindings) if at not in base.schemas]:
         raise Undeclared(undeclared, layer)
-    return over(base, both(*_bound(base, wire)), layer=layer)
+    return over(base, union(*_bound(base, wire)), layer=layer)
 
 
 def _bound(base: Config, wire: ConfigWire) -> list[Config]:

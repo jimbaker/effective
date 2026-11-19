@@ -1,7 +1,11 @@
 """A command line a config stands up: each flag sets one declared name, as one more layer over the
 config, and the command runs on the config resolved.
 
-    firm = both(given("case", "sla-cap"), given("critic", True), given("erp", "scripted"))
+    firm = cfg.union(
+        cfg.given("case", "sla-cap"),
+        cfg.given("critic", True),
+        cfg.given("erp", "scripted"),
+    )
     main = command(firm, Firm, settle, positional=("case",), aliases={"odoo": {"erp": "odoo"}})
     run(main, sys.argv[1:])           # effective.command.run: writes what `settle` returns
 
@@ -14,7 +18,7 @@ config, and the command runs on the config resolved.
   the config's digest, and runs nothing. A config keeps the layers that set a name, not the
   values they set, so the earlier values are not shown.
 
-A record or a secret reference takes JSON. The flags compose as the layer `cli`, with `both` and
+A record or a secret reference takes JSON. The flags compose as the layer `cli`, with `union` and
 then `over`, so an alias and a flag that set one name to two values are a `Conflict`, and a value
 the name's schema refuses is `Mistyped`. A refusal from composing, from resolving (the model's
 own validation included) or from the parser is a `Refusal`, exit 2; `run` itself catches nothing.
@@ -45,13 +49,13 @@ from effective.config.combinator import (
     Undeclared,
     Value,
     as_json,
-    both,
     digest,
     from_json,
     given,
     over,
     path,
     resolve,
+    union,
 )
 from effective.markdown import table
 from effective.ops import CompositionRefused
@@ -148,7 +152,7 @@ def configured[M: BaseModel](
         values = {names[ident]: value for ident, value in chosen.items() if ident in names}
         on = {switches[ident] for ident, value in chosen.items() if ident in switches and value}
         try:
-            layered = over(config, both(*_parts(config, values, on, aliases)), layer=LAYER)
+            layered = over(config, union(*_parts(config, values, on, aliases)), layer=LAYER)
             if _SHOW in on:
                 return Report(_shown(layered))
             resolved = resolve(layered, model)

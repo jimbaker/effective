@@ -1,7 +1,7 @@
 """The config combinator's laws, over every config a small grammar generates.
 
 Each name of a small alphabet is absent, declared, or bound to one of two values, so clashes
-occur. `both` is a compatible union: associative where defined, with `empty` as identity,
+occur. `union` is a compatible union: associative where defined, with `empty` as identity,
 commutative and idempotent. `over` is an ordered update checked against the base's declarations:
 it has a right identity, and its update laws replace associativity, which it lacks. Each test
 names, in its comments or its assertion, the wrong implementation it refuses.
@@ -16,12 +16,12 @@ from effective.config.combinator import (
     Config,
     Conflict,
     Undeclared,
-    both,
     declare,
     digest,
     empty,
     given,
     over,
+    union,
     within,
 )
 
@@ -38,7 +38,7 @@ def _configs(names: tuple[str, ...]) -> list[Config]:
             for name, state in zip(names, chosen, strict=True)
             if state is not None
         ]
-        configs.append(both(*parts))
+        configs.append(union(*parts))
     return configs
 
 
@@ -58,11 +58,11 @@ def _histories(config: Config) -> dict[tuple[str, ...], tuple[str, ...]]:
     return dict(config.histories)
 
 
-def test_both_associates_where_defined_the_variadic_form_included():
+def test_union_associates_where_defined_the_variadic_form_included():
     for a, b, c in product(PAIRS, repeat=3):
-        flat = _attempt(both, a, b, c)
-        left = _attempt(lambda x, y, z: both(both(x, y), z), a, b, c)
-        right = _attempt(lambda x, y, z: both(x, both(y, z)), a, b, c)
+        flat = _attempt(union, a, b, c)
+        left = _attempt(lambda x, y, z: union(union(x, y), z), a, b, c)
+        right = _attempt(lambda x, y, z: union(x, union(y, z)), a, b, c)
         composed = [x for x in (flat, left, right) if isinstance(x, Config)]
         # A clash refuses whatever the grouping, though which pair is found first may differ.
         assert len(composed) in (0, 3), (a, b, c)
@@ -70,14 +70,14 @@ def test_both_associates_where_defined_the_variadic_form_included():
         assert all(_histories(x) == _histories(flat) for x in composed)
 
 
-def test_empty_is_boths_identity():
+def test_empty_is_unions_identity():
     for c in TRIPLES:
-        assert both(empty, c) == c == both(c, empty) == both(c)
+        assert union(empty, c) == c == union(c, empty) == union(c)
 
 
-def test_both_commutes_and_is_idempotent():
+def test_union_commutes_and_is_idempotent():
     for a, b in product(TRIPLES, repeat=2):
-        ab, ba = _attempt(both, a, b), _attempt(both, b, a)
+        ab, ba = _attempt(union, a, b), _attempt(union, b, a)
         if isinstance(ab, Config):
             assert ab == ba
             assert digest(ab) == digest(ba)
@@ -85,12 +85,12 @@ def test_both_commutes_and_is_idempotent():
         else:
             assert not isinstance(ba, Config)
     for c in TRIPLES:
-        assert both(c, c) == c
+        assert union(c, c) == c
 
 
 def test_a_clash_refuses_with_the_name_and_both_values():
     with pytest.raises(Conflict) as refused:
-        both(given("x", 1), given("x", 2))
+        union(given("x", 1), given("x", 2))
     assert (refused.value.at, refused.value.left, refused.value.right) == (("x",), 1, 2)
 
 
@@ -120,7 +120,7 @@ def test_over_has_a_right_identity_and_no_left_one():
 def test_over_is_not_associative():
     """With `a` binding x and y, `b` binding x and `c` binding y, grouping the updates first
     refuses y: `b` does not declare it."""
-    a, b, c = both(given("x", 0), given("y", 0)), given("x", 1), given("y", 1)
+    a, b, c = union(given("x", 0), given("y", 0)), given("x", 1), given("y", 1)
     grouped = over(over(a, b, layer="B"), c, layer="C")
     assert (grouped.value("x"), grouped.value("y")) == (1, 1)
     with pytest.raises(Undeclared):
@@ -128,7 +128,7 @@ def test_over_is_not_associative():
 
 
 def _full(names: tuple[str, ...]) -> Config:
-    return both(*(given(name, 0) for name in names))
+    return union(*(given(name, 0) for name in names))
 
 
 def test_updates_on_disjoint_names_commute():
@@ -157,15 +157,15 @@ def test_a_later_update_overwrites_and_history_keeps_both():
         assert all(bc.histories[at] == ("B", "C") for at in b.values)
 
 
-def test_within_distributes_over_both():
+def test_within_distributes_over_union():
     for a, b in product(PAIRS, repeat=2):
-        joined = _attempt(both, a, b)
+        joined = _attempt(union, a, b)
         if isinstance(joined, Config):
-            assert within("n", joined) == both(within("n", a), within("n", b))
+            assert within("n", joined) == union(within("n", a), within("n", b))
 
 
 def test_order_never_reaches_identity_but_list_order_does():
     parts = [given("x", 1), given("y", 2), given("z", 3)]
-    assert len({digest(both(*order)) for order in permutations(parts)}) == 1
+    assert len({digest(union(*order)) for order in permutations(parts)}) == 1
     assert digest(given("r", {"p": 1, "q": 2})) == digest(given("r", {"q": 2, "p": 1}))
     assert digest(given("l", [1, 2])) != digest(given("l", [2, 1]))

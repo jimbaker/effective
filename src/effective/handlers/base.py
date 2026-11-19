@@ -30,7 +30,6 @@ two key schemes.
 
 import asyncio
 import copy
-import hashlib
 import inspect
 import json
 import math
@@ -39,7 +38,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import MemberDescriptorType
 from typing import (
@@ -60,6 +59,8 @@ from pydantic_core import PydanticSerializationError, to_jsonable_python
 from effective.api import Effect, direct_tool_key
 from effective.choice import Choice, Ending, Raised, Refusal, Stopped, Unchosen, Won, decide
 from effective.cost import RecordedFormat, Usage
+from effective.digest import canonical_form as canonical_form
+from effective.digest import content_digest as content_digest
 from effective.domain import SPAWN_TOOL, AskLLM, CallTool, DomainOp, Judge, OpKind, op_kind
 from effective.govern import Refused, all_refusals
 from effective.keys import (
@@ -147,108 +148,6 @@ def branch_scope() -> Iterator[None]:
     """
     with run_scope(), _forwards_cleared():
         yield
-
-
-def canonical_form(value: Any) -> Any:
-    """The **deterministic normal form** of ``value`` — a pure function of the value
-    alone, stable across ``PYTHONHASHSEED`` and process. The one hazard plain
-    ``to_jsonable_python`` leaves: it emits a ``set``/``frozenset`` as a list in
-    **hash-iteration order**, which is ``PYTHONHASHSEED``-dependent across processes —
-    so a value carrying a set would re-serialize differently across a worker-death +
-    fresh-worker resume (the exact case the substrate must survive). Sets are therefore
-    sorted by each element's own canonical JSON; real lists/tuples keep their
-    (meaningful) order; pydantic models are dumped so their set-typed fields are reached too. A
-    plain dataclass keeps `to_jsonable_python`'s form, the one keys recorded before were taken
-    over, with each list that form made of a set sorted: so a dataclass holding no set, or only
-    sets of one element, keeps its key. A dataclass whose class serializes itself (`Key`, a
-    pydantic dataclass) keeps `to_jsonable_python`'s form whole.
-
-    This is the **single canonicalizer** behind both durable serialization boundaries:
-    ``content_digest`` (the digest basis, this module) and ``code.canonical`` (the
-    sandbox checkpoint form, which wraps this with JSON-mode leaf normalization). One
-    canonicalizer, so record and replay cannot disagree on a set, and the ``run_code``
-    re-bind fingerprint cannot false-fire across processes."""
-    match value:
-        case BaseModel():
-            return canonical_form(value.model_dump(mode="python"))
-        case _ if _plain_dataclass(value):
-            return _sets_sorted(value, to_jsonable_python(value))
-        case dict():
-            return {k: canonical_form(v) for k, v in value.items()}
-        case set() | frozenset():
-            elems = [canonical_form(v) for v in value]
-            return sorted(elems, key=lambda e: json.dumps(e, sort_keys=True, default=str))
-        case list() | tuple():
-            return [canonical_form(v) for v in value]
-        case _:
-            return to_jsonable_python(value)
-
-
-def _sets_sorted(value: Any, form: Any) -> Any:
-    """`form`, the `to_jsonable_python` form of `value`, with each list it made of a set sorted as
-    `canonical_form` sorts a set. The walk follows `value` and `form` together, and keeps `form`
-    wherever the two do not line up, as where a serializer reshaped a value.
-
-    A set's list is in the set's iteration order, which this process repeats, so its items pair
-    with the set's."""
-    match value, form:
-        case set() | frozenset(), list() if len(value) == len(form):
-            items = [_sets_sorted(item, shown) for item, shown in zip(value, form, strict=True)]
-            return sorted(items, key=lambda e: json.dumps(e, sort_keys=True, default=str))
-        case BaseModel(), dict():
-            # The model's Python dump keys its fields as its JSON form does, aliases included,
-            # and keeps its sets as sets.
-            return _sets_sorted(value.model_dump(mode="python"), form)
-        case _, dict() if _plain_dataclass(value):
-            names = {f.name for f in fields(value)}
-            return {
-                k: _sets_sorted(getattr(value, k), shown) if k in names else shown
-                for k, shown in form.items()
-            }
-        case dict(), dict():
-            by_text = {_key_text(k): item for k, item in value.items()}
-            return {
-                k: _sets_sorted(by_text[k], shown) if k in by_text else shown
-                for k, shown in form.items()
-            }
-        case list() | tuple(), list() if len(value) == len(form):
-            return [_sets_sorted(item, shown) for item, shown in zip(value, form, strict=True)]
-        case _:
-            return form
-
-
-def _key_text(key: Any) -> Any:
-    """A dict key as `to_jsonable_python` renders it."""
-    return next(iter(to_jsonable_python({key: None})))
-
-
-def _plain_dataclass(value: Any) -> bool:
-    """A dataclass instance whose fields `to_jsonable_python` would dump as they stand: its class
-    declares no serialization of its own."""
-    kind = type(value)
-    return (
-        is_dataclass(value)
-        and not isinstance(value, type)
-        and not hasattr(kind, "__get_pydantic_core_schema__")
-        and not hasattr(kind, "__pydantic_serializer__")
-    )
-
-
-def content_digest(value: Any) -> str:
-    """A deterministic content hash of a JSON-able value — the basis for a
-    content-addressed artifact id and a collision-free ``StoreArtifact`` key.
-
-    Canonicalizes (``canonical_form`` — sets sorted, so record and replay agree
-    **across processes**) + sorted-key JSON, then a truncated sha256. ``default=str``
-    keeps it total for leaves JSON cannot encode directly. Two by-design coincidences
-    follow from JSON's type set, harmless unless a caller mixes the types under one
-    content_type: ``tuple``/``list`` and ``int``/``str`` dict keys collapse (JSON has
-    neither tuples nor non-string keys), and ``bytes b'x'`` hashes as ``str 'x'``
-    (``to_jsonable_python`` decodes bytes)."""
-    canonical = json.dumps(
-        canonical_form(value), sort_keys=True, separators=(",", ":"), default=str
-    )
-    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
 class UnshowableEffect(ValueError, Unretryable):

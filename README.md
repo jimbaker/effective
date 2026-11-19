@@ -319,26 +319,27 @@ with `just pgt-up`. Without it, a scripted Odoo answers the same calls in memory
 
 A run of the firm is stood up by a config: the case, whether the critic is engaged, the books, the
 model behind each role, who approves, the budget, and the Odoo password, which the config names by
-reference and the transport resolves at each call. `given` binds a name to a typed value,
-`both` joins parts that bind different names or agree, and `over` lays a named layer's values
-over a base that declares them; the command line's flags are one more layer, and the run admits
-the config's digest with its manifest. The whole config, `ODOO_PASSWORD` included, is in
+reference and the transport resolves at each call. The combinators are read through
+`effective.config`, imported as `cfg`: `cfg.given` binds a name to a typed value, `cfg.union`
+joins parts that bind different names or agree, and `cfg.over` lays a named layer's values over a
+base that declares them; the command line's flags are one more layer, and the run admits the
+config's digest with its manifest. The whole config, `ODOO_PASSWORD` included, is in
 [`src/examples/agent_firm/__main__.py`](src/examples/agent_firm/__main__.py):
 
 <!-- source: src/examples/agent_firm/__main__.py -->
 ```python
-FIRM = both(
-    given("case", "sla-cap"),
-    given("critic", True),
-    given("erp", "scripted"),
-    given("models.proposer", "scripted"),
-    given("models.critic", "scripted"),
-    given("approvers", [str(CONTROLLER)]),
-    given("budget", None, optional(FLOAT)),
-    given("odoo.password", ODOO_PASSWORD),
+FIRM = cfg.union(
+    cfg.given("case", "sla-cap"),
+    cfg.given("critic", True),
+    cfg.given("erp", "scripted"),
+    cfg.given("models.proposer", "scripted"),
+    cfg.given("models.critic", "scripted"),
+    cfg.given("approvers", [str(CONTROLLER)]),
+    cfg.given("budget", None, cfg.optional(cfg.FLOAT)),
+    cfg.given("odoo.password", ODOO_PASSWORD),
 )
 ...
-NO_CRITIC = over(FIRM, given("critic", False), layer="no-critic")
+NO_CRITIC = cfg.over(FIRM, cfg.given("critic", False), layer="no-critic")
 ```
 
 `uv run python examples/configured_firm.py` runs it offline, with no keys, and prints what
@@ -359,17 +360,17 @@ calls:     {'knowledge': 1, 'claimant': 3, 'erp': 6, 'spawn': 2, 'llm': 1, 'crit
 ```
 <!-- /output -->
 
-`over` records its layer in the history of each name it binds. Here it sets `critic` to `False`,
-so the digest, which identifies the config's values, changes too. Two parts that bind one name to
-two values are refused rather than ordered:
+`cfg.over` records its layer in the history of each name it binds. Here it sets `critic` to
+`False`, so the digest, which identifies the config's values, changes too. Two parts that bind one
+name to two values are refused rather than ordered:
 
 <!-- output: examples/configured_firm.py#composition -->
 ```text
-NO_CRITIC = over(FIRM, given("critic", False), layer="no-critic")
-history(NO_CRITIC, 'critic') -> ('no-critic',)
-digest(FIRM)      -> 93e9afd9be512fa9
-digest(NO_CRITIC) -> a5fb28507c69d5ae
-both(FIRM, given("critic", False)) -> Conflict: critic is True in one part and False in another
+NO_CRITIC = cfg.over(FIRM, cfg.given("critic", False), layer="no-critic")
+cfg.history(NO_CRITIC, 'critic') -> ('no-critic',)
+cfg.digest(FIRM)      -> 93e9afd9be512fa9
+cfg.digest(NO_CRITIC) -> a5fb28507c69d5ae
+cfg.union(FIRM, cfg.given("critic", False)) -> Conflict: critic is True in one part and False in another
 ```
 <!-- /output -->
 

@@ -31,7 +31,7 @@ Contracts:
   ``canonical()`` (checkpoint JSON) form: nan/inf → null, int dict keys → str,
   tuples → lists. Live and re-bound values are therefore byte-identical by
   construction, a set-bearing value included: ``canonical`` routes through the
-  shared ``handlers/base.canonical_form``, which sorts sets, so set hash order
+  shared ``effective.digest.canonical_form``, which sorts sets, so set hash order
   cannot diverge across a fresh-worker resume. ``inputs`` must already BE JSON
   values, checked loudly at entry, because a ``set`` input's iteration order
   leaks the host process's hash seed into the sandbox and no normalization at

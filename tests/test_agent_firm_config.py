@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import pytest
 
-from effective.config.combinator import Conflict, both, digest, given, history, over
+from effective.config.combinator import Conflict, digest, given, history, over, union
 from effective.config.secrets import SecretRef
 from examples.agent_firm.__main__ import (
     FIRM,
@@ -81,7 +81,7 @@ def test_a_case_the_script_does_not_hold_is_refused(capsys):
 
 def test_two_layers_that_disagree_conflict_and_a_layer_records_itself():
     with pytest.raises(Conflict):
-        both(FIRM, given("critic", False))
+        union(FIRM, given("critic", False))
     assert history(NO_CRITIC, "critic") == ("no-critic",)
 
 
