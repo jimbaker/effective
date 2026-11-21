@@ -56,7 +56,7 @@ decisions is a value in the workflow that an agent can read and should not chang
 | decision | where it lives | why it is the person's |
 |---|---|---|
 | what the workflow may commit | the tools it can call, and a `govern` policy that parks a call for approval | an approval is authority, and the agent that does the work cannot grant it |
-| what a run may spend | budgets under `govern` | a ceiling the worker can raise is no ceiling |
+| what a run may spend | budgets under `govern` | a budget the worker can raise is no budget |
 | what an answer must satisfy | a `Gated` channel's predicate | the predicate is a business rule stated as code, such as "the citation names a passage" |
 | an op's name | the first argument of each op | the name is the op's key; a run in flight finds no record under a new name and performs the op again |
 

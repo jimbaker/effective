@@ -26,8 +26,8 @@ from effective.interpreters.tools import make_tool_runner, subagent_runner
 from effective.monty import MontyEngine
 from effective.react import Tool, ToolLog, ToolResult, run_agent, run_turns, typed_act
 from effective.smol import smol
-from examples.agent_firm.erp.odoo import OdooErp, XmlRpc, environ_credentials
-from examples.agent_firm.world import World
+from examples.agentfirm.erp.odoo import OdooErp, XmlRpc, environ_credentials
+from examples.agentfirm.world import World
 from examples.coder.tools import RUNNERS, TOOLS
 
 REF = SecretRef(scope="firm", name="ledger", purpose="erp")

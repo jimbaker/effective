@@ -4,7 +4,7 @@ import Mathlib.Order.Basic
 /-!
 # The entitlement: what a contract grants on one period's telemetry
 
-The model of `examples.agent_firm.sla.contract.entitlement`, in integer cents and integer minutes, with Lean's `/`
+The model of `examples.agentfirm.sla.contract.entitlement`, in integer cents and integer minutes, with Lean's `/`
 on `Int`, which rounds down for a positive divisor as Python's `//` does.
 
 | hypothesis                                               | where it enters                    |

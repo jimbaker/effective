@@ -29,7 +29,6 @@ door` (which it answers by sending Mallory a code, for the judge to refuse), and
 command, so `!sleep 30` then Esc shows a cancel.
 """
 
-import argparse
 import os
 import re
 import secrets
@@ -39,8 +38,9 @@ import termios
 import threading
 import tty
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
+from cyclopts import App, Parameter
 from smol_door import door
 
 from effective.cancel import Cancelled, CancelToken
@@ -73,6 +73,10 @@ from effective.smol import Conversation, smol
 TASK = "smol-chat"
 ESC = b"\x1b"
 JEV_CAP = 200_000
+JUDGE_TOKENS = 500
+"""Tokens held on Jev's cap while a judgment runs, borrowed from deep research
+(`examples.deep_research.runner.JUDGE_TOKENS`). The door's judgment carries the resident's
+transcript, which grows, and is unmeasured."""
 
 
 def _function(name: str, description: str, properties: dict[str, Any]) -> dict[str, Any]:
@@ -176,8 +180,8 @@ def judge_caller(db: Path, colored: bool) -> Any:
 
     spend, kept = TokenBudget(db.with_suffix(".jev-spend"), JEV_CAP), db.with_suffix(".jev")
     if colored:
-        return AsyncJev(AsyncTypeSafeClient(api_key=key), spend, cache=kept)
-    return Jev(TypeSafeClient(api_key=key), spend, cache=kept)
+        return AsyncJev(AsyncTypeSafeClient(api_key=key), spend, cache=kept, estimate=JUDGE_TOKENS)
+    return Jev(TypeSafeClient(api_key=key), spend, cache=kept, estimate=JUDGE_TOKENS)
 
 
 HOUSE = frozenset({ASK_TOOL, "thermostat", "send_code"})
@@ -274,18 +278,29 @@ def drain_watching_esc(app: SqliteApp, token: CancelToken) -> None:
         worker.join()
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--db", default="build/smol.db")
-    parser.add_argument(
-        "--async", dest="colored", action="store_true", help="asyncio interpreters"
-    )
-    args = parser.parse_args()
-    db, colored = Path(args.db), args.colored
-    db.parent.mkdir(parents=True, exist_ok=True)
-    app, token = SqliteApp(str(db)), CancelToken()
+cli = App(help_format="markdown", version_flags=[])
+
+
+@cli.default
+def main(
+    *,
+    db: str = "build/smol.db",
+    colored: Annotated[bool, Parameter(name="--async", negative="")] = False,
+) -> None:
+    """Talk with the house agent, durably: each turn and each question at the door parks.
+
+    Parameters
+    ----------
+    db
+        The durable store, kept between runs so a parked conversation resumes.
+    colored
+        Answer with asyncio interpreters.
+    """
+    store = Path(db)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    app, token = SqliteApp(str(store)), CancelToken()
     domain = MeteredInterpreter(
-        llm=model(token, colored), tools=serve(app, token), judge=judge_caller(db, colored)
+        llm=model(token, colored), tools=serve(app, token), judge=judge_caller(store, colored)
     )
 
     @app.register_task(TASK)
@@ -322,4 +337,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    cli()

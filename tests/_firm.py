@@ -15,13 +15,13 @@ from effective.handlers.durable import DurableHandler
 from effective.keys import Segment
 from effective.parked import ParkedTask, answer
 from effective.viewing import ViewingCtx
-from examples.agent_firm.ar import REMIND, Round
-from examples.agent_firm.cases import SLA_CAP, Case
-from examples.agent_firm.engage import CritiqueWire
-from examples.agent_firm.knowledge import NO_RULES, Pinned
-from examples.agent_firm.manifest import Manifest
-from examples.agent_firm.paper import AS_CLAIMED
-from examples.agent_firm.resolve import (
+from examples.agentfirm.ar import REMIND, Round
+from examples.agentfirm.cases import SLA_CAP, Case
+from examples.agentfirm.engage import CritiqueWire
+from examples.agentfirm.knowledge import NO_RULES, Pinned
+from examples.agentfirm.manifest import Manifest
+from examples.agentfirm.paper import AS_CLAIMED
+from examples.agentfirm.resolve import (
     APPROVAL,
     admitted,
     announced,
@@ -30,7 +30,7 @@ from examples.agent_firm.resolve import (
     ruled,
     terms_of,
 )
-from examples.agent_firm.world import World
+from examples.agentfirm.world import World
 
 PROPOSER, CONTROLLER = Segment("ar-clerk"), Segment("controller")
 REVIEWER = Segment("reviewer")

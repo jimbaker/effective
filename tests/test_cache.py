@@ -14,9 +14,9 @@ from pydantic import BaseModel, ConfigDict, create_model, field_validator
 
 from effective import call_tool
 from effective.api import ask_llm
-from effective.cache import Cache, FileStore, op_digest
+from effective.cache import Answerable, Cache, FileStore, op_digest
 from effective.channels import Message
-from effective.cost import MeteredInterpreter, Usage, serve
+from effective.cost import MeteredInterpreter, UnroutedModel, Usage, serve
 from effective.domain import AskLLM, CallTool, Judge, WireNoul
 from effective.engines.sqlite import SqliteTaskContext
 from effective.handlers.durable import DurableHandler
@@ -443,3 +443,92 @@ def test_a_new_answerer_misses_only_the_ops_it_answers(tmp_path):
         for tool in ("search", "fetch"):
             interpreter(searcher).run(CallTool(tool, str))
     assert asked == ["search", "fetch", "search"]
+
+
+def test_a_routed_ask_is_kept_under_its_routes_model_and_misses_when_that_model_changes(tmp_path):
+    store, asked = FileStore(tmp_path), []
+
+    def caller(who: str):
+        return lambda op: asked.append(who) or (who, SPENT)
+
+    def interpreter(reconciler: str) -> MeteredInterpreter:
+        cache = Cache(store, {AskLLM: "haiku", (AskLLM, "reconciler"): reconciler})
+        return MeteredInterpreter(
+            caller("default"), lambda op: None, models={"reconciler": caller(reconciler)},
+            cache=cache,
+        )  # fmt: skip
+
+    for reconciler in ("luna", "luna", "astra"):
+        for route in (None, "reconciler"):
+            interpreter(reconciler).run(AskLLM("q", str, model=route))
+    assert asked == ["default", "luna", "astra"]
+
+
+def test_a_route_no_entry_names_is_asked_every_time_even_when_unrouted_asks_are_kept(tmp_path):
+    asked = []
+    interpreter = MeteredInterpreter(
+        lambda op: ("default", SPENT),
+        lambda op: None,
+        models={"reconciler": lambda op: asked.append(op) or ("luna", SPENT)},
+        cache=Cache(FileStore(tmp_path), {AskLLM: "haiku"}),
+    )
+    for _ in range(2):
+        interpreter.run(AskLLM("q", str, model="reconciler"))
+    assert len(asked) == 2
+
+
+def test_a_digest_leaves_out_the_route_and_keeps_the_identity():
+    """The identity a route is given enters the digest; the route's name does not."""
+    assert op_digest(AskLLM("q", str, model="reconciler"), "haiku") == op_digest(
+        AskLLM("q", str), "haiku"
+    )
+
+
+@pytest.mark.parametrize(
+    ("identities", "asked"),
+    [
+        (("luna-minimal", "luna-minimal"), ["minimal"]),
+        (("luna-minimal", "luna-high"), ["minimal", "high"]),
+    ],
+    ids=["one identity: one answer, shared", "an identity per setting: each asked"],
+)
+def test_two_routes_share_an_answer_exactly_when_they_share_an_identity(
+    tmp_path, identities, asked
+):
+    """One model at two reasoning efforts answers differently, so only the identities given them
+    keep the answers apart."""
+    seen = []
+
+    def caller(effort: str):
+        return lambda op: seen.append(effort) or (effort, SPENT)
+
+    quick, careful = identities
+    interpreter = MeteredInterpreter(
+        lambda op: pytest.fail("the default asked"), lambda op: None,
+        models={"quick": caller("minimal"), "careful": caller("high")},
+        cache=Cache(FileStore(tmp_path), {(AskLLM, "quick"): quick, (AskLLM, "careful"): careful}),
+    )  # fmt: skip
+    for route in ("quick", "careful"):
+        interpreter.run(AskLLM("q", str, model=route))
+    assert seen == asked
+
+
+def unasked(op: AskLLM[Any]) -> tuple[Any, Usage]:
+    raise AssertionError(op)
+
+
+@pytest.mark.parametrize("path", ["run", "run_metered"])
+def test_a_route_no_caller_serves_is_refused_even_when_its_identity_has_an_answer(tmp_path, path):
+    store = FileStore(tmp_path)
+    answerers: dict[Answerable, str] = {
+        (AskLLM, "reconciler"): "luna",
+        (AskLLM, "missing"): "luna",
+    }
+    warm = MeteredInterpreter(
+        unasked, lambda op: None, models={"reconciler": lambda op: ("kept", SPENT)},
+        cache=Cache(store, answerers),
+    )  # fmt: skip
+    warm.run(AskLLM("q", str, model="reconciler"))
+    cold = MeteredInterpreter(unasked, lambda op: None, cache=Cache(store, answerers))
+    with pytest.raises(UnroutedModel, match="missing"):
+        getattr(cold, path)(AskLLM("q", str, model="missing"))

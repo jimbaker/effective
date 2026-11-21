@@ -16,14 +16,14 @@ import json
 import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, assert_never
 
 from pydantic import TypeAdapter
 
 from effective.channels import Message
-from effective.cost import Usage
+from effective.cost import Usage, billed
 from effective.domain import AskLLM
 from effective.interpreters.openai import GPT6_LUNA, GPT6_SOL, Price, with_answer
 from effective.react import AssistantTurn
@@ -39,14 +39,21 @@ NO_TOOLS = "Do not use tools."
 
 
 class CLIFailed(RuntimeError):
-    """The CLI ran and reported an error in place of an answer."""
+    """The CLI `cli` ran and reported an error in place of an answer, said in the parts of
+    `why`."""
+
+    def __init__(self, cli: str, *why: str) -> None:
+        super().__init__(cli, *why)
+
+    def __str__(self) -> str:
+        return ": ".join(self.args)
 
 
 def run(argv: Sequence[str], cwd: Path, prompt: str) -> str:
     """Both CLIs report a failed call on stdout, so a non-zero exit that printed is parsed."""
     done = subprocess.run(argv, cwd=cwd, input=prompt, capture_output=True, text=True, timeout=600)
     if done.returncode and not done.stdout.strip():
-        raise CLIFailed(f"{argv[0]} exited {done.returncode}: {done.stderr[-500:]}")
+        raise CLIFailed(argv[0], "exited", str(done.returncode), done.stderr[-500:])
     return done.stdout
 
 
@@ -68,7 +75,7 @@ def _parsed(cli: str, stdout: str) -> Any:
     try:
         return json.loads(stdout)
     except ValueError as err:
-        raise CLIFailed(f"{cli}: output is not JSON: {stdout[:200]!r}") from err
+        raise CLIFailed(cli, "output is not JSON", repr(stdout[:200])) from err
 
 
 def _schema(op: AskLLM[Any]) -> dict[str, Any]:
@@ -103,10 +110,13 @@ class ClaudePrint:
     run: Runner = run
     tools: tuple[str, ...] = ()
     """Built-in tools the call may use, such as `WebSearch` and `WebFetch`."""
+    estimate: int = field(kw_only=True)
+    """Tokens reserved on `budget` while a call runs, corrected to its spend when it returns. With
+    calls running at once the cap holds to within their spend past it, so 0 bounds nothing."""
 
     def __call__(self, op: AskLLM[Any]) -> tuple[Any, Usage]:
         system, prompt = _split(op.messages, self.tools)
-        self.budget.check()
+        reserved = self.budget.reserve(self.estimate)
         argv = [
             "claude", "-p",
             "--model", self.model,
@@ -120,8 +130,8 @@ class ClaudePrint:
         ]  # fmt: skip
         with tempfile.TemporaryDirectory() as empty:
             out = _parsed("claude -p", self.run(argv, Path(empty), prompt))
-        if out.get("is_error") or "structured_output" not in out:
-            raise CLIFailed(f"claude -p: {out.get('subtype')}: {str(out.get('result'))[:200]}")
+        if "usage" not in out:
+            raise _claude_failed(out)
         used = out["usage"]
         read = used.get("cache_read_input_tokens", 0)
         written = used.get("cache_creation_input_tokens", 0)
@@ -134,8 +144,15 @@ class ClaudePrint:
             cache_creation_input_tokens=written,
             cost=out.get("total_cost_usd", 0.0),
         )
-        self.budget.add(usage.prompt_tokens + usage.completion_tokens)
-        return TypeAdapter(op.response_schema).validate_python(out["structured_output"]), usage
+        with billed(usage):
+            reserved.settle(usage.prompt_tokens + usage.completion_tokens)
+            if out.get("is_error") or "structured_output" not in out:
+                raise _claude_failed(out)
+            return TypeAdapter(op.response_schema).validate_python(out["structured_output"]), usage
+
+
+def _claude_failed(out: dict[str, Any]) -> CLIFailed:
+    return CLIFailed("claude -p", str(out.get("subtype")), str(out.get("result"))[:200])
 
 
 CODEX_PRICES: dict[str, Price] = {"gpt-6-luna": GPT6_LUNA, "gpt-6-sol": GPT6_SOL}
@@ -156,11 +173,14 @@ class CodexExec:
     model: str
     budget: TokenBudget
     run: Runner = run
+    estimate: int = field(kw_only=True)
+    """Tokens reserved on `budget` while a call runs, corrected to its spend when it returns. With
+    calls running at once the cap holds to within their spend past it, so 0 bounds nothing."""
 
     def __call__(self, op: AskLLM[Any]) -> tuple[Any, Usage]:
         price = CODEX_PRICES[self.model]
         system, prompt = _split(op.messages, ())
-        self.budget.check()
+        reserved = self.budget.reserve(self.estimate)
         with tempfile.TemporaryDirectory() as empty:
             schema = Path(empty) / "schema.json"
             schema.write_text(json.dumps(_strict(_schema(op))))
@@ -176,32 +196,49 @@ class CodexExec:
                 "-",
             ]  # fmt: skip
             stdout = self.run(argv, Path(empty), "\n\n".join([system, prompt]))
-            events = [_parsed("codex exec", line) for line in stdout.splitlines()]
-        answer, used = _codex_turn(events)
+        events, unread = [], []
+        for line in stdout.splitlines():
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                unread.append(line)
+        match [e["usage"] for e in events if e.get("type") == "turn.completed"]:
+            case [used]:
+                pass
+            case _:
+                _codex_answer(events, unread)
+                raise CLIFailed("codex exec", "no single completed turn")
         cached = used.get("cached_input_tokens", 0)
-        self.budget.add(used["input_tokens"] + used["output_tokens"])
         usage = Usage(
             prompt_tokens=used["input_tokens"],
             completion_tokens=used["output_tokens"],
             cache_read_input_tokens=cached,
             cost=price.cost(used["input_tokens"] - cached, cached, used["output_tokens"]),
         )
-        return TypeAdapter(op.response_schema).validate_json(answer), usage
+        with billed(usage):
+            reserved.settle(used["input_tokens"] + used["output_tokens"])
+            return TypeAdapter(op.response_schema).validate_json(
+                _codex_answer(events, unread)
+            ), usage
 
 
-def _codex_turn(events: list[dict[str, Any]]) -> tuple[str, dict[str, int]]:
-    """The last agent message and the turn's usage, from one `codex exec --json` run."""
+def _codex_answer(events: list[dict[str, Any]], unread: list[str]) -> str:
+    """The last agent message of one `codex exec --json` run that printed only events and
+    reported no failure."""
     messages = [
         e["item"]["text"]
         for e in events
         if e.get("type") == "item.completed" and e["item"].get("type") == "agent_message"
     ]
-    turns = [e["usage"] for e in events if e.get("type") == "turn.completed"]
-    failures = [e["error"]["message"] for e in events if e.get("type") == "turn.failed"]
-    match messages, turns, failures:
-        case [*_, answer], [used], []:
-            return answer, used
-        case _, _, [*_, failure]:
-            raise CLIFailed(f"codex exec: {failure[:500]}")
+    failures = [
+        e.get("error", {}).get("message", "") for e in events if e.get("type") == "turn.failed"
+    ]
+    match unread, failures, messages:
+        case [], [], [*_, answer]:
+            return answer
+        case [line, *_], _, _:
+            raise CLIFailed("codex exec", "output is not JSON", repr(line[:200]))
+        case _, [*_, failure], _:
+            raise CLIFailed("codex exec", str(failure)[:500])
         case _:
-            raise CLIFailed(f"codex exec: no single completed turn with an answer in {events!r}")
+            raise CLIFailed("codex exec", "no answer")

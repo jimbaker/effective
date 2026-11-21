@@ -10,8 +10,8 @@ uv run python -m examples.coder src/examples/coder/fixture "fix the bug in mod.p
 ```
 
 It prints how the run stopped, what it cost, and a diff of what it committed. `--write` copies the
-committed files back into the directory. The run lives in `<dir>/.coder/runs.db`, with a span
-sidecar beside it, so `just tui <dir>/.coder/runs.db` draws it.
+committed files back into the project. The run lives in `PROJECT/.coder/runs.db`, with a span
+sidecar beside it, so `just tui PROJECT/.coder/runs.db` draws it.
 
 ## What it does
 

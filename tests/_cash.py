@@ -25,23 +25,23 @@ from effective.keys.frame import split_frames
 from effective.ops import AppendLedgerRow
 from effective.parked import answer
 from effective.viewing import ViewingCtx
-from examples.agent_firm.__main__ import CONTROLLER, PROPOSER
-from examples.agent_firm.ar import Round
-from examples.agent_firm.assembly import GATE, Policies, task_state
-from examples.agent_firm.assembly import gate as firm_gate
-from examples.agent_firm.cases import Case
-from examples.agent_firm.engage import CritiqueWire, Proposal
-from examples.agent_firm.erp.port import Apply, Entry, ErpOp, ErpResult, Refused
-from examples.agent_firm.erp.scripted import ScriptedOdoo
-from examples.agent_firm.knowledge import Pinned
-from examples.agent_firm.manifest import Manifest
-from examples.agent_firm.paper import AS_CLAIMED
-from examples.agent_firm.qtc.collect import Supervision, write_off_mandate
-from examples.agent_firm.resolve import ASKED, RULED, announced, bindings, ruled
-from examples.agent_firm.settle import TASK_STATE, Settlement
-from examples.agent_firm.sla.authority import APPROVE_CREDIT, credit_mandate, positive
-from examples.agent_firm.sla.claim import CREDIT
-from examples.agent_firm.world import World
+from examples.agentfirm.__main__ import CONTROLLER, PROPOSER
+from examples.agentfirm.ar import Round
+from examples.agentfirm.assembly import GATE, Policies, task_state
+from examples.agentfirm.assembly import gate as firm_gate
+from examples.agentfirm.cases import Case
+from examples.agentfirm.engage import CritiqueWire, Proposal
+from examples.agentfirm.erp.port import Apply, Entry, ErpOp, ErpResult, Refused
+from examples.agentfirm.erp.scripted import ScriptedOdoo
+from examples.agentfirm.knowledge import Pinned
+from examples.agentfirm.manifest import Manifest
+from examples.agentfirm.paper import AS_CLAIMED
+from examples.agentfirm.qtc.collect import Supervision, write_off_mandate
+from examples.agentfirm.resolve import ASKED, RULED, announced, bindings, ruled
+from examples.agentfirm.settle import TASK_STATE, Settlement
+from examples.agentfirm.sla.authority import APPROVE_CREDIT, credit_mandate, positive
+from examples.agentfirm.sla.claim import CREDIT
+from examples.agentfirm.world import World
 
 SUPERVISION = Supervision(
     ladder=("collections", "collections-lead"), grace_days=14, offer_days=3, watches=8

@@ -209,6 +209,7 @@ source = { editable = "." }
 dependencies = [
     { name = "absurd-sdk" },
     { name = "alembic" },
+    { name = "cyclopts" },
     { name = "fastapi" },
     { name = "htmltools" },
     { name = "httpx" },
@@ -229,13 +230,13 @@ binary = [
 bridge = [
     { name = "redis" },
 ]
-cli = [
-    { name = "cyclopts" },
-]
 coding = [
     { name = "ast-grep-py" },
 ]
 judge = [
+    { name = "typesafe-sdk" },
+]
+research = [
     { name = "typesafe-sdk" },
 ]
 tui = [
@@ -246,7 +247,7 @@ tui = [
 [package.dev-dependencies]
 dev = [
     { name = "ast-grep-cli" },
-    { name = "effective", extra = ["binary", "bridge", "cli", "coding", "judge", "tui"] },
+    { name = "effective", extra = ["binary", "bridge", "coding", "judge", "tui"] },
     { name = "httpx" },
     { name = "markdown-it-py" },
     { name = "pytest" },
@@ -270,7 +271,7 @@ requires-dist = [
     { name = "absurd-sdk", specifier = ">=0.5.0" },
     { name = "alembic", specifier = ">=1.14" },
     { name = "ast-grep-py", marker = "extra == 'coding'", specifier = ">=0.45.3,<0.46" },
-    { name = "cyclopts", marker = "extra == 'cli'", specifier = ">=5.3" },
+    { name = "cyclopts", specifier = ">=5.3" },
     { name = "fastapi", specifier = ">=0.142.2" },
     { name = "htmltools", specifier = ">=0.7.0" },
     { name = "httpx", specifier = ">=0.28" },
@@ -286,9 +287,10 @@ requires-dist = [
     { name = "tdom", directory = "infra/tdom" },
     { name = "textual", marker = "extra == 'tui'", specifier = ">=8.2" },
     { name = "typesafe-sdk", marker = "extra == 'judge'", specifier = "==0.7.2" },
+    { name = "typesafe-sdk", marker = "extra == 'research'", specifier = "==0.7.2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
 ]
-provides-extras = ["tui", "bridge", "judge", "coding", "binary", "cli"]
+provides-extras = ["tui", "bridge", "judge", "coding", "binary", "cli", "research"]
 
 [package.metadata.requires-dev]
 dev = [

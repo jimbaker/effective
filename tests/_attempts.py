@@ -22,7 +22,7 @@ from uuid import UUID
 import psycopg
 from _conformance import PG_DSN
 
-from examples.agent_firm.erp.port import Entry, Erp, ErpOp, ErpResult
+from examples.agentfirm.erp.port import Entry, Erp, ErpOp, ErpResult
 
 TIMEOUT = 10.0
 ENDED = ("completed", "failed")

@@ -1,5 +1,5 @@
 // The shared cap: two claims on one entitlement, each admitted by
-// examples.agent_firm.sla.claim.admitted.
+// examples.agentfirm.sla.claim.admitted.
 //
 // A claim states the customer's total for the period. Each claimant reads the credit chain's head
 // and what it has granted, proposes what its total, capped at the entitlement, exceeds what was

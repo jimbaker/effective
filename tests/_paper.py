@@ -1,6 +1,6 @@
 """The paper's month as test data: Bob's contract and the outage it is measured against."""
 
-from examples.agent_firm.sla.contract import Contract, Incident, Telemetry, Tier, entitlement
+from examples.agentfirm.sla.contract import Contract, Incident, Telemetry, Tier, entitlement
 
 MONTH = 720 * 60
 """A 30-day month in minutes."""

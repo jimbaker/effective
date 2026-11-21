@@ -19,6 +19,7 @@ from effective.interpreters.web import (
     NotHeld,
     Page,
     SearchRefused,
+    TavilySearch,
     Unreached,
     Unreadable,
     host,
@@ -27,6 +28,7 @@ from effective.interpreters.web import (
     retrieve,
     text_of,
 )
+from effective.layers import reuse_watch
 from effective.spend import TokenBudget, TokenBudgetExhausted
 
 PAGE = """<html><head><title>skipped</title><style>p {}</style></head><body>
@@ -239,6 +241,130 @@ def test_a_held_search_replays_what_was_kept_without_a_key(tmp_path: Path):
 def test_a_held_search_refuses_a_query_nobody_kept(tmp_path: Path):
     with pytest.raises(NotHeld, match="asset y"):
         HeldSearch(tmp_path / "raw")(search("asset y"))
+
+
+TAVILY_RESULTS = {
+    "query": "asset x",
+    "results": [
+        {
+            "title": "Model X",
+            "url": "https://vendor.example/x",
+            "content": "Model X ships in September.",
+            "published_date": "2026-09-01T00:00:00Z",
+        },
+        {"title": "Release", "url": "https://changelog.example/v1", "content": "v1"},
+    ],
+}
+
+
+class Tavily:
+    """Tavily's API, answering every request with `TAVILY_RESULTS` or with `status`."""
+
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+        self.sent: list[dict[str, Any]] = []
+
+    def __call__(self, body: dict[str, Any], key: str) -> httpx.Response:
+        self.sent.append(body)
+        return httpx.Response(self.status, json=TAVILY_RESULTS)
+
+
+def test_a_tavily_query_is_paid_for_once_and_answered_from_disk_after(tmp_path: Path):
+    tavily = Tavily()
+    budget = TokenBudget(tmp_path / "credits", limit=5)
+    tool = TavilySearch("tvly-secret", budget, tmp_path / "raw", post=tavily)
+    first, again = tool(search("asset x")), tool(search("asset x"))
+    assert [(hit.url, hit.description, hit.age) for hit in first.hits] == [
+        ("https://vendor.example/x", "Model X ships in September.", "2026-09-01"),
+        ("https://changelog.example/v1", "v1", ""),
+    ]
+    assert (first.sent, first.kept) == (1, False)
+    assert (again.sent, again.kept, again.hits) == (0, True, first.hits)
+    assert [body["query"] for body in tavily.sent] == ["asset x"]
+    assert budget.spent == 1
+
+
+def test_a_tavily_key_is_never_part_of_what_is_kept(tmp_path: Path):
+    TavilySearch("tvly-secret", TokenBudget(tmp_path / "r", 5), tmp_path / "raw", post=Tavily())(
+        search("asset x")
+    )
+    (kept,) = (tmp_path / "raw").iterdir()
+    assert "tvly-secret" not in kept.read_text()
+
+
+@pytest.mark.parametrize("status", [401, 429, 432])
+def test_a_request_tavily_refuses_is_charged_and_raises(tmp_path: Path, status):
+    budget = TokenBudget(tmp_path / "credits", limit=5)
+    tool = TavilySearch("k", budget, tmp_path / "raw", post=Tavily(status=status))
+    with pytest.raises(SearchRefused, match=str(status)):
+        tool(search("asset x"))
+    assert budget.spent == 1
+    assert not (tmp_path / "raw").exists()
+
+
+def test_a_spent_tavily_budget_refuses_before_sending(tmp_path: Path):
+    tavily = Tavily()
+    tool = TavilySearch("k", TokenBudget(tmp_path / "c", limit=0), tmp_path / "raw", post=tavily)
+    with pytest.raises(TokenBudgetExhausted):
+        tool(search("asset x"))
+    assert tavily.sent == []
+
+
+def test_tavily_is_sent_the_key_as_a_bearer_header(monkeypatch, tmp_path: Path):
+    sent: list[tuple[str, dict[str, Any], dict[str, str]]] = []
+
+    def post(url: str, json: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
+        sent.append((url, json, headers))
+        return httpx.Response(200, json=TAVILY_RESULTS)
+
+    monkeypatch.setattr(httpx, "post", post)
+    TavilySearch("tvly-secret", TokenBudget(tmp_path / "c", 5), tmp_path / "raw")(
+        search("asset x")
+    )
+    ((url, body, headers),) = sent
+    assert (url, body["query"], headers["Authorization"]) == (
+        web.TAVILY,
+        "asset x",
+        "Bearer tvly-secret",
+    )
+
+
+@pytest.mark.parametrize("count", [0, 21])
+def test_tavily_answers_one_to_twenty_results_a_request(tmp_path: Path, count):
+    with pytest.raises(ValueError, match="1 to 20"):
+        TavilySearch("k", TokenBudget(tmp_path / "r", 5), tmp_path / "raw", count=count)
+
+
+def test_a_held_search_replays_each_provider_from_what_it_kept(tmp_path: Path):
+    brave = BraveSearch("k", TokenBudget(tmp_path / "b", 5), tmp_path / "raw", get=Brave())
+    tavily = TavilySearch("k", TokenBudget(tmp_path / "t", 5), tmp_path / "raw", post=Tavily())
+    paid = {"brave": brave(search("asset x")), "tavily": tavily(search("asset x"))}
+    held = {
+        provider: HeldSearch(tmp_path / "raw", provider=provider)(search("asset x"))
+        for provider in ("brave", "tavily")
+    }
+    assert {name: h.hits for name, h in held.items()} == {n: p.hits for n, p in paid.items()}
+    assert paid["brave"].hits != paid["tavily"].hits
+
+
+def test_a_search_answered_from_what_was_kept_is_marked_reused(tmp_path: Path):
+    brave = BraveSearch("k", TokenBudget(tmp_path / "b", 5), tmp_path / "raw", get=Brave())
+    tavily = TavilySearch("k", TokenBudget(tmp_path / "t", 5), tmp_path / "raw", post=Tavily())
+    held = HeldSearch(tmp_path / "raw", provider="tavily")
+    asked = [
+        (brave, search("asset x")),
+        (brave, search("asset x")),
+        (brave, search("asset x", "asset y")),
+        (tavily, search("asset x")),
+        (tavily, search("asset x")),
+        (held, search("asset x")),
+    ]
+    marked = []
+    for tool, op in asked:
+        with reuse_watch() as seen:
+            tool(op)
+        marked.append(seen == [(op, Usage())])
+    assert marked == [False, True, False, False, True, True]
 
 
 LASTING_PAGE = Page(code=200, content_type="text/html", text="t", final="https://a.example/")

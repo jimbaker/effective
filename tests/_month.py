@@ -21,10 +21,10 @@ from effective.handlers.durable import DurableHandler
 from effective.keys import Segment
 from effective.ledgerread import sqlite_payloads
 from effective.parked import answer
-from examples.agent_firm.ar import Round
-from examples.agent_firm.assembly import Policies, operations, register
-from examples.agent_firm.cases import SLA_CAP, Case
-from examples.agent_firm.erp.port import (
+from examples.agentfirm.ar import Round
+from examples.agentfirm.assembly import Policies, operations, register
+from examples.agentfirm.cases import SLA_CAP, Case
+from examples.agentfirm.erp.port import (
     Apply,
     Entry,
     ErpOp,
@@ -35,13 +35,13 @@ from examples.agent_firm.erp.port import (
     Refused,
     Statement,
 )
-from examples.agent_firm.erp.scripted import ScriptedOdoo
-from examples.agent_firm.knowledge import NO_RULES, Pinned
-from examples.agent_firm.manifest import Manifest
-from examples.agent_firm.qtc.collect import Supervision
-from examples.agent_firm.qtc.events import Remittance
-from examples.agent_firm.resolve import bindings
-from examples.agent_firm.settle import (
+from examples.agentfirm.erp.scripted import ScriptedOdoo
+from examples.agentfirm.knowledge import NO_RULES, Pinned
+from examples.agentfirm.manifest import Manifest
+from examples.agentfirm.qtc.collect import Supervision
+from examples.agentfirm.qtc.events import Remittance
+from examples.agentfirm.resolve import bindings
+from examples.agentfirm.settle import (
     Billed,
     Decided,
     Request,
@@ -50,10 +50,10 @@ from examples.agent_firm.settle import (
     Undecided,
     settle_cash,
 )
-from examples.agent_firm.sla.authority import APPROVE_CREDIT
-from examples.agent_firm.sla.claim import CREDIT, Claim
-from examples.agent_firm.sla.posting import POSTED
-from examples.agent_firm.world import World
+from examples.agentfirm.sla.authority import APPROVE_CREDIT
+from examples.agentfirm.sla.claim import CREDIT, Claim
+from examples.agentfirm.sla.posting import POSTED
+from examples.agentfirm.world import World
 
 ALICE, AGENT = "alice", "claims-agent"
 CUSTOMER = SLA_CAP.invoice.customer

@@ -26,16 +26,26 @@ Building the command refuses two flags of one name with `FlagCollision`, a mista
 rather than on the command line.
 
 `--help` is the parser's: cyclopts writes it to stdout and the command returns `None`, as
-`effective.command` allows for any parser put in front.
+`effective.command` allows for any parser put in front. Each flag's help is its field's
+docstring in `model` (`use_attribute_docstrings`) and its value in `config`, and a field typed as a
+`Literal` lists its choices. A flag is its name with `-` for `_`, so `until_settled` is
+`--until-settled`, and a value the model refuses is refused as the flag that set it.
 """
 
 import inspect
 import json
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from typing import Annotated, Any
+from functools import reduce
+from string.templatelib import Template
+from types import NoneType, UnionType
+from typing import Annotated, Any, Literal, TypeAliasType, Union, get_args, get_origin
 
+from cyclopts import App, Parameter
+from cyclopts.exceptions import CycloptsError
 from pydantic import BaseModel, ValidationError
+from pydantic.fields import FieldInfo
 
 from effective.command import Refusal, Report, Said
 from effective.config.combinator import (
@@ -57,19 +67,14 @@ from effective.config.combinator import (
     resolve,
     union,
 )
-from effective.markdown import table
+from effective.markdown import markdown, table
 from effective.ops import CompositionRefused
-
-try:
-    from cyclopts import App, Parameter
-    from cyclopts.exceptions import CycloptsError
-except ImportError as missing:
-    raise ImportError("effective.cli needs the cli extra: effective[cli]") from missing
 
 LAYER = "cli"
 """The layer the command line's flags compose as."""
 
 _SHOW = "show"
+SHOW_HELP = "Print each setting, its value and the layers that set it, then run nothing."
 
 _SCALARS: dict[str, Any] = {"bool": bool, "int": int, "float": float, "str": str}
 _LISTS: dict[str, Any] = {
@@ -78,6 +83,36 @@ _LISTS: dict[str, Any] = {
     "float": list[float],
     "str": list[str],
 }
+
+
+class NotWhole(ValueError):
+    """A whole-number flag given something else: a decimal, a hex literal, a word."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.text = text
+
+    def __str__(self) -> str:
+        return f"{self.text!r} is not a whole number"
+
+
+def whole(type_: Any, tokens: Sequence[Any]) -> int | list[int]:
+    """The whole numbers `tokens` spell in decimal, one for an `int` and each for a list, where
+    the parser's own conversion would round `2.6` to 3 or read `0x2` as 2."""
+
+    def read(text: str) -> int:
+        if not _WHOLE.fullmatch(text):
+            raise NotWhole(text)
+        return int(text)
+
+    numbers = [read(token.value) for token in tokens]
+    return numbers if get_origin(type_) is list else numbers[0]
+
+
+_WHOLE = re.compile(r"[+-]?\d+")
+WHOLE = Parameter(converter=whole)
+"""A parameter that reads a whole number, or a list of them, only as decimal digits: annotate an
+`int` as `Annotated[int, WHOLE]`."""
 
 
 class FlagCollision(ValueError):
@@ -99,10 +134,12 @@ def command[M: BaseModel](
     name: str | None = None,
     positional: Sequence[str] = (),
     aliases: Mapping[str, Mapping[str, Value]] | None = None,
+    usage: str | None = None,
 ) -> Callable[[Sequence[str]], Said]:
     """A command for `effective.command.run`: its flags over `config`, resolved as `model`, then
-    `run` on the result. `positional` names the declared names taken in order, and `aliases`
-    maps a flag to the bindings it stands for."""
+    `run` on the result. `positional` names the declared names taken in order, `aliases` maps a
+    flag to the bindings it stands for, and `usage`, when given, is the line `--help` opens with
+    in place of the one the parser writes."""
     return configured(
         config,
         model,
@@ -110,6 +147,7 @@ def command[M: BaseModel](
         name=name,
         positional=positional,
         aliases=aliases,
+        usage=usage,
     )
 
 
@@ -121,6 +159,7 @@ def configured[M: BaseModel](
     name: str | None = None,
     positional: Sequence[str] = (),
     aliases: Mapping[str, Mapping[str, Value]] | None = None,
+    usage: str | None = None,
 ) -> Callable[[Sequence[str]], Said]:
     """`command`, with `run` given the layered config beside the model it resolves to, for a run
     that admits the config's digest or prints its provenance."""
@@ -132,18 +171,16 @@ def configured[M: BaseModel](
     idents = [f"p{index}" for index in range(len(config.names()) + len(aliases) + 1)]
     names = dict(zip(idents, [*arguments, *options], strict=False))
     switches = dict(zip(idents[len(names) :], [*sorted(aliases), _SHOW], strict=True))
-    flags = {ident: ".".join(at) for ident, at in names.items()} | switches
+    flags = {ident: _flag_name(at) for ident, at in names.items()} | switches
+    kinds: list[Any] = [inspect.Parameter.POSITIONAL_OR_KEYWORD] * len(arguments)
+    kinds += [inspect.Parameter.KEYWORD_ONLY] * len(options)
     signature = inspect.Signature(
         [
             *(
-                _flag(ident, config.schemas[at], inspect.Parameter.POSITIONAL_OR_KEYWORD)
-                for ident, at in list(names.items())[: len(arguments)]
+                _flag(ident, config, model, at, kind)
+                for (ident, at), kind in zip(names.items(), kinds, strict=True)
             ),
-            *(
-                _flag(ident, config.schemas[at], inspect.Parameter.KEYWORD_ONLY)
-                for ident, at in list(names.items())[len(arguments) :]
-            ),
-            *(_switch(ident) for ident in switches),
+            *(_switch(ident, switches[ident], aliases) for ident in switches),
         ]
     )
 
@@ -159,13 +196,17 @@ def configured[M: BaseModel](
         except CompositionRefused as refused:
             return Refusal(t"{refused}")
         except ValidationError as refused:
-            return Refusal(t"{refused}")
+            return Refusal(_refused(refused))
         return run(resolved, layered)
 
     entry.__signature__ = signature  # ty: ignore[unresolved-attribute]
     entry.__annotations__ = {p.name: p.annotation for p in signature.parameters.values()}
     app = App(
         name=name,
+        help=inspect.cleandoc(model.__dict__.get("__doc__") or ""),
+        help_format="markdown",
+        usage=usage,
+        version_flags=[],
         result_action="return_value",
         exit_on_error=False,
         print_error=False,
@@ -187,10 +228,12 @@ def _checked(config: Config, positional: Sequence[str], aliases: Mapping[str, An
     arguments = [path(dotted) for dotted in positional]
     if undeclared := [at for at in arguments if at not in config.schemas]:
         raise Undeclared(undeclared, LAYER)
-    public = [*(".".join(at) for at in config.names()), *aliases, _SHOW]
+    # Names compare as their flags spell them, `_` as `-`, since the parser reads them so.
+    flagged = {alias: alias.replace("_", "-") for alias in aliases}
+    public = [*(_flag_name(at) for at in config.names()), *flagged.values(), _SHOW]
     # A bool flag also answers to its negation, `--no-critic`, which an alias may not take.
-    negated = {".".join(at) for at in config.names() if _annotation(config.schemas[at]) is bool}
-    public += [alias for alias in aliases if alias.removeprefix("no-") in negated]
+    negated = {_flag_name(at) for at in config.names() if _annotation(config.schemas[at]) is bool}
+    public += [flag for flag in flagged.values() if flag.removeprefix("no-") in negated]
     for names in (public, positional):
         if clashes := sorted(flag for flag, n in Counter(names).items() if n > 1):
             raise FlagCollision(tuple(clashes))
@@ -246,16 +289,85 @@ def _read(at: Path, schema: Schema, raw: Any) -> Value:
     return from_json(at, schema, raw)
 
 
-def _flag(ident: str, schema: Schema, kind: Any) -> inspect.Parameter:
-    return inspect.Parameter(ident, kind, default=None, annotation=_annotation(schema) | None)
+def _flag_name(at: Path) -> str:
+    return ".".join(at).replace("_", "-")
 
 
-def _switch(ident: str) -> inspect.Parameter:
+def _flag(
+    ident: str, config: Config, model: type[BaseModel], at: Path, kind: Any
+) -> inspect.Parameter:
+    """The parameter for the name `at`: its choices when its field is a `Literal`, and its help,
+    the field's description and the value `config` gives it."""
+    field = _field(model, at)
+    choices = _choices(field.annotation) if field is not None else None
+    annotation = choices or _annotation(config.schemas[at])
+    described = field.description if field is not None and field.description else ""
+    shown = (
+        markdown(t"{described} Default: {json.dumps(as_json(config.values[at])):code}.")
+        if at in config.values
+        else markdown(t"{described}")
+    )
+    counted = _annotation(config.schemas[at]) in (int, list[int])
+    parameter = Parameter(help=str(shown), converter=whole if counted else None)
+    return inspect.Parameter(
+        ident, kind, default=None, annotation=Annotated[annotation | None, parameter]
+    )
+
+
+def _field(model: type[BaseModel], at: Path) -> FieldInfo | None:
+    """The field `model` declares at the dotted name `at`, through nested models, or `None`."""
+    field = model.model_fields.get(at[0])
+    match at[1:]:
+        case () | None:
+            return field
+        case rest if field is not None and isinstance(field.annotation, type):
+            nested = field.annotation
+            return _field(nested, rest) if issubclass(nested, BaseModel) else None
+        case _:
+            return None
+
+
+def _choices(annotation: Any) -> Any:
+    """The `Literal` an annotation is: itself, through a `type` alias, or beside `None`; `None` for
+    any other annotation, a `Literal` among other types or in a list included."""
+    if isinstance(annotation, TypeAliasType):
+        return _choices(annotation.__value__)
+    if get_origin(annotation) is Literal:
+        return annotation
+    if get_origin(annotation) in (Union, UnionType):
+        match [arg for arg in get_args(annotation) if arg is not NoneType]:
+            case [only] if len(get_args(annotation)) == 2:
+                return _choices(only)
+    return None
+
+
+def _refused(refused: ValidationError) -> Template:
+    """The model's refusal, a line for each value it refused, naming the flag that set it."""
+    lines = [
+        t"--{_flag_name(tuple(str(part) for part in error['loc']))}: {error['msg']}"
+        if error["loc"]
+        else t"{error['msg']}"
+        for error in refused.errors()
+    ]
+    return reduce(lambda said, line: t"{said}\n{line}", lines[1:], lines[0])
+
+
+def _switch(
+    ident: str, name: str, aliases: Mapping[str, Mapping[str, Value]]
+) -> inspect.Parameter:
+    """`--show`, or an alias, whose help is the bindings it stands for."""
+    described = (
+        SHOW_HELP
+        if name == _SHOW
+        else str(
+            markdown(t"Set {json.dumps({k: as_json(v) for k, v in aliases[name].items()}):code}.")
+        )
+    )
     return inspect.Parameter(
         ident,
         inspect.Parameter.KEYWORD_ONLY,
         default=False,
-        annotation=Annotated[bool, Parameter(negative="")],
+        annotation=Annotated[bool, Parameter(negative="", show_default=False, help=described)],
     )
 
 

@@ -2,10 +2,10 @@
 refusal a `Refusal`."""
 
 from string.templatelib import Template
-from typing import Any
+from typing import Any, Literal, Self
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from effective.cli import FlagCollision, command, configured
 from effective.command import Refusal, Report, run
@@ -239,6 +239,9 @@ def test_an_alias_may_be_any_flag_name():
         (given("erp", "x"), ("erp", "erp"), {}),
         (given("erp", "x"), (), {"show": {"erp": "y"}}),
         (given("critic", True), (), {"no-critic": {"critic": True}}),
+        (given("until_settled", True), (), {"until-settled": {"until_settled": False}}),
+        (given("until_settled", True), (), {"no-until-settled": {"until_settled": True}}),
+        (given("until_settled", True), (), {"until_settled": {"until_settled": False}}),
     ],
 )
 def test_two_flags_of_one_name_are_refused_when_the_command_is_built(config, positional, aliases):
@@ -282,3 +285,77 @@ def test_configured_hands_the_run_the_layered_config_beside_its_model():
     ((resolved, layered),) = seen
     assert resolved == Books(erp="odoo")
     assert (layered.value("erp"), history(layered, "erp")) == ("odoo", ("cli",))
+
+
+type Format = Literal["table", "json"]
+
+
+class Chosen(BaseModel):
+    """A run with a choice, a choice through a `type` alias, a two-word switch and a floor."""
+
+    search: Literal["brave", "tavily"]
+    format: Format
+    until_settled: bool
+    budget: float = Field(ge=0)
+    mode: Literal["auto"] | str
+    formats: list[Format]
+    steps: int
+
+    @model_validator(mode="after")
+    def _within(self) -> Self:
+        if self.budget > 100:
+            raise ValueError("a budget is at most 100")
+        return self
+
+
+CHOSEN = union(
+    given("search", "tavily"),
+    given("format", "table"),
+    given("until_settled", True),
+    given("budget", 1.0),
+    given("mode", "auto"),
+    given("formats", ["table"], list_of(STR)),
+    given("steps", 1),
+)
+
+
+def chosen(argv: list[str]) -> Chosen | Refusal:
+    """What `CHOSEN`'s command resolves `argv` to, or its refusal."""
+    resolved: list[Chosen] = []
+    said = command(CHOSEN, Chosen, resolved.append)(argv)
+    return said if isinstance(said, Refusal) else resolved[0]
+
+
+@pytest.mark.parametrize(
+    ("argv", "field", "value"),
+    [
+        (["--search", "brave"], "search", "brave"),
+        (["--format", "json"], "format", "json"),
+        (["--no-until-settled"], "until_settled", False),
+        (["--budget", "2.5"], "budget", 2.5),
+        (["--mode", "custom"], "mode", "custom"),
+        (["--formats", "json", "--formats", "table"], "formats", ["json", "table"]),
+        (["--steps", "3"], "steps", 3),
+    ],
+)
+def test_a_flag_is_its_name_with_hyphens(argv, field, value):
+    assert getattr(chosen(argv), field) == value
+
+
+@pytest.mark.parametrize(
+    ("argv", "names"),
+    [
+        (["--budget", "-1"], "--budget"),
+        (["--search", "bing"], "bing"),
+        (["--format", "yaml"], "yaml"),
+        (["--budget", "101"], "a budget is at most 100"),
+        (["--steps", "2.6"], "--steps"),
+        (["--steps", "0x2"], "--steps"),
+    ],
+)
+def test_a_value_or_flag_the_command_refuses_is_named(argv, names):
+    refused = chosen(argv)
+    assert isinstance(refused, Refusal)
+    assert isinstance(refused.text, Template)
+    assert names in markdown(refused.text)
+    assert "--:" not in markdown(refused.text)

@@ -155,7 +155,7 @@ def test_jev_sends_back_a_typed_visit_whose_citation_does_not_ground_its_answer(
             [(SEARCHING, U), (answering(0), U), (SEARCHING, U), (answering(1), U)]
         ),
         tools=tools,
-        judge=Jev(reviewer, TokenBudget(tmp_path / "ledger", 10_000)),
+        judge=Jev(reviewer, TokenBudget(tmp_path / "ledger", 10_000), estimate=0),
     )
     ctx = RecordingCtx()
     result = DurableHandler(ctx, interpreter).run(lambda: reviewing("judged"))
@@ -163,6 +163,8 @@ def test_jev_sends_back_a_typed_visit_whose_citation_does_not_ground_its_answer(
     assert [state["passage"] for state in reviewer.asked] == PASSAGES
 
     silent = MeteredInterpreter(
-        llm=scripted_caller([]), tools=tools, judge=Jev(Reviewer(), TokenBudget(tmp_path / "x", 0))
+        llm=scripted_caller([]),
+        tools=tools,
+        judge=Jev(Reviewer(), TokenBudget(tmp_path / "x", 0), estimate=0),
     )
     assert DurableHandler(ReplayCtx(ctx.log), silent).run(lambda: reviewing("judged")) == result

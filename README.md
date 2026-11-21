@@ -249,343 +249,181 @@ All under `src/effective/` unless noted.
 | `uv run python examples/first_workflow.py` | the first workflow | nothing |
 | `uv run examples/smol_agent.py <url>` | a whole agent in a few lines, ported from Thomas Schranz's `smol.clj` | an OpenAI-compatible Responses endpoint |
 | `uv run python examples/smol_durable.py` | the same house agent, durable and interruptible, with a judge guarding the door ([`examples/smol_door.py`](examples/smol_door.py)) | nothing: offline without keys; `OPENAI_API_KEY` and `JEV_API_KEY` for a real model and judge |
-| `uv run python -m examples.coder <dir> "<task>"` | a small coding agent whose test suite decides when the work is done ([`src/examples/coder/README.md`](src/examples/coder/README.md)) | `OPENAI_API_KEY`, Podman |
-| `uv run python -m examples.deep_research "<question>" cell="..."` | a frontier search over web leads, stopped when two hosts agree on every cell ([`src/examples/deep_research/README.md`](src/examples/deep_research/README.md)) | `BRAVE_SEARCH_API_KEY`, `JEV_API_KEY`, the `claude` CLI |
-| `uv run python -m examples.agent_firm sla-cap` | an accounts-receivable firm: a payment short of its invoice is applied, the credit the contract grants is approved by someone other than its proposer and posted through an ERP port, and what is still owed is supervised ([`wiki/concepts/agent-firm.md`](wiki/concepts/agent-firm.md)) | nothing; `--odoo` settles on Odoo Community, after `just odoo-up` |
+| `uv run python -m examples.coder PROJECT GOAL` | a small coding agent whose test suite decides when the work is done ([`src/examples/coder/README.md`](src/examples/coder/README.md)) | `OPENAI_API_KEY`, Podman |
+| `uv run deep-research run "<question>" cell="..."` | a frontier search over web leads, stopped when two hosts agree on every cell ([`src/examples/deep_research/README.md`](src/examples/deep_research/README.md)); `uv run deep-research demo` researches a fictional probe offline | `TAVILY_API_KEY` (or `BRAVE_SEARCH_API_KEY` with `--search brave`), `JEV_API_KEY`, the `claude` CLI; nothing for `demo` |
+| `uv run python -m examples.agentfirm sla-cap` | an accounts-receivable firm: a payment short of its invoice is applied, the credit the contract grants is approved by someone other than its proposer and posted through an ERP port, and what is still owed is supervised ([`src/examples/agentfirm/README.md`](src/examples/agentfirm/README.md)) | nothing; `--odoo` settles on Odoo Community, after `just odoo-up` |
 | `just tui-demo`, `just dashboard` | the terminal viewer and the run dashboard over a demo run | the `tui` extra for the viewer |
 
 ## The agent firm
 
 A firm exists, Coase argued in 1937, because some coordination costs less by authority than by
 negotiating each exchange: work that repeats, and commitments someone must answer for. Agents
-doing a firm's work face the same trade, so an agent firm gives them an organization: roles that
-decide, approvals that bind, and a record that outlives any one run.
+doing a firm's work face the same trade. The agent firm,
+[`src/examples/agentfirm/`](src/examples/agentfirm/README.md), gives them a firm's controls for
+one accounts-receivable job, resolving a short payment. Bob's company paid $70,000 of a $100,000
+invoice, deducting $30,000 for missed service levels. An AR clerk model proposes a credit, and a
+reviewer model checks it against the contract; the contract computes $12,000, a controller
+approves it within their limit, the credit memo posts to the ERP, and a collector works the
+$18,000 still owed. Every action has an owner, an approval where policy requires one, and a record
+that survives a crash. `uv run python -m examples.agentfirm sla-cap` runs it offline with no
+keys; its README walks through the case, the run's record and how to set the firm up for your own
+book.
 
-`src/examples/agent_firm/` is an accounts-receivable function run by agents under controls a
-finance team uses: every action has an owner, an approval where policy requires one, and a record
-that survives a crash. A payment that matches its invoice is applied with nobody asked. A payment
-short of its invoice is an exception, and goes through these stages:
+## Configuring a run
 
-| stage | what happens |
+A run is configured by a config: named, typed values bound in code, with layers over them from
+the command line or the host. `effective.config` serves any program built on effective, and reads
+best imported as `cfg`:
+
+| | |
 |---|---|
-| admit | the run's inputs are fixed in its spawn params: the case, how its settlement is run, the snapshot of the firm's rules |
-| apply | the payment is applied to the invoice, and what is still owed is recorded as an obligation, before any model is asked |
-| explain | a model proposes a credit through a `Gated` channel: within the shortfall, citing the case's documents |
-| engage | an outside critic reviews the proposal; what the models decide is evidence for the approver |
-| authorize | the contract computes the credit, and a `govern` policy parks it until a ruler within their mandate, other than its proposer, approves it; the ruling names the digest of the terms |
-| act | the credit memo is posted and applied through an ERP port; a posting that is undone is posted again in the next generation |
-| supervise | a collector task watches the obligation from before the credit's approval, offers it up a ladder of offices when it falls overdue, and asks a write-off of its own mandate, none while a filing's settlement is open, kept only when its memo matches what is owed; the invoice's next settlement replaces a collector that ended while the obligation is unsettled |
-| settle the books | `firm`, a `fixpoint`, repeats the settlement over every open case until two passes agree, and reports what stays open and why |
+| `cfg.given(name, value)` | binds a dotted name to a typed value |
+| `cfg.declare(name, schema)` | declares a name a layer must fill |
+| `cfg.union(*parts)` | joins parts that bind different names or agree, and refuses two values for one name |
+| `cfg.over(base, change, layer=L)` | lays a named layer's values over a base that declares them, recording `L` in each name's history |
+| `cfg.resolve(config, Model)` | reads the config as a pydantic model |
+| `cfg.digest(config)` | identifies the config's values, for a run to record |
+| `cfg.SecretRef(...)` | names a credential, which a handler resolves at each call; the config never holds it |
 
-`uv run python -m examples.agent_firm sla-cap` settles one case through the first six stages and
-enqueues its collector in a temporary database the command deletes as it returns (`settle(config,
-kept_in=...)` keeps it for a worker); `--odoo`
-settles it on Odoo Community after `just odoo-up`; `tests/test_agent_firm_fixpoint.py`
-runs the firm over the books. The decisions are [ADR-0027](docs/adr/0027-how-the-firm-settles.md): the settlement, what an
-approval binds and the fixpoint; the controls and the tests that hold each one are in
-[`wiki/concepts/agent-firm.md`](wiki/concepts/agent-firm.md).
+The command line is one more layer (`effective.cli`), and so is the host's environment, read and
+recorded by `effective.config.pinned.pin`.
 
-A settlement is a record of its own, so every pass reads where it stands: it ends settled, already
-granted, exhausted, denied by its mandate, stopped when the models give no usable decision, or
-contended when other runs hold the period's credits past its retries, or unposted when its invoice
-was written off first; a posting another run holds leaves it in flight. The firm converges when two
-passes agree and no open case is one a later pass can move, naming the cases that stay open as its
-dissent; it answers unconverged when its pass budget runs out first.
+A research run's settings are one config. `RESEARCH` gives every setting its default, among them
+`search`, the search API a run uses, and `reconcile`, the model that judges claims or `None`; it
+declares the question and leaves it unbound. `Research` is the model a run reads it as, and the
+durable task a run spawns keeps that model as its params, so whichever process runs the task reads
+its settings from there. From [`src/examples/deep_research/settings.py`](src/examples/deep_research/settings.py):
 
-```mermaid
-flowchart TD
-    apply["apply the $70,000 payment"] --> owed["record the $30,000 still owed as an obligation"]
-    owed --> collect["a collector is enqueued to supervise it;<br/>no write-off while the credit waits on its ruling"]
-    owed --> explain["explain: a model proposes a credit"]
-    explain --> critique["critique: the critic reviews it against the contract"]
-    critique --> computed["the contract computes the $12,000 credit;<br/>the models' decision is evidence"]
-    computed --> gate{"approval: a ruler within their mandate,<br/>other than the proposer"}
-    gate -- denied --> open["denied: the case stays open"]
-    gate -- approved --> memo["post and apply the $12,000 credit memo"]
-    memo --> settled(["settled: $18,000 owed"])
-    settled --> successor["a collector that ended is replaced, to supervise the $18,000"]
-    memo -- undone --> again["posted again in the next generation"]
-```
-
-The command scripts the models and the controller's approval, so it needs no keys, and it runs
-the settled path; the other endings run in `tests/test_agent_firm_fixpoint.py` and
-`tests/test_agent_firm_resolution.py`. The $18,000 still owed stays a receivable, held by accounts
-receivable as an obligation; the command enqueues its collector, and
-`tests/test_agent_firm_assembly.py` runs one up to a write-off its mandate asks. The general ledger the firm settles against
-in testing is Odoo Community, digest-pinned under Podman: `just odoo-up`, then `just odoo-test`
-with `just pgt-up`. Without it, a scripted Odoo answers the same calls in memory.
-
-### Standing the firm up
-
-A run of the firm is stood up by a config: the case, whether the critic is engaged, the books, the
-model behind each role, who approves, the budget, and the Odoo password, which the config names by
-reference and the transport resolves at each call. The combinators are read through
-`effective.config`, imported as `cfg`: `cfg.given` binds a name to a typed value, `cfg.union`
-joins parts that bind different names or agree, and `cfg.over` lays a named layer's values over a
-base that declares them; the command line's flags are one more layer, and the run admits the
-config's digest with its manifest. The whole config, `ODOO_PASSWORD` included, is in
-[`src/examples/agent_firm/__main__.py`](src/examples/agent_firm/__main__.py):
-
-<!-- source: src/examples/agent_firm/__main__.py -->
+<!-- source: src/examples/deep_research/settings.py -->
 ```python
-FIRM = cfg.union(
-    cfg.given("case", "sla-cap"),
-    cfg.given("critic", True),
-    cfg.given("erp", "scripted"),
-    cfg.given("models.proposer", "scripted"),
-    cfg.given("models.critic", "scripted"),
-    cfg.given("approvers", [str(CONTROLLER)]),
-    cfg.given("budget", None, cfg.optional(cfg.FLOAT)),
-    cfg.given("odoo.password", ODOO_PASSWORD),
+RESEARCH = cfg.union(
+    cfg.declare("question", cfg.STR),
+    cfg.given("steps", 6),
+    cfg.given("model", "haiku"),
+    cfg.given("search", "tavily"),
+    cfg.given("held", False),
+    cfg.given("searches", SEARCHES),
+    cfg.given("budget", BUDGET),
+    cfg.given("pick", "worth"),
+    cfg.given("second_source", True),
+    cfg.given("until_settled", True),
+    cfg.given("reconcile", None, cfg.optional(cfg.STR)),
 )
 ...
-NO_CRITIC = cfg.over(FIRM, cfg.given("critic", False), layer="no-critic")
+class Research(BaseModel):
+    """One run, as `RESEARCH` and its layers resolve; each `cells.NAME` is a key of `cells`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+    question: str
+    """What is researched: a subject, such as a framework's name."""
+    cells: Cells
+    """The facts a satisfactory answer states, each `name="what it asks"`."""
+    steps: int
+    """Steps the search may take; each acts on the leads it picks."""
+    model: str
+    """The `claude -p` model that reads each page."""
+    search: SearchProvider
+    """The search API: Tavily with `TAVILY_API_KEY`, or Brave with `BRAVE_SEARCH_API_KEY`."""
+    held: bool
+    """Replay the searches kept in the run's directory, with no search key and no search spend."""
+    searches: int
+    """Search requests the run's directory may send, counting earlier runs there."""
+    budget: Budget
+    """The run's budget: dollars its model calls may report before the next is refused."""
+    pick: PickName
+    """How a step picks its leads: the two worth most, the first two queued, or every one."""
+    second_source: bool
+    """Send a search away from the one host that quotes a cell's value."""
+    until_settled: bool
+    """Stop once every cell is settled, rather than when the steps or leads run out."""
+    reconcile: Reconciler | None
+    """The OpenAI model that judges each claim's quote, with `OPENAI_API_KEY`."""
 ```
 
-`uv run python examples/configured_firm.py` runs it offline, with no keys, and prints what
-follows. First, the command and what the run did. The example fixes the run's id and abbreviates
-the approval's digest, the hash of the credit row it approves, for reading:
+The framework tracker asks the same questions of each framework Effective is compared with, so
+the answers line up in one table. `TRACKED` joins the research's cells to `RESEARCH`, and a layer
+named for each framework fills the question; each `cells.NAME` becomes a key of `cells`. From
+[`src/examples/deep_research/tracked.py`](src/examples/deep_research/tracked.py):
 
-<!-- output: examples/configured_firm.py#command -->
+<!-- source: src/examples/deep_research/tracked.py -->
+```python
+TRACKED = cfg.union(
+    RESEARCH,
+    cfg.union(
+        cfg.given("cells.maintainer", "the company or project that maintains it"),
+        cfg.given("cells.language", "the programming language of its main SDK"),
+        cfg.given("cells.license", "the license its source code is released under"),
+        cfg.given(
+            "cells.durable", "whether a run resumes from its last completed step after a crash"
+        ),
+    ),
+)
+...
+def framework(name: str) -> cfg.Config:
+    """`TRACKED` asking about `name`, which is the layer that sets the question."""
+    return cfg.over(TRACKED, cfg.given("question", name), layer=name)
+```
+
+`uv run python examples/configured_research.py` composes and resolves it, offline, and prints
+what follows. One framework's run, as the tracker reads it, and the layer that set its question:
+
+<!-- output: examples/configured_research.py#resolved -->
 ```text
-$ python -m examples.agent_firm sla-cap
-asked:     1. [approve-sla-credit] approve this service credit? {'invoice': 'INV-BOB-2026-09', 'period': 'sep-2026', 'amount': '1200000', 'recipient': 'acct:bob-operating', 'revision': '1', 'decided': '1200000', 'cites': 'MSA-BOB', 'dated': '2026-09-28', 'plan': 'sha256-…', 'proposer': 'ar-clerk'}
-approved:  govern:firm,with-critic;ledger;credit:bob,api,sep-2026,rev=1 sha256-… by controller
-result:    settled credited 12000.00 owed 18000.00 held by accounts-receivable
-entry:     invoice 100000.00
-entry:     payment 70000.00
-entry:     credit-memo 12000.00
-owed:      18000.00 on INV-BOB-2026-09
-calls:     {'knowledge': 1, 'claimant': 3, 'erp': 6, 'spawn': 2, 'llm': 1, 'critic': 1, 'task-state': 1}
+langgraph = framework("LangGraph")
+cfg.resolve(langgraph, Research) ->
+{
+  "question": "LangGraph",
+  "cells": {
+    "durable": "whether a run resumes from its last completed step after a crash",
+    "language": "the programming language of its main SDK",
+    "license": "the license its source code is released under",
+    "maintainer": "the company or project that maintains it"
+  },
+  "steps": 6,
+  "model": "haiku",
+  "search": "tavily",
+  "held": false,
+  "searches": 24,
+  "budget": 1.0,
+  "pick": "worth",
+  "second_source": true,
+  "until_settled": true,
+  "reconcile": null
+}
+cfg.history(langgraph, 'question') -> ('LangGraph',)
 ```
 <!-- /output -->
 
-`cfg.over` records its layer in the history of each name it binds. Here it sets `critic` to
-`False`, so the digest, which identifies the config's values, changes too. Two parts that bind one
-name to two values are refused rather than ordered:
+A digest identifies a config's values, whatever layers set them: a layer that sets `steps` to the
+6 it already was keeps the digest, and one that sets it to 2 changes it, as another framework
+does:
 
-<!-- output: examples/configured_firm.py#composition -->
+<!-- output: examples/configured_research.py#digest -->
 ```text
-NO_CRITIC = cfg.over(FIRM, cfg.given("critic", False), layer="no-critic")
-cfg.history(NO_CRITIC, 'critic') -> ('no-critic',)
-cfg.digest(FIRM)      -> 93e9afd9be512fa9
-cfg.digest(NO_CRITIC) -> a5fb28507c69d5ae
-cfg.union(FIRM, cfg.given("critic", False)) -> Conflict: critic is True in one part and False in another
+cfg.digest(langgraph)                      -> ae0d3368d0e130b5
+cfg.digest(over(..., given("steps", 6)))   -> ae0d3368d0e130b5
+cfg.digest(over(..., given("steps", 2)))   -> 9093adefc9105891
+cfg.digest(framework('Temporal'))          -> 1d41466459e151e0
 ```
 <!-- /output -->
 
-`--show` prints where each value came from and runs nothing; the password shows as its reference:
+The shared config alone is refused, since nothing has filled its question, and so is a layer that
+binds a name the config never declared:
 
-<!-- output: examples/configured_firm.py#show -->
-$ python -m examples.agent_firm sla-cap --no-critic --show
-
-| name              | value                                                 | layers |
-| ----------------- | ----------------------------------------------------- | ------ |
-| `approvers`       | `["controller"]`                                      | base   |
-| `budget`          | `null`                                                | base   |
-| `case`            | `"sla-cap"`                                           | cli    |
-| `critic`          | `false`                                               | cli    |
-| `erp`             | `"scripted"`                                          | base   |
-| `models.critic`   | `"scripted"`                                          | base   |
-| `models.proposer` | `"scripted"`                                          | base   |
-| `odoo.password`   | `{"scope": "firm", "name": "odoo", "purpose": "erp"}` | base   |
-
-digest `a5fb28507c69d5ae`
-<!-- /output -->
-
-The run's tape, drawn by `effective.graph`: one node per recorded step, named by its op, with the
-ledger's rows as cylinders named by their event and its read as a rounded box. Every row belongs to
-the one settlement, `INV-BOB-2026-09` paid by `PAY-BOB-70`, which the names leave out. The dashed
-step is the one only the critic's run takes, the critic's review:
-
-<!-- output: examples/configured_firm.py#run -->
-```mermaid
-graph TD
-  n0["knowledge:main"]
-  n1[("settlement")]
-  n2(["ledger-read settlement-attempt-ended;paid:INV-BOB-2026-09"])
-  n3["tool:claimant"]
-  n4[("settlement-attempt")]
-  n5["tool:apply-cash"]
-  n6(["ledger-read obligation:INV-BOB-2026-09"])
-  n7["tool:statement"]
-  n8[("obligation:INV-BOB-2026-09")]
-  n9(["ledger-read obligation:INV-BOB-2026-09#2"])
-  n10(["ledger-read obligation:INV-BOB-2026-09"])
-  n11["tool:statement#2"]
-  n12[("dispute:INV-BOB-2026-09")]
-  n13(["ledger-read obligation:INV-BOB-2026-09#3"])
-  n14(["ledger-read obligation:INV-BOB-2026-09"])
-  n15(["ledger-read obligation-supervised:INV-BOB-2026-09"])
-  n16["tool:claimant#2"]
-  n17[("obligation-supervisor:INV-BOB-2026-09")]
-  n18["spawn:collect"]
-  n19[("obligation-supervised:INV-BOB-2026-09")]
-  n20["llm:explain"]
-  n21["llm:engage"]
-  n22[("settlement-decision")]
-  n23(["ledger-read credit:bob"])
-  n24[("claim:bob")]
-  n25(["ledger-read credit:bob"])
-  n26[("approval-asked:firm")]
-  n27[("approval-ruled:firm")]
-  n28[("credit:bob")]
-  n29(["ledger-read obligation:INV-BOB-2026-09#4"])
-  n30(["ledger-read obligation:INV-BOB-2026-09"])
-  n31(["ledger-read obligation:INV-BOB-2026-09"])
-  n32(["ledger-read obligation:INV-BOB-2026-09"])
-  n33(["ledger-read obligation:INV-BOB-2026-09"])
-  n34(["ledger-read obligation:INV-BOB-2026-09"])
-  n35(["ledger-read credit:bob"])
-  n36(["ledger-read sla-posted:bob"])
-  n37[("sla-generation:bob")]
-  n38["tool:post-credit"]
-  n39["tool:apply-credit"]
-  n40[("sla-posted:bob")]
-  n41(["ledger-read obligation:INV-BOB-2026-09#5"])
-  n42(["ledger-read obligation:INV-BOB-2026-09"])
-  n43(["ledger-read obligation:INV-BOB-2026-09"])
-  n44(["ledger-read obligation:INV-BOB-2026-09"])
-  n45(["ledger-read obligation:INV-BOB-2026-09"])
-  n46(["ledger-read obligation:INV-BOB-2026-09"])
-  n47["tool:statement#3"]
-  n48[("obligation:INV-BOB-2026-09")]
-  n49[("dispute-resolved")]
-  n50(["ledger-read notice:INV-BOB-2026-09"])
-  n51(["ledger-read notice:INV-BOB-2026-09"])
-  n52[("notice:INV-BOB-2026-09")]
-  n53(["ledger-read obligation:INV-BOB-2026-09#6"])
-  n54(["ledger-read obligation:INV-BOB-2026-09"])
-  n55(["ledger-read obligation:INV-BOB-2026-09"])
-  n56(["ledger-read obligation:INV-BOB-2026-09"])
-  n57(["ledger-read obligation:INV-BOB-2026-09"])
-  n58(["ledger-read obligation:INV-BOB-2026-09"])
-  n59(["ledger-read obligation:INV-BOB-2026-09"])
-  n60(["ledger-read obligation-supervised:INV-BOB-2026-09#2"])
-  n61(["ledger-read obligation-supervised:INV-BOB-2026-09"])
-  n62["tool:task-state"]
-  n63["tool:claimant#3"]
-  n64[("obligation-supervisor:INV-BOB-2026-09")]
-  n65["spawn:collect#2"]
-  n66[("obligation-supervised:INV-BOB-2026-09")]
-  n67[("settlement-attempt-ended")]
-  n68[("settlement-ended")]
-  n69(["ledger-read obligation:INV-BOB-2026-09#7"])
-  n70(["ledger-read obligation:INV-BOB-2026-09"])
-  n71(["ledger-read obligation:INV-BOB-2026-09"])
-  n72(["ledger-read obligation:INV-BOB-2026-09"])
-  n73(["ledger-read obligation:INV-BOB-2026-09"])
-  n74(["ledger-read obligation:INV-BOB-2026-09"])
-  n75(["ledger-read obligation:INV-BOB-2026-09"])
-  n76(["ledger-read obligation:INV-BOB-2026-09#8"])
-  n77(["ledger-read obligation:INV-BOB-2026-09"])
-  n78(["ledger-read obligation:INV-BOB-2026-09"])
-  n79(["ledger-read obligation:INV-BOB-2026-09"])
-  n80(["ledger-read obligation:INV-BOB-2026-09"])
-  n81(["ledger-read obligation:INV-BOB-2026-09"])
-  n82(["ledger-read obligation:INV-BOB-2026-09"])
-  n83(["ledger-read obligation-supervised:INV-BOB-2026-09#3"])
-  n84(["ledger-read obligation-supervised:INV-BOB-2026-09"])
-  n85(["ledger-read obligation-supervised:INV-BOB-2026-09"])
-  n0 --> n1
-  n1 --> n2
-  n2 --> n3
-  n3 --> n4
-  n4 --> n5
-  n5 --> n6
-  n6 --> n7
-  n7 --> n8
-  n8 --> n9
-  n9 --> n10
-  n10 --> n11
-  n11 --> n12
-  n12 --> n13
-  n13 --> n14
-  n14 --> n15
-  n15 --> n16
-  n16 --> n17
-  n17 --> n18
-  n18 --> n19
-  n19 --> n20
-  n20 --> n21
-  n21 --> n22
-  n22 --> n23
-  n23 --> n24
-  n24 --> n25
-  n25 --> n26
-  n26 --> n27
-  n27 --> n28
-  n28 --> n29
-  n29 --> n30
-  n30 --> n31
-  n31 --> n32
-  n32 --> n33
-  n33 --> n34
-  n34 --> n35
-  n35 --> n36
-  n36 --> n37
-  n37 --> n38
-  n38 --> n39
-  n39 --> n40
-  n40 --> n41
-  n41 --> n42
-  n42 --> n43
-  n43 --> n44
-  n44 --> n45
-  n45 --> n46
-  n46 --> n47
-  n47 --> n48
-  n48 --> n49
-  n49 --> n50
-  n50 --> n51
-  n51 --> n52
-  n52 --> n53
-  n53 --> n54
-  n54 --> n55
-  n55 --> n56
-  n56 --> n57
-  n57 --> n58
-  n58 --> n59
-  n59 --> n60
-  n60 --> n61
-  n61 --> n62
-  n62 --> n63
-  n63 --> n64
-  n64 --> n65
-  n65 --> n66
-  n66 --> n67
-  n67 --> n68
-  n68 --> n69
-  n69 --> n70
-  n70 --> n71
-  n71 --> n72
-  n72 --> n73
-  n73 --> n74
-  n74 --> n75
-  n75 --> n76
-  n76 --> n77
-  n77 --> n78
-  n78 --> n79
-  n79 --> n80
-  n80 --> n81
-  n81 --> n82
-  n82 --> n83
-  n83 --> n84
-  n84 --> n85
-  classDef critic stroke-width:3px,stroke-dasharray:4 2
-  class n21 critic
+<!-- output: examples/configured_research.py#refused -->
+```text
+cfg.resolve(TRACKED, Research) -> UnboundName: unbound question
+cfg.over(TRACKED, cfg.given("cell.license", "MIT"), ...) -> Undeclared: undeclared cell.license by the layer 'typo'
 ```
 <!-- /output -->
 
-Both runs' books are the same: the critic changes what the models decide, which the approver reads
-beside the credit, and the contract fixes the credit itself.
-
-<!-- output: examples/configured_firm.py#outcome -->
-| run | credit memo | still owed |
-|---|---|---|
-| the critic | 12000.00 | 18000.00 |
-| no critic | 12000.00 | 18000.00 |
-<!-- /output -->
+`uv run deep-research track` researches each framework and prints the
+table, with `--steps` and `--search` as one more layer, `cli`. It needs the research command's
+keys, `TAVILY_API_KEY` for the default search. Its token and search caps are shared by every
+framework it tracks, and each framework's run has its own dollar budget: a framework a cap stops
+keeps the cells it settled, and the table's last column says why each run stopped. The
+[agent firm's README](src/examples/agentfirm/README.md#configuring-the-firm) shows a
+config standing up a whole run, with a credential named by reference.
 
 ## Learn more
 

@@ -13,7 +13,6 @@ from effective.cost import Usage
 from effective.domain import AskLLM
 from effective.machine.evidence import CommandRun
 from effective.react import AssistantTurn
-from effective.runview import files_line
 from examples.coder import __main__ as cli
 from examples.coder import tools
 
@@ -74,20 +73,19 @@ def test_the_store_a_run_leaves_opens_in_the_run_view(asked, project, capsys):
     db = project / ".coder" / "runs.db"
     (run,) = runread.runs(db)
     view = runread.view(db, run.task_id)
-    assert view.files == ("mod.py",)
-    assert files_line(view) == "**Changed:** none"
+    assert (view.files, view.changed) == (("mod.py",), ())
 
 
-def test_a_run_past_its_budget_is_refused_at_the_next_op(asked, project, capsys):
-    """The first answer spends past the ceiling, so the gate refuses the suite that would judge it
-    and the task fails once."""
+def test_a_run_past_its_budget_is_refused_at_the_next_op(asked, project, monkeypatch):
+    """The first answer spends past the budget, so the gate refuses the suite that would judge
+    it, the suite never runs, no second answer is asked, and the run's task fails."""
+    suites: list[Any] = []
+    monkeypatch.setattr(tools, "run_suite", lambda tree, tier: suites.append(tier))
     code = cli.main([str(project), "keep it green", "--budget", str(COST / 2), "--visits", "1"])
 
-    assert code == 1
-    assert len(asked) == 1
-    err = capsys.readouterr().err
-    assert "failed" in err
-    assert "measured budget exceeded" in err
+    assert (code, len(asked), suites) == (1, 1, [])
+    (run,) = runread.runs(project / ".coder" / "runs.db")
+    assert run.state == "failed"
 
 
 DIFFS = {
@@ -112,3 +110,15 @@ DIFFS = {
 @pytest.mark.parametrize(("before", "after", "shown"), DIFFS.values(), ids=DIFFS.keys())
 def test_the_diff_shows_every_path_the_commit_row_calls_changed(before, after, shown):
     assert cli.diff(before, after) == shown
+
+
+def _unread(project: Any) -> Any:
+    raise AssertionError(f"read {project}")
+
+
+def test_a_skill_named_without_its_pack_is_refused_before_the_project_is_read(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(cli, "copy_in", _unread)
+    project = str(tmp_path / "project")
+    assert cli.main([project, "keep it green", "--skill", "style"]) == 2

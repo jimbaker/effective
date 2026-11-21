@@ -4,13 +4,13 @@ An agent firm is a top-down organization of agents whose substrate keeps the tap
 the verdict. It applies the theory of the firm (Coase, 1937): coordination that repeats, and
 commitments someone must answer for, cost less under authority than negotiated one exchange at a
 time, so the firm assigns roles, binds each approval to its effect, and keeps a record every run
-answers to. Its worked example is an accounts-receivable firm, `src/examples/agent_firm/`: a
+answers to. Its worked example is an accounts-receivable firm, `src/examples/agentfirm/`: a
 customer pays short of an invoice, and the firm applies the payment, records what is still owed,
 has its model explain the gap and an outside critic check it against the contract, posts the
 credit the contract grants once a ruler other than its proposer approves it, and supervises the
-rest (`settle_cash`, ADR-0027). `uv run python -m examples.agent_firm sla-cap` runs one case
+rest (`settle_cash`, ADR-0027). `uv run python -m examples.agentfirm sla-cap` runs one case
 through the firm's tasks (`assembly.py`); the module docstring has the others. `uv run python -m
-examples.agent_firm.gaps` runs two controls the firm holds. The round-based sections below
+examples.agentfirm.gaps` runs two controls the firm holds. The round-based sections below
 describe the `ar.settle` library and its saga.
 
 ## The composition
@@ -155,7 +155,7 @@ reads how its holder ended it. `Unconverged` means the pass budget ended before 
 agreed, as it does for a posting undone at every pass. A second run of a converged firm credits nothing
 again and asks nobody; two runs of one case gathered, in every schedule within one switch, and one
 run crashed at every op each leave the books as one run does
-(`tests/test_agent_firm_fixpoint.py`).
+(`tests/test_agentfirm_fixpoint.py`).
 
 ```mermaid
 stateDiagram-v2
@@ -265,28 +265,28 @@ protocol.
 
 | control | what holds | pin |
 |---|---|---|
-| crash-safe settlement | a settlement posts one memo and applies it and the payment once, so the invoice owes the gap less the credit: at every durable crash point on both engines against the scripted ERP; through adapter faults around each write and in an unbroken durable run against live Odoo | `tests/test_agent_firm_saga.py`, `tests/test_agent_firm_resolve.py`, `tests/test_agent_firm_erp_port.py` |
-| evidence doesn't move money | the firm's committed effects do not read the notes and tickets, over generated variants of them | `tests/test_agent_firm_resolve.py` |
-| a review acts through its answer | a critique changes the run at its own result and nowhere else; an uncited one posts nothing | `tests/test_agent_firm_resolve.py` |
-| deduction review | a critic finds the $12,000 entitlement in Bob's contract under the $30,000 his company deducted, and its run replays, against the scenario it reviewed, without asking a model | `tests/test_agent_firm_engage.py` pins the program; `tests/test_agent_firm_paper_review.py` replays the three haiku runs `src/examples/agent_firm/deduction_review.py` banked from a live model, each finding the entitlement |
-| separation of duties | an approval by the proposer does not count, and the claim parks again | `tests/test_agent_firm_resolve.py` |
-| an approver holds the role | a ruling counts only from a ruler the host's approver set holds; any other ruling, approval or denial, parks the claim again, naming its ruler, and a replay walks the same rulings. The set is a `Set` of rulers and must answer a replay as it answered the run. Every ruling takes one of the gate's passes, so a run an outsider answers past the pass bound fails, posting nothing | `tests/test_agent_firm_resolve.py` |
-| approved as asked and planned | a resume deriving other terms, or under a plan with a step added, removed or changed, is refused before any leg, and so is a continuation under a changed plan; another policy's refusal in the approval's words is no denial. `formal/quint/plan_license.qnt` checks that every leg sent is the plan the ruling named and the claim recorded, across two workers, two rounds and a deploy at each crash ([concepts/claims](claims.md)) | `tests/test_agent_firm_binding.py` |
-| approved as proposed | the attempt resumed after the approval replays the recorded proposal and review, and asks no model | `tests/test_agent_firm_resolve.py` |
-| rejection unwinds | a rejected notice unapplies the memo and the payment, then reverses the memo, every entry posted and matched | `tests/test_agent_firm_saga.py` |
-| each apply once | an apply sent by an attempt whose lease expired lands nothing after the compensation that undid it, for the payment and the memo; each undo names the apply it releases, and an earlier round's undo leaves a match a later round holds. `formal/quint/erp_claim.qnt` checks the protocol over every interleaving of two attempts in each of two rounds; the books hold wherever a first attempt's lease expires and wherever its held op lands, on both engines | `tests/test_agent_firm_stale_apply.py`, `tests/test_agent_firm_erp_port.py` |
-| credit within the shortfall | a settlement refuses a credit its payment's shortfall does not absorb, in whole cents from $0 to the shortfall, before anything is claimed or applied; the firm's proposal is held to the same rule | `tests/test_agent_firm_rounds.py`, `tests/test_agent_firm_resolve.py` |
-| no step without its undo | a saga whose order cannot be compensated is refused before it runs | `tests/test_agent_firm_saga.py` |
-| closed-period reversal handling | a reversal whose period locked posts in the open period | `tests/test_agent_firm_saga.py` |
-| no duplicate settlement | a case resolved twice in one round settles once, in sequence or gathered, and a second settlement of the round makes no ERP call, whichever claims first, in every schedule of their ops within two switches and every crash at one; a second credit is superseded and does nothing; a denied or unanswered credit holds no round; a round starts only once the round before it has ended | `tests/test_agent_firm_rounds.py`, `tests/test_agent_firm_resolve.py`, `tests/test_agent_firm_saga.py` |
-| the books settle | the firm settles the canonical cases in two passes, three when a proposal stops once; a case stopped every time, or denied, stays open beside its settling siblings; a completed case is not credited again, a compensated one settles in the next round, and an unlanded one continues its round | `tests/test_agent_firm_fixpoint.py` |
-| twice is once | two runs of the firm, the first converged with every case closed, equal one in the books and the customer's notices: the canonical firm run twice, two runs of one case in every schedule within one switch, and one run crashed at every op | `tests/test_agent_firm_fixpoint.py` |
-| admitted case | a run reads the case its manifest admitted, on every attempt and every replay | `tests/test_agent_firm_resolve.py` |
-| knowledge snapshot | an old run replays after the head advances; a no-op delta briefs byte for byte; two adopters leave one row; a mismatched snapshot is refused; hypothetical arms in books of their own leave the canonical round alone | `tests/test_agent_firm_knowledge.py` |
-| factors | model calls match the world's, short only by a crash's lost record; each ruler is named from the ledger alone; the books score a wrong credit wrong; the example's own run, spawned under the v1 contract, spends what its tape recorded | `tests/test_agent_firm_factors.py`, `tests/test_agent_firm_example.py` |
-| interaction test | the instrument measures no interaction in a null or additive world, flips with its labels, refuses a missing outcome, and misses an interaction read off completion | `tests/test_agent_firm_interaction.py` |
+| crash-safe settlement | a settlement posts one memo and applies it and the payment once, so the invoice owes the gap less the credit: at every durable crash point on both engines against the scripted ERP; through adapter faults around each write and in an unbroken durable run against live Odoo | `tests/test_agentfirm_saga.py`, `tests/test_agentfirm_resolve.py`, `tests/test_agentfirm_erp_port.py` |
+| evidence doesn't move money | the firm's committed effects do not read the notes and tickets, over generated variants of them | `tests/test_agentfirm_resolve.py` |
+| a review acts through its answer | a critique changes the run at its own result and nowhere else; an uncited one posts nothing | `tests/test_agentfirm_resolve.py` |
+| deduction review | a critic finds the $12,000 entitlement in Bob's contract under the $30,000 his company deducted, and its run replays, against the scenario it reviewed, without asking a model | `tests/test_agentfirm_engage.py` pins the program; `tests/test_agentfirm_paper_review.py` replays the three haiku runs `src/examples/agentfirm/deduction_review.py` banked from a live model, each finding the entitlement |
+| separation of duties | an approval by the proposer does not count, and the claim parks again | `tests/test_agentfirm_resolve.py` |
+| an approver holds the role | a ruling counts only from a ruler the host's approver set holds; any other ruling, approval or denial, parks the claim again, naming its ruler, and a replay walks the same rulings. The set is a `Set` of rulers and must answer a replay as it answered the run. Every ruling takes one of the gate's passes, so a run an outsider answers past the pass bound fails, posting nothing | `tests/test_agentfirm_resolve.py` |
+| approved as asked and planned | a resume deriving other terms, or under a plan with a step added, removed or changed, is refused before any leg, and so is a continuation under a changed plan; another policy's refusal in the approval's words is no denial. `formal/quint/plan_license.qnt` checks that every leg sent is the plan the ruling named and the claim recorded, across two workers, two rounds and a deploy at each crash ([concepts/claims](claims.md)) | `tests/test_agentfirm_binding.py` |
+| approved as proposed | the attempt resumed after the approval replays the recorded proposal and review, and asks no model | `tests/test_agentfirm_resolve.py` |
+| rejection unwinds | a rejected notice unapplies the memo and the payment, then reverses the memo, every entry posted and matched | `tests/test_agentfirm_saga.py` |
+| each apply once | an apply sent by an attempt whose lease expired lands nothing after the compensation that undid it, for the payment and the memo; each undo names the apply it releases, and an earlier round's undo leaves a match a later round holds. `formal/quint/erp_claim.qnt` checks the protocol over every interleaving of two attempts in each of two rounds; the books hold wherever a first attempt's lease expires and wherever its held op lands, on both engines | `tests/test_agentfirm_stale_apply.py`, `tests/test_agentfirm_erp_port.py` |
+| credit within the shortfall | a settlement refuses a credit its payment's shortfall does not absorb, in whole cents from $0 to the shortfall, before anything is claimed or applied; the firm's proposal is held to the same rule | `tests/test_agentfirm_rounds.py`, `tests/test_agentfirm_resolve.py` |
+| no step without its undo | a saga whose order cannot be compensated is refused before it runs | `tests/test_agentfirm_saga.py` |
+| closed-period reversal handling | a reversal whose period locked posts in the open period | `tests/test_agentfirm_saga.py` |
+| no duplicate settlement | a case resolved twice in one round settles once, in sequence or gathered, and a second settlement of the round makes no ERP call, whichever claims first, in every schedule of their ops within two switches and every crash at one; a second credit is superseded and does nothing; a denied or unanswered credit holds no round; a round starts only once the round before it has ended | `tests/test_agentfirm_rounds.py`, `tests/test_agentfirm_resolve.py`, `tests/test_agentfirm_saga.py` |
+| the books settle | the firm settles the canonical cases in two passes, three when a proposal stops once; a case stopped every time, or denied, stays open beside its settling siblings; a completed case is not credited again, a compensated one settles in the next round, and an unlanded one continues its round | `tests/test_agentfirm_fixpoint.py` |
+| twice is once | two runs of the firm, the first converged with every case closed, equal one in the books and the customer's notices: the canonical firm run twice, two runs of one case in every schedule within one switch, and one run crashed at every op | `tests/test_agentfirm_fixpoint.py` |
+| admitted case | a run reads the case its manifest admitted, on every attempt and every replay | `tests/test_agentfirm_resolve.py` |
+| knowledge snapshot | an old run replays after the head advances; a no-op delta briefs byte for byte; two adopters leave one row; a mismatched snapshot is refused; hypothetical arms in books of their own leave the canonical round alone | `tests/test_agentfirm_knowledge.py` |
+| factors | model calls match the world's, short only by a crash's lost record; each ruler is named from the ledger alone; the books score a wrong credit wrong; the example's own run, spawned under the v1 contract, spends what its tape recorded | `tests/test_agentfirm_factors.py`, `tests/test_agentfirm_example.py` |
+| interaction test | the instrument measures no interaction in a null or additive world, flips with its labels, refuses a missing outcome, and misses an interaction read off completion | `tests/test_agentfirm_interaction.py` |
 
-The port's own suite, `tests/test_agent_firm_erp_port.py`, faults every call each op makes, before
+The port's own suite, `tests/test_agentfirm_erp_port.py`, faults every call each op makes, before
 it and after it committed, and explores every schedule of two overlapping attempts of one op under
 one key with at most three switches (`tests/_turns.py`). `just odoo-test` runs the live arms.
 

@@ -5,7 +5,7 @@ import Mathlib.Order.Basic
 /-!
 # The shared cap: credits drawn from one entitlement
 
-The model of `examples.agent_firm.sla.claim.admitted` with the gate's `positive-amount` policy. Filings for one
+The model of `examples.agentfirm.sla.claim.admitted` with the gate's `positive-amount` policy. Filings for one
 customer, service and period share one entitlement `E`; `U` is what the chain has granted. A claim
 states the customer's total owed, so a filing of `c` restates that total and proposes
 

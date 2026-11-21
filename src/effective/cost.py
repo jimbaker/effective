@@ -17,7 +17,8 @@ import), so the core never pulls a provider SDK.
 """
 
 import threading
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol, assert_never, runtime_checkable
@@ -199,6 +200,41 @@ class BudgetExceeded(RuntimeError):
         self.limit = limit
 
 
+class Billed(Exception):
+    """A model call that failed after it was billed: `usage` is what the call cost, and `failure`
+    what went wrong, which `billed` also makes its `__cause__`. `traced` puts the cost on the
+    call's error span and `metered` adds it to the meter, so a run's spend counts the calls it
+    paid for and could not use."""
+
+    def __init__(self, usage: Usage, failure: Exception) -> None:
+        super().__init__(failure)
+        self.usage, self.failure = usage, failure
+
+    def __str__(self) -> str:
+        return str(self.failure)
+
+
+@contextmanager
+def billed(usage: Usage) -> Iterator[None]:
+    """Raise a failure inside as `Billed(usage, failure)`, caused by that failure."""
+    try:
+        yield
+    except Exception as failed:
+        raise Billed(usage, failed) from failed
+
+
+class UnroutedModel(LookupError):
+    """An `AskLLM` named a route, `model`, that no caller serves; the routes served are
+    `served`."""
+
+    def __init__(self, model: str, served: Sequence[str]) -> None:
+        super().__init__(model, served)
+        self.model, self.served = model, tuple(served)
+
+    def __str__(self) -> str:
+        return f"no caller serves the model route {self.model!r}; served: {list(self.served)}"
+
+
 type LLMCall = Callable[[AskLLM[Any]], tuple[Any, Usage]]
 type ToolRunner = Callable[[CallTool[Any]], Any]
 type JudgeCall = Callable[[Judge[Any]], tuple[Any, Usage]]
@@ -212,19 +248,44 @@ def _no_judge(op: Judge[Any]) -> tuple[Any, Usage]:
 
 
 class _Calls:
-    """The production base interpreter: runs an op for real. ``llm`` and ``judge``
-    return ``(result, Usage)``; ``tools`` returns the tool result directly. Metering is the
-    layer's job."""
+    """The production base interpreter: runs an op for real. ``llm``, each of ``models`` and
+    ``judge`` return ``(result, Usage)``; ``tools`` returns the tool result directly. An
+    `AskLLM` with no route goes to ``llm``, and one naming a route to that route's caller in
+    ``models``. Metering is the layer's job."""
 
-    def __init__(self, llm: LLMCall, tools: ToolRunner, judge: JudgeCall = _no_judge) -> None:
+    def __init__(
+        self,
+        llm: LLMCall,
+        tools: ToolRunner,
+        judge: JudgeCall = _no_judge,
+        models: Mapping[str, LLMCall] | None = None,
+    ) -> None:
         self.llm = llm
         self.tools = tools
         self.judge = judge
+        self.models: Mapping[str, LLMCall] = dict(models or {})
+
+    def check_route(self, op: DomainOp[Any]) -> None:
+        """Refuse an `AskLLM` on a route no caller serves, before a cache or a layer sees it."""
+        match op:
+            case AskLLM(model=str(route)) if route not in self.models:
+                raise UnroutedModel(route, sorted(self.models))
+            case _:
+                return
+
+    def _ask(self, op: AskLLM[Any]) -> tuple[Any, Usage]:
+        match op.model:
+            case None:
+                return self.llm(op)
+            case route if (caller := self.models.get(route)) is not None:
+                return caller(op)
+            case route:
+                raise UnroutedModel(route, sorted(self.models))
 
     def run(self, op: DomainOp[Any]) -> Any:
         match op:
             case AskLLM():
-                return self.llm(op)  # (result, usage)
+                return self._ask(op)  # (result, usage)
             case Judge():
                 return self.judge(op)  # (result, usage)
             case CallTool():
@@ -237,7 +298,7 @@ class _Calls:
         usage-in-checkpoint seam. A `CallTool` reports zero usage."""
         match op:
             case AskLLM():
-                return self.llm(op)  # already (result, usage)
+                return self._ask(op)  # already (result, usage)
             case Judge():
                 return self.judge(op)
             case CallTool():
@@ -278,16 +339,23 @@ def metered(
     the cross-op state in the closure.
     """
 
+    def charge(usage: Usage) -> None:
+        accrue(usage)
+        if budget is not None:
+            budget.add(usage)
+
     @domain_layer
     def run(op: DomainOp[Any]) -> Generator[DomainOp[Any], Any, Any]:
         match op:
             case AsksModel():
                 if budget is not None and budget.exceeded():
                     raise BudgetExceeded(budget.spent.cost, budget.limit)
-                result, usage = yield op
-                accrue(usage)
-                if budget is not None:
-                    budget.add(usage)
+                try:
+                    result, usage = yield op
+                except Billed as failed:
+                    charge(failed.usage)
+                    raise
+                charge(usage)
                 return result
             case CallTool():
                 return (yield op)
@@ -303,6 +371,10 @@ class MeteredInterpreter:
     A `metered` `@domain_layer` over a `_Calls` base, assembled with `compose_domain`: it
     satisfies the structural ``run(op) -> Any`` contract `DurableHandler` expects, exposes the
     running ``meter``, and refuses the next model call once a ``budget`` ceiling is reached.
+
+    An `AskLLM` with no route is answered by ``llm`` and one naming a route by that route's caller
+    in ``models``; a route no caller serves is refused before the cache is read. Each caller
+    answers with the model it was built for and never reads the route.
     """
 
     def __init__(
@@ -313,6 +385,7 @@ class MeteredInterpreter:
         domain_layers: Sequence[DomainLayer[Any]] = (),
         judge: JudgeCall = _no_judge,
         cache: Cache | None = None,
+        models: Mapping[str, LLMCall] | None = None,
     ) -> None:
         self.meter = Usage()
         self._budget = budget
@@ -322,7 +395,7 @@ class MeteredInterpreter:
         self._lock = threading.Lock()
         # A cache answers below every layer, where each op answers `(result, usage)`: `traced`
         # above it sees each hit, and `metered` accrues a hit's zero usage.
-        calls = _Calls(llm, tools, judge)
+        calls = self._calls = _Calls(llm, tools, judge, models)
         base = _Enveloped(cache.over(calls)) if cache is not None else calls
         # metered is outermost so it unwraps `(result, usage)`; extra layers (e.g. a
         # telemetry `traced`) compose *under* it and see the tuple before the unwrap.
@@ -339,7 +412,13 @@ class MeteredInterpreter:
         with self._lock:
             self.meter = self.meter + usage
 
+    def _charge(self, usage: Usage) -> None:
+        self._accrue(usage)  # locked: the same meter RMW the layer's accrue uses
+        if self._budget is not None:
+            self._budget.add(usage)
+
     def run(self, op: DomainOp[Any]) -> Any:
+        self._calls.check_route(op)
         return self._stack.run(op)
 
     def run_metered(self, op: DomainOp[Any]) -> tuple[Any, Usage]:
@@ -347,14 +426,17 @@ class MeteredInterpreter:
         the durable handler drives. Folds into the telemetry `meter` and charges the `budget`
         ceiling as `metered` does; the measured trip is the handler's. `traced` composes under
         here and fires once."""
+        self._calls.check_route(op)
         match op:
             case AsksModel():
                 if self._budget is not None and self._budget.exceeded():
                     raise BudgetExceeded(self._budget.spent.cost, self._budget.limit)
-                result, usage = self._base_stack.run(op)
-                self._accrue(usage)  # locked: the same meter RMW the layer's accrue uses
-                if self._budget is not None:
-                    self._budget.add(usage)
+                try:
+                    result, usage = self._base_stack.run(op)
+                except Billed as failed:
+                    self._charge(failed.usage)
+                    raise
+                self._charge(usage)
                 return result, usage
             case CallTool():
                 return self._base_stack.run(op), Usage()

@@ -151,7 +151,7 @@ FORMAL_EXPECT_VIOLATION=(
 FORMAL_TEETH=(
     # Without the claim on a credit's revision, two claims post above the entitlement: the
     # counterexample `formal/quint/sla_cap_unguarded.trace.txt` holds, replayed on the code by
-    # tests/test_agent_firm_cap_schedules.py.
+    # tests/test_agentfirm_cap_schedules.py.
     "sla_cap.qnt|design = { atomic: true }|design = { atomic: false }|--main=sla_cap_paper --invariant=capHolds --backend=tlc|two claims post above the entitlement without the guard"
     "sla_cap.qnt|design = { atomic: true }|design = { atomic: false }|--main=sla_cap_seven --invariant=capHolds --backend=tlc|two claims post above another entitlement without the guard"
     # The shared-meter design MUST violate confluence: the machine-checked "the lock is not

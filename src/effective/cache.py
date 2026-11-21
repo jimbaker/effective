@@ -92,7 +92,8 @@ def op_digest(op: DomainOp[Any], identity: str) -> str:
 
     Every value is encoded with its type, so a tuple and a list, or `1` and `"1"`, differ. A value
     of a type with no encoding raises `TypeError` before anything is asked. `identity` names the
-    answerer, a model for one, since no op carries it."""
+    answerer, a model for one. An `AskLLM`'s route is left out and its identity enters instead, so
+    a routed and an unrouted ask with one identity share a digest."""
     match op:
         case AskLLM(messages=messages, response_schema=schema, answer_schema=None):
             content: Any = _encoded(messages)
@@ -200,17 +201,26 @@ def keep_all(op: DomainOp[Any], result: Any) -> bool:
     return True
 
 
+type Answerable = type | str | tuple[type, str]
+"""What a `Cache`'s `answerers` names: an op class, a tool's name, or `(AskLLM, route)`."""
+
+
 @dataclass(frozen=True)
 class Cache:
     """Answer each op an entry of `answerers` names from `store`, when its digest is there.
 
-    `answerers` maps an op class, or a tool's name, to the identity of what answers it: a model
-    for a judgment, a searcher for `search`. The identity enters the op's digest, so a new model
-    misses only the ops it answers. A tool's name is looked up before `CallTool`. An op nothing
-    names is asked every time: a model call is sometimes meant to be asked again."""
+    `answerers` maps an op class, a tool's name, or `(AskLLM, route)` for an `AskLLM` naming a
+    model route, to the identity of what answers it: a model for a judgment, a searcher for
+    `search`, the route's model for the route. An identity names everything that shapes an answer
+    (the provider, the model, its reasoning effort and sampling, any prompt the caller adds), so
+    two answerers given one identity promise interchangeable answers and share what is kept. The
+    identity enters the op's digest, so a new model misses only the ops it answers. A tool's name
+    is looked up before `CallTool`. An `AskLLM` on a route is looked up by its route alone, since
+    `AskLLM`'s entry names the default model. An op nothing names is asked every time: a model
+    call is sometimes meant to be asked again."""
 
     store: Store
-    answerers: Mapping[type | str, str]
+    answerers: Mapping[Answerable, str]
     keeps: Callable[[DomainOp[Any], Any], bool] = keep_all
     """Whether an answer may be kept: a source may give an answer it would not give again."""
 
@@ -218,6 +228,8 @@ class Cache:
         match op:
             case CallTool(name=name):
                 return self.answerers.get(name, self.answerers.get(CallTool))
+            case AskLLM(model=str(route)):
+                return self.answerers.get((AskLLM, route))
             case AskLLM() | Judge():
                 return self.answerers.get(type(op))
             case unreachable:

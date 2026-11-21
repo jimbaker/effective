@@ -23,12 +23,15 @@ from typing import Any
 
 import pytest
 from _conformance import Fault, FaultPosition
-from _shapes import Shape, independent, interleave, run, sweep
+from _shapes import Shape, governing, independent, interleave, run, sweep
 from test_pruned_search import PRUNED, SCORES, Scores
 
 from effective.api import Effect, call_tool
 from effective.domain import CallTool, DomainOp
+from effective.govern import Exceeded, GateState, Policy, Proceed, Verdict, refuse
 from effective.keys import Name, compose_key
+from effective.ops import Step as Asked
+from effective.ops import WorkflowOp
 from effective.search import Round, Step, frontier
 
 TREE: dict[str, list[str]] = {"a": ["a0", "a1"], "a0": [], "a1": []}
@@ -382,3 +385,48 @@ def test_children_names_what_the_second_phase_scores(backend):
 
 def test_a_crash_after_every_step_of_the_scored_phase_converges(backend):
     sweep(backend, RESEARCH, "frontier")
+
+
+def refuse_scoring(_run_id: str) -> Policy:
+    """A gate that refuses every score, as a spent budget does once a step's expansions ran."""
+
+    def policy(op: WorkflowOp, state: GateState) -> Verdict:
+        match op:
+            case Asked(op=CallTool(name="worth")):
+                return refuse(
+                    "worth refused", policy="budget", exceeded=Exceeded(spent=1, ceiling=1)
+                )
+            case _:
+                return Proceed()
+
+    return policy
+
+
+def expanded_leads(step: Round[str, Finding, list[str]]) -> Step[str, list[str]]:
+    """The value lists every lead expanded; the scored leads are the queue."""
+    return Step(
+        [lead for lead, _ in step.scored], [*step.value, *(lead for lead, _ in step.expanded)]
+    )
+
+
+def test_a_budget_refusing_the_scores_keeps_the_expansions_that_ran(backend):
+    """The step's expansion is paid for and merged; the search stops before its children."""
+
+    def stopped(_run_id: str) -> Effect[list[str]]:
+        return (
+            yield from frontier(
+                ["a"],
+                act,
+                expanded_leads,
+                initial=[],
+                steps=3,
+                key=lambda lead: lead,
+                pick=first,
+                children=lambda f: f.leads,
+                score=worth,
+            )
+        )
+
+    outcome = run(backend, stopped, Leads(), layers=governing(refuse_scoring))
+    assert outcome.snap.result == ["a"]
+    assert outcome.domain.calls == ["a"]

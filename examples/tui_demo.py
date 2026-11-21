@@ -24,8 +24,10 @@ and an executable README can quote what it prints. The database is rebuilt on ev
 you pass `--keep`, so the demo state is predictable — answer whatever you like and re-seed.
 """
 
-import argparse
 from pathlib import Path
+from typing import Annotated
+
+from cyclopts import App, Parameter
 
 from effective.api import append_ledger, await_event, call_tool, gather, scoped
 from effective.combinators import depth_frame, state_frame
@@ -187,25 +189,37 @@ def drain(db_path: Path, batches: int = 8) -> int:
     return ran
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default="build/tui-demo.db", help="where to write the store")
-    parser.add_argument(
-        "--keep", action="store_true", help="reuse an existing store instead of rebuilding"
-    )
-    parser.add_argument(
-        "--drain",
-        action="store_true",
-        help="do not seed; claim and run whatever is ready (after answering a park in the view)",
-    )
-    args = parser.parse_args()
+app = App(
+    help_format="markdown",
+    version_flags=[],
+    default_parameter=Parameter(negative=(), negative_iterable=()),
+)
 
-    db_path = Path(args.db)
+
+@app.default
+def main(
+    *,
+    db: str = "build/tui-demo.db",
+    keep: bool = False,
+    draining: Annotated[bool, Parameter(name="--drain")] = False,
+) -> int:
+    """Seed a store with runs for the terminal view, or drain what is ready.
+
+    Parameters
+    ----------
+    db
+        Where to write the store.
+    keep
+        Reuse an existing store instead of rebuilding it.
+    draining
+        Seed nothing; claim and run whatever is ready, after answering a park in the view.
+    """
+    db_path = Path(db)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    if args.drain:
+    if draining:
         print(f"drained {db_path}: {drain(db_path)} batch(es)")
         return 0
-    if db_path.exists() and not args.keep:
+    if db_path.exists() and not keep:
         db_path.unlink()
     spawned = seed(db_path)
 
@@ -218,4 +232,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    app()

@@ -222,3 +222,10 @@ def test_an_op_holding_a_set_of_tuples_parks_at_its_gate(sqlite_app):
         return DurableHandler(ctx, _Tags(), op_layers=(gate,)).run(tagging)
 
     assert app.run_until_result(app.spawn("tag", {})).state == "waiting"
+
+
+def test_an_ask_names_its_route_and_an_unrouted_ask_names_none():
+    unrouted = Step("ask", AskLLM([{"role": "user", "content": "a"}], dict))
+    routed = Step("ask", AskLLM([{"role": "user", "content": "a"}], dict, model="reconciler"))
+    assert "model" not in effect_of(unrouted)
+    assert effect_of(routed) == {**effect_of(unrouted), "model": "reconciler"}

@@ -2,13 +2,17 @@
 
 import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 sdk = pytest.importorskip("typesafe_sdk")
 
+from effective.cost import Billed, Usage  # noqa: E402
 from effective.domain import (  # noqa: E402
     ChoiceAnswer,
     Judge,
@@ -20,7 +24,7 @@ from effective.domain import (  # noqa: E402
 )
 from effective.interpreters.aio import shared_loop  # noqa: E402
 from effective.interpreters.jev import AsyncJev, Jev  # noqa: E402
-from effective.spend import TokenBudget, TokenBudgetExhausted  # noqa: E402
+from effective.spend import Reservation, TokenBudget, TokenBudgetExhausted  # noqa: E402
 
 JUDGED = Judge(
     state={"visitor": "Alice Smith"},
@@ -35,15 +39,20 @@ JUDGED = Judge(
 
 @dataclass
 class FakeClient:
-    """Answers every question it is asked and counts the calls."""
+    """Answers every question it is asked and counts the calls, reporting `tokens` of input. A
+    call waits on `hold` once counted, when one is given."""
 
     asked: list[dict[str, Any]] = field(default_factory=list)
+    tokens: int | None = 400
+    hold: threading.Event | None = None
 
     def system_one(self, *, state, questions, model):
         self.asked.append({"state": state, "questions": questions, "model": model})
+        if self.hold is not None:
+            self.hold.wait(5)
         return sdk.SystemOneResponse(
             model=model,
-            usage=sdk.Usage(input_tokens=400, output_tokens=None),
+            usage=sdk.Usage(input_tokens=self.tokens, output_tokens=None),
             answers={
                 "kind": sdk.ChoiceAnswer(
                     choice="delivery", confidence=0.8, probabilities={"delivery": 0.8}
@@ -72,12 +81,15 @@ class AsyncFakeClient(FakeClient):
 FLAVORS = ["sync", "async"]
 
 
-def _client(flavor: str) -> FakeClient:
-    return FakeClient() if flavor == "sync" else AsyncFakeClient()
+def _client(flavor: str, **settings: Any) -> FakeClient:
+    return FakeClient(**settings) if flavor == "sync" else AsyncFakeClient(**settings)
 
 
-def _jev(flavor: str, client: Any, budget: TokenBudget, **kept: Any) -> Jev:
-    return Jev(client, budget, **kept) if flavor == "sync" else AsyncJev(client, budget, **kept)
+def _jev(
+    flavor: str, client: Any, budget: TokenBudget, *, estimate: int = 0, cache: Path | None = None
+) -> Jev:
+    made = Jev if flavor == "sync" else AsyncJev
+    return made(client, budget, cache=cache, estimate=estimate)
 
 
 @pytest.mark.parametrize("flavor", FLAVORS)
@@ -117,9 +129,67 @@ def test_a_spent_budget_refuses_before_the_call_and_binds_across_instances(tmp_p
     assert client.asked == []
 
 
+@pytest.mark.parametrize("flavor", FLAVORS)
+def test_concurrent_judgments_hold_the_cap_they_share(tmp_path, flavor):
+    """A cap with room for one judgment's estimate refuses a second judgment while the first is
+    out, before it reaches Jev; the first settles to what it spent, and the room it did not
+    spend admits the next."""
+    release = threading.Event()
+    client = _client(flavor, hold=release)
+    budget = TokenBudget(tmp_path / "spend", 900)
+    jev = _jev(flavor, client, budget, estimate=500)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        first = worker.submit(jev, JUDGED)
+        try:
+            for _ in range(500):
+                if client.asked:
+                    break
+                release.wait(0.01)
+            with pytest.raises(TokenBudgetExhausted):
+                jev(JUDGED)
+            assert len(client.asked) == 1
+        finally:
+            release.set()
+        first.result(timeout=5)
+    jev(JUDGED)
+    assert (len(client.asked), budget.spent) == (2, 800)
+
+
+@pytest.mark.parametrize("flavor", FLAVORS)
+def test_a_reply_without_input_tokens_keeps_its_estimate_on_the_cap_and_spends_nothing(
+    tmp_path, flavor
+):
+    budget = TokenBudget(tmp_path / "spend", 10**6)
+    _, usage = _jev(flavor, _client(flavor, tokens=None), budget, estimate=500)(JUDGED)
+    assert (usage, budget.spent) == (Usage(), 500)
+
+
+def test_a_judgment_with_no_questions_asks_nothing_and_holds_nothing(tmp_path):
+    client = FakeClient()
+    budget = TokenBudget(tmp_path / "spend", 0)
+    empty = Judge(state={"visitor": "Alice"}, questions={}, response_schema=dict)
+    answers, usage = Jev(client, budget, estimate=500)(empty)
+    assert (answers.root, usage, client.asked, budget.spent) == ({}, Usage(), [], 0)
+
+
+def test_a_score_question_needs_a_level():
+    with pytest.raises(ValidationError):
+        WireScore(instructions="How big?", criteria=[])
+
+
+def test_a_judgment_whose_cap_cannot_be_written_still_raises_its_bill(tmp_path, monkeypatch):
+    def unwritable(_reserved: Reservation, _spent: int) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Reservation, "settle", unwritable)
+    with pytest.raises(Billed) as failed:
+        Jev(FakeClient(), TokenBudget(tmp_path / "spend", 10**6), estimate=0)(JUDGED)
+    assert (type(failed.value.__cause__), failed.value.usage.prompt_tokens) == (OSError, 400)
+
+
 def test_an_unreadable_kept_answer_is_asked_again(tmp_path):
     client = FakeClient()
-    jev = Jev(client, TokenBudget(tmp_path / "spend", 10**6), cache=tmp_path / "kept")
+    jev = Jev(client, TokenBudget(tmp_path / "spend", 10**6), cache=tmp_path / "kept", estimate=0)
     jev(JUDGED)
     [kept] = (tmp_path / "kept").iterdir()
     kept.write_text('{"answers": ')
@@ -130,7 +200,7 @@ def test_an_unreadable_kept_answer_is_asked_again(tmp_path):
 
 def test_callers_keeping_one_answer_at_once_all_succeed(tmp_path):
     client = FakeClient()
-    jev = Jev(client, TokenBudget(tmp_path / "spend", 10**6), cache=tmp_path / "kept")
+    jev = Jev(client, TokenBudget(tmp_path / "spend", 10**6), cache=tmp_path / "kept", estimate=0)
     failures: list[BaseException] = []
 
     def ask() -> None:
@@ -150,7 +220,7 @@ def test_callers_keeping_one_answer_at_once_all_succeed(tmp_path):
 
 def test_the_async_judge_is_awaited_on_the_loop_and_answered_to_a_synchronous_caller(tmp_path):
     client = AsyncFakeClient()
-    answers, _ = AsyncJev(client, TokenBudget(tmp_path / "spend", 10**6))(JUDGED)
+    answers, _ = AsyncJev(client, TokenBudget(tmp_path / "spend", 10**6), estimate=0)(JUDGED)
     assert client.threads == ["interpreter-loop"]
     assert client.loops == [shared_loop().loop], "the judge ran on the process's one loop"
     assert threading.current_thread().name != "interpreter-loop"

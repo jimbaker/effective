@@ -2,16 +2,20 @@
 
 A question comes with cells, the facts a satisfactory answer states. A lead is a search aimed at
 one cell. Each step acts on the two leads worth most: it searches, fetches the top pages, and has a
-model read each page for claims and further leads. A claim is kept only when its quote states the
-value and appears on the page it cites, an elided quote as its parts in order. Jev judges how
-likely each new lead is to settle its cell, and the merge folds the claims into the evidence.
+model read each page for claims and further leads. By default a claim is cited for its cell only
+when its quote states the value in whole tokens and appears on the page, an elided quote as its
+parts in order; with `reconcile`, only when its quote is on the page and a second model judges
+that it states the value. A claim cites the page that answered, after redirects, and every claim
+read is reported. Jev
+judges how likely each new lead is to settle its cell, and the merge folds the claims into the
+evidence.
 
 | rule                 | holds when                                                          |
 |----------------------|---------------------------------------------------------------------|
 | a cell is settled    | one value is quoted by at least two hosts, and by more than any rival |
 | a cell is contested  | it holds two values and is not settled; a refuting lead joins the queue |
 | a cell is alone      | one value, quoted by too few hosts; a lead aimed away from them joins |
-| the research is done | every cell is settled, or the steps run out                          |
+| the research is done | every cell settled, the steps or leads run out, a budget refuses      |
 
 The model sees only `brief`: the question, the cells, the lead's cell and one page. The run's
 history stays on the tape, and the report is a projection of the evidence.
@@ -19,12 +23,13 @@ history stays on the tape, and the report is a projection of the evidence.
 
 import hashlib
 import re
+import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from string.templatelib import Template
-from typing import Any, assert_never
+from typing import Any, Literal, assert_never
 
 from pydantic import BaseModel
 
@@ -44,7 +49,8 @@ from effective.interpreters.web import (
 from effective.judgment import Noul
 from effective.keys import Key, Name, Subject, compose_key
 from effective.query import search_query
-from effective.search import Round, Step, frontier
+from effective.search import Round, Step, everything, frontier
+from examples.deep_research.judging import Support, canonical, judge_claim, stated
 
 PAGES = 3
 """Pages read per lead, from the top of its search."""
@@ -57,8 +63,8 @@ HOSTS = 2
 UNSCORED = 0.5
 REFUTING = 1.0
 """The worth of a refuting lead: a contested cell is looked at before anything else."""
-CORROBORATING = 0.9
-"""The worth of a corroborating lead: a cell one host quotes needs another host next."""
+SECOND_SOURCE = 0.9
+"""The worth of a second-source lead: a cell one host quotes needs another host next."""
 
 
 class Claim(BaseModel):
@@ -112,9 +118,27 @@ class Cited:
 
 
 @dataclass(frozen=True)
+class Proposed:
+    """A claim as the reader proposed it, kept whether or not its quote passed `_quoted`, so a
+    later judgment of the quote reads what the reader read. `located` says whether the quote is on
+    the page, whatever it states: a judgment of its words is worth nothing for a quote the reader
+    made up."""
+
+    cell: str
+    value: str
+    quote: str
+    url: str
+    located: bool
+    support: Support | None = None
+    """The reconciling model's judgment of the quote, when the run reconciles and the quote is on
+    its page."""
+
+
+@dataclass(frozen=True)
 class Finding:
     claims: tuple[Cited, ...]
     leads: tuple[Lead, ...]
+    proposed: tuple[Proposed, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -124,9 +148,23 @@ class Evidence:
     """Each cell's name, and what it asks."""
     cited: tuple[Cited, ...] = ()
     worth: Mapping[Lead, float] = field(default_factory=dict)
-    """Each lead's worth: Jev's judgment, `REFUTING` or `CORROBORATING`."""
+    """Each lead's worth: Jev's judgment, `REFUTING` or `SECOND_SOURCE`."""
     tried: frozenset[Lead] = frozenset()
     """Every lead acted on or queued, so none is asked twice."""
+    proposed: tuple[Proposed, ...] = ()
+    """Every claim a reader proposed, once each: in step order, and within a step by lead and
+    page, whatever order the reads finished in."""
+    steps: int = 0
+    """The steps merged into this evidence."""
+    queued: int = 0
+    """The leads queued for the next step."""
+    refused: bool = False
+    """Whether a budget refused scoring the leads the last step found."""
+
+
+type Stop = Literal["settled", "steps", "leads", "budget"]
+"""Why a run stopped: every cell settled, the steps ran out, no lead was left to act on, or a
+budget refused a step."""
 
 
 type Pick = Callable[[Sequence[Lead], Evidence], Sequence[int]]
@@ -138,25 +176,32 @@ def research(
     *,
     steps: int = 6,
     pick: Pick | None = None,
-    corroborate: bool = True,
+    second_source: bool = True,
     until_settled: bool = True,
+    reconcile: bool = False,
 ) -> Effect[dict[str, Any]]:
-    """Research `question` until every cell is settled or `steps` run out, and report each cell's
-    value and the pages that state it, or `None` for a cell left unsettled.
+    """Research `question` until every cell is settled, `steps` or the leads run out, or a budget
+    refuses a call. Refused while acting, the report holds the evidence of the steps before;
+    refused while scoring, that step's reads too; its `stopped` says which end it met. The
+    report's `cells` gives each cell's value and the pages that state it, or `None` for a cell
+    left unsettled; its `claims` lists every claim a reader proposed, kept by `_quoted` or not.
 
     | knob                    | what it changes                                        |
     |-------------------------|--------------------------------------------------------|
     | `pick`                  | which leads a step acts on: `worth_most` by default    |
-    | `corroborate=False`     | a cell one host quotes gets no search away from it     |
-    | `until_settled=False`   | every lead is explored until `steps` run out           |"""
+    | `second_source=False`     | a cell one host quotes gets no search away from it     |
+    | `until_settled=False`   | every lead is explored until `steps` run out           |
+    | `reconcile=True`        | a claim is cited when the `RECONCILER` model judges    |
+    |                         | that its quote states its value, for the main subject, |
+    |                         | under the value in the judgment's canonical form       |"""
     for cell in cells:
         compose_key(t"cell:{Name(cell)}")
     seeds = [Lead(cell, search_query(t"{question} {asks}")) for cell, asks in cells.items()]
-    start = Evidence(question, cells, tried=frozenset(seeds))
+    start = Evidence(question, cells, tried=frozenset(seeds), queued=len(seeds))
     evidence = yield from frontier(
         seeds,
-        partial(act, question, cells),
-        partial(into_evidence, corroborate=corroborate, until_settled=until_settled),
+        partial(act, question, cells, reconcile=reconcile),
+        partial(into_evidence, second_source=second_source, until_settled=until_settled),
         initial=start,
         steps=steps,
         pick=pick or worth_most,
@@ -164,20 +209,50 @@ def research(
         children=lambda finding: finding.leads,
         score=worth,
     )
-    return report(evidence)
+    return {
+        "cells": report(evidence),
+        "claims": [_shown(p) for p in evidence.proposed],
+        "stopped": stopped(evidence, steps, until_settled=until_settled),
+    }
 
 
-def act(question: str, cells: Mapping[str, str], lead: Lead) -> Effect[Finding]:
+def stopped(evidence: Evidence, steps: int, *, until_settled: bool = True) -> Stop:
+    """Why the search that left `evidence` stopped. A search stops when its merge says every cell
+    is settled, when its queue is empty, when its steps run out, or when a budget refuses a step;
+    a refusal while the step's leads are acted on hands back the evidence before the step, with
+    leads queued and steps left, so it is the case the counts leave."""
+    if evidence.refused:
+        return "budget"
+    if until_settled and settled_cells(evidence) == set(evidence.cells):
+        return "settled"
+    if evidence.queued == 0:
+        return "leads"
+    if evidence.steps == steps:
+        return "steps"
+    return "budget"
+
+
+def _shown(proposed: Proposed) -> dict[str, Any]:
+    support = None if proposed.support is None else proposed.support.model_dump(mode="json")
+    return {**asdict(proposed), "support": support}
+
+
+def act(
+    question: str, cells: Mapping[str, str], lead: Lead, *, reconcile: bool = False
+) -> Effect[Finding]:
     searched = yield from call_tool(SEARCH_TOOL, {"queries": [lead.query]}, Searched)
     urls = list(dict.fromkeys(hit.url for hit in searched.hits))[:PAGES]
     fetching = [
         partial(call_tool, FETCH_TOOL, {"url": url, "main": True}, Fetched) for url in urls
     ]
     pages = [page for page in (yield from gather(fetching)) if _readable(page)]
-    reads = yield from gather([partial(read, question, cells, lead, page) for page in pages])
+    reads = yield from gather(
+        [partial(read, question, cells, lead, page, reconcile=reconcile) for page in pages]
+    )
     claims = tuple(claim for found in reads for claim in found.claims)
     leads = tuple(dict.fromkeys(lead for found in reads for lead in found.leads))
-    return Finding(claims, leads)
+    proposed = tuple(dict.fromkeys(p for found in reads for p in found.proposed))
+    return Finding(claims, leads, proposed)
 
 
 def _readable(fetched: Fetched) -> bool:
@@ -190,7 +265,14 @@ def _readable(fetched: Fetched) -> bool:
             assert_never(unreachable)
 
 
-def read(question: str, cells: Mapping[str, str], lead: Lead, fetched: Fetched) -> Effect[Finding]:
+def read(
+    question: str,
+    cells: Mapping[str, str],
+    lead: Lead,
+    fetched: Fetched,
+    *,
+    reconcile: bool = False,
+) -> Effect[Finding]:
     match fetched.outcome:
         case Page() as page:
             pass
@@ -201,15 +283,41 @@ def read(question: str, cells: Mapping[str, str], lead: Lead, fetched: Fetched) 
     prompt = render(brief(question, cells, lead, fetched.url, page), output=Read)
     found = yield from ask_llm("read", prompt.messages, Read)
     text = _words(page.text)
+    # A claim cites the page that answered, after redirects, so two addresses of one page are one
+    # host; the prompt keeps the address fetched, which names the reading in the op cache.
     claims = tuple(
-        Cited(claim.cell, claim.value, fetched.url)
+        Cited(claim.cell, claim.value, page.final)
         for claim in found.claims
         if claim.cell in cells and _quoted(claim, text)
     )
     leads = tuple(
         Lead(n.cell, n.query) for n in found.leads if n.cell in cells and n.query.strip()
     )
-    return Finding(claims, leads)
+    proposed = tuple(
+        Proposed(c.cell, c.value, c.quote, page.final, _located(_parts(c.quote), text))
+        for c in found.claims
+        if c.cell in cells
+    )
+    if reconcile:
+        proposed = yield from _judged(question, cells, proposed)
+        claims = tuple(
+            Cited(p.cell, canonical(p.support.value), p.url)
+            for p in proposed
+            if p.support is not None and stated(p.support)
+        )
+    return Finding(claims, leads, proposed)
+
+
+def _judged(
+    question: str, cells: Mapping[str, str], proposed: Sequence[Proposed]
+) -> Effect[tuple[Proposed, ...]]:
+    """Each proposed claim with the reconciling model's judgment, when its quote is on its page:
+    a judgment of words the page does not hold is worth nothing. A claim proposed twice is judged
+    once, so both copies carry one judgment."""
+    located = list(dict.fromkeys(p for p in proposed if p.located))
+    judged = yield from gather([partial(judge_claim, question, cells, asdict(p)) for p in located])
+    support = dict(zip(located, judged, strict=True))
+    return tuple(replace(p, support=support.get(p)) for p in proposed)
 
 
 def brief(question: str, cells: Mapping[str, str], lead: Lead, url: str, page: Page) -> Template:
@@ -246,35 +354,44 @@ Will that search's top results state the value of the cell? {settles}""",
     return judged.settles.p
 
 
+def in_order(queue: Sequence[Lead], evidence: Evidence) -> Sequence[int]:
+    return range(min(PICKED, len(queue)))
+
+
+PICKS: dict[str, Pick] = {}
+"""Each way a step picks its leads, by the name a run's settings give it."""
+
+
 def worth_most(queue: Sequence[Lead], evidence: Evidence) -> Sequence[int]:
     ranked = sorted(range(len(queue)), key=lambda i: -evidence.worth.get(queue[i], UNSCORED))
     return ranked[:PICKED]
 
 
-def in_order(queue: Sequence[Lead], evidence: Evidence) -> Sequence[int]:
-    return range(min(PICKED, len(queue)))
+PICKS |= {"worth": worth_most, "in order": in_order, "everything": everything}
 
 
 def into_evidence(
-    step: Round[Lead, Finding, Evidence], *, corroborate: bool = True, until_settled: bool = True
+    step: Round[Lead, Finding, Evidence], *, second_source: bool = True, until_settled: bool = True
 ) -> Step[Lead, Evidence]:
     before = step.value
     cited = before.cited + tuple(c for _, finding in step.expanded for c in finding.claims)
+    new = (p for _, finding in step.expanded for p in finding.proposed)
+    proposed = tuple(dict.fromkeys((*before.proposed, *new)))
     worth = {**before.worth, **dict(step.scored)}
-    evidence = replace(before, cited=cited, worth=worth)
+    evidence = replace(before, cited=cited, worth=worth, proposed=proposed)
     question, asks = before.question, before.cells
     refuting = [
         Lead(cell, search_query(t"{question} {asks[cell]} {values:either}"))
         for cell, values in contested(evidence).items()
     ]
-    corroborating = [
+    second_sources = [
         Lead(cell, search_query(t"{question} {asks[cell]} {value:phrase} {sorted(hosts):exclude}"))
         for cell, (value, hosts) in alone(evidence).items()
-        if corroborate
+        if second_source
     ]
     worth |= dict.fromkeys(refuting, REFUTING)
-    worth |= dict.fromkeys(corroborating, CORROBORATING)
-    candidates = [*step.rest, *(lead for lead, _ in step.scored), *refuting, *corroborating]
+    worth |= dict.fromkeys(second_sources, SECOND_SOURCE)
+    candidates = [*step.rest, *(lead for lead, _ in step.scored), *refuting, *second_sources]
     settled = settled_cells(evidence) if until_settled else set()
     queue: list[Lead] = []
     tried = set(before.tried)
@@ -284,7 +401,15 @@ def into_evidence(
         if lead not in queue:
             queue.append(lead)
         tried.add(lead)
-    evidence = replace(evidence, worth=worth, tried=frozenset(tried))
+    found = any(finding.leads for _, finding in step.expanded)
+    evidence = replace(
+        evidence,
+        worth=worth,
+        tried=frozenset(tried),
+        steps=before.steps + 1,
+        queued=len(queue),
+        refused=found and not step.scored,
+    )
     return Step(queue, evidence, done=until_settled and settled == set(before.cells))
 
 
@@ -345,10 +470,19 @@ ELISION = re.compile(r"\.\.\.|\u2026")
 
 
 def _quoted(claim: Claim, page: str) -> bool:
-    """The quote states the claim's value, and each part of it, split at an elision, is on `page`
-    after the part before it."""
-    parts = [_words(part) for part in ELISION.split(claim.quote) if part.strip()]
-    if not parts or _value(claim.value) not in " ".join(parts):
+    """The quote states the claim's value as whole tokens, and it is on `page`."""
+    parts = _parts(claim.quote)
+    return _states(" ".join(parts), _value(claim.value)) and _located(parts, page)
+
+
+def _parts(quote: str) -> list[str]:
+    """The quote's parts, split at an elision, each as `_words` writes it."""
+    return [_words(part) for part in ELISION.split(quote) if part.strip()]
+
+
+def _located(parts: Sequence[str], page: str) -> bool:
+    """The quote has parts, and each is on `page` after the part before it."""
+    if not parts:
         return False
     at = 0
     for part in parts:
@@ -358,13 +492,41 @@ def _quoted(claim: Claim, page: str) -> bool:
     return True
 
 
+OPENING = "\"'([{\u00ab\u201c\u2018"
+"""Marks prose opens a word with, trimmed from a token's start."""
+CLOSING_MARKS = "\"')]}\u00bb\u201d\u2019.,;:!?\u3002\uff0c\u3001\uff1b\uff1a\uff01\uff1f"
+"""Marks prose closes a word with, trimmed from a token's end, so "Inc." in a value is "Inc," in a
+quote. An operator a value opens with, as in "<30" or "!true", is kept."""
+JOINING = re.compile(r"(?<=[^\W\d_])-(?=[^\W\d_])")
+"""A hyphen between two letters, as in "MIT-licensed"; "10-30", "x86-64" and "-30" keep theirs."""
+
+
+def _tokens(text: str) -> list[str]:
+    """`text` split at spaces and at hyphens joining two letters, each piece trimmed of `OPENING`
+    at its start and `CLOSING_MARKS` at its end."""
+    pieces = (part for word in text.split() for part in JOINING.split(word))
+    return [token for piece in pieces if (token := piece.lstrip(OPENING).rstrip(CLOSING_MARKS))]
+
+
+def _states(quote: str, value: str) -> bool:
+    """`value`'s tokens are a run of `quote`'s: "yes" is not in "yesterday", "3.14" is not in
+    "3.14.2", and "C++" is not "C". Punctuation inside a token joins it, so "Language:Python" does
+    not state "Python"; and a script written without spaces is one token to a sentence, so its
+    value is found only when it is the whole of one."""
+    said, sought = _tokens(quote), _tokens(value)
+    width = len(sought)
+    return width > 0 and any(
+        said[at : at + width] == sought for at in range(len(said) - width + 1)
+    )
+
+
 CLOSING = re.compile(r" ([,.;:!?)\]])")
 """A space before closing punctuation, which extraction leaves where markup split the text."""
 
 
 def _words(text: str) -> str:
-    return CLOSING.sub(r"\1", " ".join(text.lower().split()))
+    return CLOSING.sub(r"\1", " ".join(unicodedata.normalize("NFC", text).lower().split()))
 
 
 def _value(text: str) -> str:
-    return " ".join(text.lower().strip(" .").split())
+    return " ".join(unicodedata.normalize("NFC", text).lower().strip(" .").split())

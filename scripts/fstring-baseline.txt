@@ -336,11 +336,6 @@ src/effective/handlers/replay.py :: '<, no placed key>' :: text
 src/effective/handlers/replay.py :: 'race  under  has no recorded choice' :: raise -> structured exception
 src/effective/handlers/replay.py :: 'workflow ended after  ops but  were recorded' :: raise -> structured exception
 src/effective/handlers/replay.py :: 'workflow yielded an extra op  at position ' :: raise -> structured exception
-src/effective/interpreters/cli.py :: ' exited : ' :: raise -> structured exception
-src/effective/interpreters/cli.py :: ': output is not JSON: ' :: raise -> structured exception
-src/effective/interpreters/cli.py :: 'claude -p: : ' :: raise -> structured exception
-src/effective/interpreters/cli.py :: 'codex exec: ' :: raise -> structured exception
-src/effective/interpreters/cli.py :: 'codex exec: no single completed turn with an answer in ' :: raise -> structured exception
 src/effective/interpreters/openai.py :: ': ' :: raise -> structured exception :: 2
 src/effective/interpreters/openai.py :: 'Tool result: ' :: text
 src/effective/interpreters/openai.py :: 'no profile for model  — add it to MODELS (known: )' :: raise -> structured exception
@@ -358,8 +353,6 @@ src/effective/interpreters/tools.py :: 'a spawn of  reached the tool unnamed by 
 src/effective/interpreters/tools.py :: 'error: ' :: text
 src/effective/interpreters/tools.py :: 'the spawn capability answers only , not ' :: raise -> structured exception
 src/effective/interpreters/tools.py :: 'unknown tool: ' :: text
-src/effective/interpreters/web.py :: 'Brave answered  for ' :: raise -> structured exception
-src/effective/interpreters/web.py :: 'Brave returns 1 to 20 results a request, not ' :: raise -> structured exception
 src/effective/interpreters/web.py :: 'no search is kept for ' :: raise -> structured exception
 src/effective/judgment.py :: ':  is not one of ' :: raise -> structured exception
 src/effective/judgment.py :: ': a  question answered by ' :: raise -> structured exception
@@ -628,7 +621,6 @@ src/effective/skills.py :: 'unknown skill  (registry has )' :: raise -> structur
 src/effective/skills.py :: 'unparseable frontmatter line: ' :: raise -> structured exception
 src/effective/spawning.py :: ': ' :: raise -> structured exception :: 2
 src/effective/spawning.py :: 'child task  failed of : ' :: raise -> structured exception
-src/effective/spend.py :: ' of  tokens spent ()' :: raise -> structured exception
 src/effective/sql.py :: 'inside a "quoted identifier". Interpolate the identifier itself with the identifier spec — t"… FROM {table:}", which quotes it for you — not inside the quotes' :: text
 src/effective/sql.py :: 'interpolation {!} carries a conversion. A parameter is passed to the driver as a Python value, so converting it to text here would bind a different value than the template says. Convert it before composing.' :: raise -> structured exception
 src/effective/sql.py :: 'interpolation {:} carries a format spec this DSL does not define. The slot belongs to the processor:  means a quoted identifier, and a bare hole is a bound parameter. Render the value before composing.' :: raise -> structured exception
@@ -680,49 +672,47 @@ src/effective/viewing.py :: 'the run is parked at ' :: text
 src/effective/viewing.py :: "the tape has no record of : a replay must not outrun the tape's frontier, so this viewer stops rather than committing the op" :: text
 src/effective/voi.py :: 'probe+' :: text
 src/effective/voi.py :: 'probe+$' :: text
-src/examples/agent_firm/__main__.py :: 'the run ended ' :: raise -> structured exception
-src/examples/agent_firm/ar.py :: ' is not ' :: raise -> structured exception
-src/examples/agent_firm/ar.py :: 'an ending the ledger cannot hold: ' :: raise -> structured exception
-src/examples/agent_firm/ar.py :: 'the shortfall  is not in whole cents' :: raise -> structured exception
-src/examples/agent_firm/ar.py :: 'the statement of  reads as ' :: raise -> structured exception
-src/examples/agent_firm/critic.py :: 'the run ended ' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: '.: ' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: 'k_' :: key -> Odoo's external-id grammar, which no processor owns: an `ir.model.data` name
-src/examples/agent_firm/erp/odoo.py :: 'key  names ' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: 'key  was not claimed' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: 'line  reads as ' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: 'load answered ' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: 'move  did not post: ' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: 'move  is still matched against : , ' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: 'move  reads as ' :: raise -> structured exception :: 3
-src/examples/agent_firm/erp/odoo.py :: 'move  was not matched against : ' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: 'no document or entry ' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: 'the fence answered ' :: raise -> structured exception
-src/examples/agent_firm/erp/odoo.py :: 'the load was aborted: ' :: raise -> structured exception
-src/examples/agent_firm/erp/scripted.py :: '  does not exist' :: raise -> structured exception
-src/examples/agent_firm/erp/scripted.py :: 'Key (module, name)=(, ) already exists.' :: raise -> structured exception
-src/examples/agent_firm/erp/scripted.py :: 'Record does not exist or has been deleted: ' :: raise -> structured exception
-src/examples/agent_firm/erp/scripted.py :: 'The entry (id ) must be in draft.' :: raise -> structured exception
-src/examples/agent_firm/erp/scripted.py :: 'the scripted Odoo answers in id order only, not ' :: raise -> structured exception
-src/examples/agent_firm/erp/scripted.py :: 'the scripted Odoo does not answer .' :: raise -> structured exception :: 2
-src/examples/agent_firm/erp/scripted.py :: 'the scripted Odoo has no domain operator ' :: raise -> structured exception
-src/examples/agent_firm/erp/scripted.py :: 'the scripted Odoo has no model ' :: raise -> structured exception
-src/examples/agent_firm/erp/scripted.py :: 'the scripted Odoo runs no code but FENCE, and action  holds other' :: raise -> structured exception
-src/examples/agent_firm/factors.py :: "a run pins , neither arm's snapshot" :: raise -> structured exception
-src/examples/agent_firm/factors.py :: 'no outcome in the cells ' :: raise -> structured exception
-src/examples/agent_firm/factors.py :: 'two outcomes in the cell ' :: raise -> structured exception
-src/examples/agent_firm/knowledge.py :: 'the snapshot read as , admitted as ' :: raise -> structured exception
-src/examples/agent_firm/manifest.py :: 'height  adopts from ' :: raise -> structured exception
-src/examples/agent_firm/saga.py :: 'a compensable leg and only a compensable leg has an undo: ' :: raise -> structured exception
-src/examples/agent_firm/saga.py :: 'a saga continues at one of its retriable legs, not ' :: raise -> structured exception
-src/examples/agent_firm/saga.py :: 'compensable, then at most one pivot, then retriable: ' :: raise -> structured exception
-src/examples/agent_firm/saga.py :: 'the undo of  was rejected: ' :: raise -> structured exception
-src/examples/agent_firm/world.py :: 'an unreadable tool call: ' :: raise -> structured exception
+src/examples/agentfirm/__main__.py :: 'the run ended ' :: raise -> structured exception
+src/examples/agentfirm/ar.py :: ' is not ' :: raise -> structured exception
+src/examples/agentfirm/ar.py :: 'an ending the ledger cannot hold: ' :: raise -> structured exception
+src/examples/agentfirm/ar.py :: 'the shortfall  is not in whole cents' :: raise -> structured exception
+src/examples/agentfirm/ar.py :: 'the statement of  reads as ' :: raise -> structured exception
+src/examples/agentfirm/critic.py :: 'the run ended ' :: raise -> structured exception
+src/examples/agentfirm/erp/odoo.py :: '.: ' :: raise -> structured exception
+src/examples/agentfirm/erp/odoo.py :: 'k_' :: key -> Odoo's external-id grammar, which no processor owns: an `ir.model.data` name
+src/examples/agentfirm/erp/odoo.py :: 'key  names ' :: raise -> structured exception
+src/examples/agentfirm/erp/odoo.py :: 'key  was not claimed' :: raise -> structured exception
+src/examples/agentfirm/erp/odoo.py :: 'line  reads as ' :: raise -> structured exception
+src/examples/agentfirm/erp/odoo.py :: 'load answered ' :: raise -> structured exception
+src/examples/agentfirm/erp/odoo.py :: 'move  did not post: ' :: raise -> structured exception
+src/examples/agentfirm/erp/odoo.py :: 'move  is still matched against : , ' :: raise -> structured exception
+src/examples/agentfirm/erp/odoo.py :: 'move  reads as ' :: raise -> structured exception :: 3
+src/examples/agentfirm/erp/odoo.py :: 'move  was not matched against : ' :: raise -> structured exception
+src/examples/agentfirm/erp/odoo.py :: 'no document or entry ' :: raise -> structured exception
+src/examples/agentfirm/erp/odoo.py :: 'the fence answered ' :: raise -> structured exception
+src/examples/agentfirm/erp/odoo.py :: 'the load was aborted: ' :: raise -> structured exception
+src/examples/agentfirm/erp/scripted.py :: '  does not exist' :: raise -> structured exception
+src/examples/agentfirm/erp/scripted.py :: 'Key (module, name)=(, ) already exists.' :: raise -> structured exception
+src/examples/agentfirm/erp/scripted.py :: 'Record does not exist or has been deleted: ' :: raise -> structured exception
+src/examples/agentfirm/erp/scripted.py :: 'The entry (id ) must be in draft.' :: raise -> structured exception
+src/examples/agentfirm/erp/scripted.py :: 'the scripted Odoo answers in id order only, not ' :: raise -> structured exception
+src/examples/agentfirm/erp/scripted.py :: 'the scripted Odoo does not answer .' :: raise -> structured exception :: 2
+src/examples/agentfirm/erp/scripted.py :: 'the scripted Odoo has no domain operator ' :: raise -> structured exception
+src/examples/agentfirm/erp/scripted.py :: 'the scripted Odoo has no model ' :: raise -> structured exception
+src/examples/agentfirm/erp/scripted.py :: 'the scripted Odoo runs no code but FENCE, and action  holds other' :: raise -> structured exception
+src/examples/agentfirm/factors.py :: "a run pins , neither arm's snapshot" :: raise -> structured exception
+src/examples/agentfirm/factors.py :: 'no outcome in the cells ' :: raise -> structured exception
+src/examples/agentfirm/factors.py :: 'two outcomes in the cell ' :: raise -> structured exception
+src/examples/agentfirm/knowledge.py :: 'the snapshot read as , admitted as ' :: raise -> structured exception
+src/examples/agentfirm/manifest.py :: 'height  adopts from ' :: raise -> structured exception
+src/examples/agentfirm/saga.py :: 'a compensable leg and only a compensable leg has an undo: ' :: raise -> structured exception
+src/examples/agentfirm/saga.py :: 'a saga continues at one of its retriable legs, not ' :: raise -> structured exception
+src/examples/agentfirm/saga.py :: 'compensable, then at most one pivot, then retriable: ' :: raise -> structured exception
+src/examples/agentfirm/saga.py :: 'the undo of  was rejected: ' :: raise -> structured exception
+src/examples/agentfirm/world.py :: 'an unreadable tool call: ' :: raise -> structured exception
 src/examples/coder/tools.py :: ' was left unchanged: ' :: raise -> structured exception
 src/examples/coder/tools.py :: 'There is no file . The project has: .' :: raise -> structured exception
 src/examples/coder/tools.py :: 'offset  and limit  select nothing in , which has  lines.' :: raise -> structured exception
-src/examples/deep_research/__main__.py :: 'a cell is name="what it asks", not ' :: raise -> structured exception
-src/examples/deep_research/__main__.py :: 'the research did not complete: ' :: raise -> structured exception
 src/examples/deep_research/compare.py :: 'the corpus answers search and fetch, not ' :: raise -> structured exception
 src/examples/startup/engine.py :: 'the run ended ' :: raise -> structured exception
 src/examples/startup/engine.py :: 'the run is  with no event to answer' :: raise -> structured exception

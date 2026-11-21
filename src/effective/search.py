@@ -217,7 +217,8 @@ type Scored[C] = tuple[C, float]
 @dataclass(frozen=True)
 class Round[N, E, A]:
     """What one step learned: the value it was handed, the queued nodes it did not pick, each
-    picked node with its expansion, and, when the search scores, every child with its score."""
+    picked node with its expansion, and, when the search scores, every child with its score. When
+    a budget refused the scoring, `scored` is empty and the merge's value ends the search."""
 
     value: A
     rest: Sequence[N]
@@ -283,8 +284,15 @@ def frontier[N, E, A](
     is sound only for `everything` while the queue's order is itself stable across a redeploy, so
     any other `pick` needs a `key`.
 
-    A step whose expansions have no children skips scoring. A ``BudgetRefused`` inside a step ends
-    the search with the value that step was handed, and the final step answers without expanding.
+    A step whose expansions have no children skips scoring. A ``BudgetRefused`` ends the search:
+
+    | refused while | the search answers                                                 |
+    |---------------|--------------------------------------------------------------------|
+    | expanding     | the value the step was handed; completed expansions are dropped    |
+    | scoring       | `merge`'s value for the step's expansions, with `scored` empty     |
+
+    Scores completed before a refusal are dropped, and the queue `merge` returns is not run.
+    The final step answers without expanding.
     An empty queue ends the search before a step runs.
     `run_id` and `grantor` refill steps as they refill `descend`'s levels."""
     if (score is None) != (children is None):
@@ -311,31 +319,50 @@ class _Policy[N, E, A]:
 def _frontier_step[N, E, A](
     policy: _Policy[N, E, A], step: Step[N, A], level: Level
 ) -> Effect[Answered[A] | Deeper[Step[N, A]]]:
+    """One step in two phases, each under its own budget check: expanding the picked nodes, then
+    scoring their children. A refusal while expanding answers the value as it stood; a refusal
+    while scoring merges the expansions that ran, with no scores, and answers that, so a step's
+    paid-for expansions are kept."""
     if level.final or not step.queue:
         return Answered(step.value)
-    match (yield from within_budget(partial(_advance, policy, step))):
+    match (yield from within_budget(partial(_expand, policy, step))):
         case None:
             return Answered(step.value)
-        case (following,) if following.done or not following.queue:
-            return Answered(following.value)
-        case (following,):
-            return Deeper(following)
+        case ((rest, expanded),):
+            pass
+    match (yield from within_budget(partial(_score, policy, expanded))):
+        case None:
+            return Answered(policy.merge(Round(step.value, rest, expanded, [])).value)
+        case (scored,):
+            following = policy.merge(Round(step.value, rest, expanded, scored))
+    if following.done or not following.queue:
+        return Answered(following.value)
+    return Deeper(following)
 
 
-def _advance[N, E, A](policy: _Policy[N, E, A], step: Step[N, A]) -> Effect[Step[N, A]]:
+def _expand[N, E, A](
+    policy: _Policy[N, E, A], step: Step[N, A]
+) -> Effect[tuple[list[N], list[tuple[N, E]]]]:
+    """The nodes `pick` leaves queued, and each picked node with its expansion."""
     positions = list(policy.pick(step.queue, step.value))
     _refuse_unusable_pick(positions, len(step.queue))
     picked = [step.queue[i] for i in positions]
     chosen = set(positions)
     rest = [node for i, node in enumerate(step.queue) if i not in chosen]
     expansions = yield from gather(_each(policy.key, policy.expand, picked))
-    expanded = list(zip(picked, expansions, strict=True))
-    scored: list[Scored[N]] = []
+    return rest, list(zip(picked, expansions, strict=True))
+
+
+def _score[N, E, A](
+    policy: _Policy[N, E, A], expanded: Sequence[tuple[N, E]]
+) -> Effect[list[Scored[N]]]:
+    """Each child of the expansions with its score, when the frontier scores children."""
     children, score = policy.children, policy.score
-    if children is not None and score is not None and (found := _found(children, expansions)):
-        scores = yield from gather(_each(policy.key, score, found))
-        scored = list(zip(found, scores, strict=True))
-    return policy.merge(Round(step.value, rest, expanded, scored))
+    expansions = [expansion for _, expansion in expanded]
+    if children is None or score is None or not (found := _found(children, expansions)):
+        return []
+    scores = yield from gather(_each(policy.key, score, found))
+    return list(zip(found, scores, strict=True))
 
 
 def _found[N, E](children: Callable[[E], Sequence[N]], expansions: Sequence[E]) -> list[N]:

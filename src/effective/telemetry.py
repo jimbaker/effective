@@ -32,7 +32,7 @@ from typing import Any, Literal, TextIO, assert_never
 
 from pydantic_core import to_jsonable_python
 
-from effective.cost import Usage
+from effective.cost import Billed, Usage
 from effective.domain import AskLLM, AsksModel, CallTool, DomainOp, Judge
 from effective.keys import Key
 from effective.layers import DomainLayer, current_placement, domain_layer, reuse_watch
@@ -1265,18 +1265,23 @@ def traced(
                 out = yield op
         except Exception as exc:  # record an ERROR span (with elapsed), then re-raise
             dur_ns = int((clock() - t0) * 1e9)
-            emit(
-                _op_span(
-                    op,
-                    None,
-                    iteration=iteration,
-                    session_id=session_id,
-                    agent_name=agent_name,
-                    key=key,
-                    error=exc,
-                    duration_ns=dur_ns,
-                )
+            # A call billed before it failed still cost: its usage rides on the error span.
+            span = _op_span(
+                op,
+                (None, exc.usage) if isinstance(exc, Billed) else None,
+                iteration=iteration,
+                session_id=session_id,
+                agent_name=agent_name,
+                key=key,
+                error=exc,
+                duration_ns=dur_ns,
             )
+            try:
+                emit(span)
+            except Exception:
+                # The op's failure, its bill included, outranks a span left unwritten; the
+                # sink's error stays on its `__context__`.
+                raise exc from exc.__cause__
             raise
         dur_ns = int((clock() - t0) * 1e9)
         span = _op_span(

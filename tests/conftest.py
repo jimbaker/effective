@@ -468,28 +468,29 @@ def _require_pg_if_asked() -> None:
 ROLES = ("unit", "spine", "journey", "adversarial", "conformance", "property")
 """The test roles. A marker outside them, a future `slow` say, says nothing about a pass."""
 
-TIERS = ("odoo",)
+TIERS = ("odoo", "tavily")
 """The markers that say where a test runs rather than what its pass proves: `odoo` for a test
-that reaches the live Odoo, which `just test` leaves out."""
+that reaches the live Odoo, and `tavily` for one that spends a credit at Tavily, both of which
+`just test` leaves out."""
 
 
 START_FIRST = frozenset(
     {
         "tests/test_shape_conformance.py::test_two_crashes_in_a_tree_search_converge",
-        "tests/test_agent_firm_resolve.py::test_two_resolutions_of_one_case_gathered_settle_once_in_every_schedule",
-        "tests/test_agent_firm_resolve.py::test_the_firms_effects_do_not_read_the_notes_and_tickets",
-        "tests/test_agent_firm_rounds.py::test_two_settlements_of_one_round_gathered_hold_in_every_schedule_a_crash_interrupts",
-        "tests/test_agent_firm_erp_port.py::test_two_attempts_at_once_land_one_entry_on_odoo",
-        "tests/test_agent_firm_erp_port.py::test_two_keys_recovering_one_stale_claim_land_the_document_once_in_every_schedule",
-        "tests/test_agent_firm_erp_port.py::test_two_attempts_land_once_in_every_schedule_of_their_calls",
-        "tests/test_agent_firm_erp_port.py::test_an_op_lands_once_whatever_a_fault_interrupts",
+        "tests/test_agentfirm_resolve.py::test_two_resolutions_of_one_case_gathered_settle_once_in_every_schedule",
+        "tests/test_agentfirm_resolve.py::test_the_firms_effects_do_not_read_the_notes_and_tickets",
+        "tests/test_agentfirm_rounds.py::test_two_settlements_of_one_round_gathered_hold_in_every_schedule_a_crash_interrupts",
+        "tests/test_agentfirm_erp_port.py::test_two_attempts_at_once_land_one_entry_on_odoo",
+        "tests/test_agentfirm_erp_port.py::test_two_keys_recovering_one_stale_claim_land_the_document_once_in_every_schedule",
+        "tests/test_agentfirm_erp_port.py::test_two_attempts_land_once_in_every_schedule_of_their_calls",
+        "tests/test_agentfirm_erp_port.py::test_an_op_lands_once_whatever_a_fault_interrupts",
         "tests/test_watched_descent.py::test_two_crashes_converge",
-        "tests/test_agent_firm_erp_port.py::test_an_op_lands_once_when_its_replay_overlaps_it",
+        "tests/test_agentfirm_erp_port.py::test_an_op_lands_once_when_its_replay_overlaps_it",
         "tests/test_shape_conformance.py::test_a_crash_at_every_step_and_join_of_every_task_converges",
-        "tests/test_agent_firm_fixpoint.py::test_two_firm_runs_of_one_case_equal_one_in_every_schedule",
+        "tests/test_agentfirm_fixpoint.py::test_two_firm_runs_of_one_case_equal_one_in_every_schedule",
         "tests/test_fixpoint.py::test_fixpoint_past_the_recursion_limit_on_both_engines",
         "tests/test_fixpoint.py::test_a_branch_keeps_the_depth_arm_on_both_engines",
-        "tests/test_agent_firm_erp_port.py::test_two_releases_of_one_match_at_once_remove_it",
+        "tests/test_agentfirm_erp_port.py::test_two_releases_of_one_match_at_once_remove_it",
         *(configured("start_first", "test") or ()),
     }
 )

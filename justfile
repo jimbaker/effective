@@ -28,11 +28,11 @@ install:
 # database. Tests spread one at a time, except a file marked with an `xdist_group`, which shares
 # state across its tests and runs on one worker.
 test: key-registry
-    DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --randomly-seed={{GATE_SEED}} -m "not odoo"
+    DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily"
 
 # Infra-free tests only: a dead DATABASE_URL makes every backend-gated test skip.
 test-fast: key-registry
-    DATABASE_URL="postgresql://dead:dead@127.0.0.1:1/dead" uv run pytest -q -n auto --no-cov -m "not odoo"
+    DATABASE_URL="postgresql://dead:dead@127.0.0.1:1/dead" uv run pytest -q -n auto --no-cov -m "not odoo and not tavily"
 
 # The durable lane alone, with Postgres required rather than optional.
 pgt-test:
@@ -120,7 +120,7 @@ cov:
     just pgt-up
     if [ "$ours" = 1 ]; then trap 'just pgt-down' EXIT; fi
     DATABASE_URL="{{PG_URL}}" \
-        uv run pytest -q -n auto --dist loadgroup --cov-fail-under=90 --randomly-seed={{GATE_SEED}} -m "not odoo"
+        uv run pytest -q -n auto --dist loadgroup --cov-fail-under=90 --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily"
 
 # Per-test coverage contexts, for asking which test covers a line
 cov-contexts *ARGS:
@@ -135,7 +135,7 @@ cov-contexts *ARGS:
     if [ "$ours" = 1 ]; then trap 'just pgt-down' EXIT; fi
     COVERAGE_FILE=.coverage-contexts COVERAGE_CORE=pytrace \
     DATABASE_URL="{{PG_URL}}" \
-        uv run pytest -q --randomly-seed={{GATE_SEED}} \
+        uv run pytest -q --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily" \
             --cov=effective --cov=agent --cov-context=test --cov-report= "$@"
     echo "wrote .coverage-contexts; query it with scripts/cov_contexts.py"
 
@@ -282,6 +282,11 @@ odoo-down:
 odoo-test:
     EFFECTIVE_REQUIRE_ODOO=1 EFFECTIVE_REQUIRE_PG=1 DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --no-cov -m odoo
 
+# The one test marked `tavily`, which sends a single basic search (one credit) to Tavily with
+# `TAVILY_API_KEY` from the environment: run it when the Tavily adapter or Tavily's API changes
+tavily-test:
+    uv run pytest -q --no-cov -m tavily -p no:randomly tests/test_tavily_live.py
+
 # The agent firm's evidence from a checkout: the services first, then the example, every suite the
 # firm's claims cite with Postgres and Odoo required, and both formal lanes. A skipped test fails
 # it. Once per machine before it: `just formal-setup` and `just formal-image`.
@@ -290,11 +295,11 @@ evidence:
     set -euo pipefail
     just pgt-up
     just odoo-up
-    uv run python -m examples.agent_firm sla-cap
-    uv run python -m examples.agent_firm.gaps
+    uv run python -m examples.agentfirm sla-cap
+    uv run python -m examples.agentfirm.gaps
     mkdir -p build
     EFFECTIVE_REQUIRE_ODOO=1 EFFECTIVE_REQUIRE_PG=1 DATABASE_URL="{{PG_URL}}" uv run pytest \
-      tests/test_agent_firm_*.py tests/test_govern_conformance.py \
+      tests/test_agentfirm_*.py tests/test_govern_conformance.py \
       tests/test_enforce_measured_conformance.py tests/test_pareto_laws.py tests/test_effect.py \
       tests/test_shape_conformance.py tests/test_conformance.py tests/test_telemetry_otlp.py \
       tests/test_span_key_joins_the_tape.py -q -rs --no-cov -p no:cacheprovider | tee build/evidence.log

@@ -24,11 +24,14 @@ class AsksModel:
 @dataclass(frozen=True)
 class AskLLM[T](AsksModel):
     """A model call. `answer_schema` is the JSON schema a typed run's answer takes, which an
-    interpreter asks the provider to follow; `None` for an answer in text."""
+    interpreter asks the provider to follow; `None` for an answer in text. `model` names the
+    route an interpreter answers it on, such as `"reconciler"`, and the interpreter maps each
+    route to a model; `None` asks the interpreter's default model."""
 
     messages: Any  # phase 0: opaque; phase 1+: list[Message] / PEP 750 Template
     response_schema: type[T]
     answer_schema: dict[str, Any] | None = None
+    model: str | None = None
 
     def __post_init__(self) -> None:
         if (secret := held((self.messages, self.answer_schema))) is not None:
@@ -60,11 +63,11 @@ class WireNoul(BaseModel):
 
 
 class WireScore(BaseModel):
-    """A position on ordered levels, lowest first."""
+    """A position on ordered levels, lowest first, of which there is at least one."""
 
     type: Literal["score"] = "score"
     instructions: str
-    criteria: list[str]
+    criteria: list[str] = Field(min_length=1)
 
 
 type WireQuestion = Annotated[WireChoice | WireNoul | WireScore, Field(discriminator="type")]

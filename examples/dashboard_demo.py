@@ -23,12 +23,14 @@ The database is fresh on every start unless you pass `--db`, so the starting sta
 predictable: answer whatever you like and restart to get it back.
 """
 
-import argparse
 from pathlib import Path
+from typing import Annotated
 
 import uvicorn
+from cyclopts import App, Parameter
 
 from effective.api import append_ledger, ask_llm, await_event, call_tool, gather
+from effective.cli import WHOLE
 from effective.cost import MeteredInterpreter, Usage
 from effective.dashboard import dashboard
 from effective.engines.sqlite import SqliteApp, SqliteLedger
@@ -113,26 +115,34 @@ def seed(engine: SqliteApp) -> None:
         engine.run_until_result(engine.spawn(name, {"run_id": f"r-{name}"}))
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument(
-        "--db",
-        default=":memory:",
-        help="engine database (default: in-memory, so the demo state is fresh every start)",
-    )
-    args = parser.parse_args()
+app = App(
+    help_format="markdown",
+    version_flags=[],
+    default_parameter=Parameter(negative=(), negative_iterable=()),
+)
 
-    if args.db != ":memory:":
-        Path(args.db).parent.mkdir(parents=True, exist_ok=True)
-    engine = SqliteApp(args.db)
+
+@app.default
+def main(*, port: Annotated[int, WHOLE] = 8000, db: str = ":memory:") -> None:
+    """Serve the dashboard over a seeded engine.
+
+    Parameters
+    ----------
+    port
+        The local port to serve on.
+    db
+        The engine database; in memory by default, so the demo state is fresh every start.
+    """
+    if db != ":memory:":
+        Path(db).parent.mkdir(parents=True, exist_ok=True)
+    engine = SqliteApp(db)
     seed(engine)
 
     # `flush=True` because this is the whole point of the recipe: piped or captured, the URL has
     # to appear BEFORE uvicorn blocks, not when the buffer happens to drain.
-    print(f"\n  effective dashboard → http://127.0.0.1:{args.port}\n", flush=True)
-    uvicorn.run(dashboard(engine), host="127.0.0.1", port=args.port, log_level="warning")
+    print(f"\n  effective dashboard → http://127.0.0.1:{port}\n", flush=True)
+    uvicorn.run(dashboard(engine), host="127.0.0.1", port=port, log_level="warning")
 
 
 if __name__ == "__main__":
-    main()
+    app()

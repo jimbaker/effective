@@ -56,5 +56,5 @@ root = "SecretVectors"
 [[lean_exe]]
 name = "firm_vectors"
 root = "FirmVectors"
-# Emits the agent firm's conformance vectors, which tests/test_agent_firm_contract.py and the firm's
-# other suites run against examples.agent_firm (see FirmVectors.lean, AgentFirm/).
+# Emits the agent firm's conformance vectors, which tests/test_agentfirm_contract.py and the firm's
+# other suites run against examples.agentfirm (see FirmVectors.lean, AgentFirm/).

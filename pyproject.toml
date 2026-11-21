@@ -22,12 +22,18 @@ dependencies = [
     "tdom==0.1.17",
     "sqlmodel>=0.0.47",
     "alembic>=1.14",
+    # The command line a config stands up (`effective.cli`), and every command and gate's parser.
+    # In the core until the package splits further.
+    "cyclopts>=5.3",
     # The pure-Python build, over the system libpq; the `binary` extra bundles one.
     "psycopg>=3.3",
     "openai>=3.24.0",
     # `effective.cards.render_shiny` lowers a CardSpec into an htmltools tag tree.
     "htmltools>=0.7.0",
 ]
+
+[project.scripts]
+deep-research = "examples.deep_research.__main__:main"
 
 [project.urls]
 Homepage = "https://github.com/jimbaker/effective"
@@ -66,10 +72,11 @@ coding = [
 binary = [
     "psycopg-binary>=3.3",
 ]
-# The command line a config stands up (`effective.cli`): each flag one more layer over it. An extra,
-# so a consumer that runs workflows installs no argument parser.
-cli = [
-    "cyclopts>=5.3",
+# Kept so `effective[cli]` still installs: cyclopts, its parser, is in the core.
+cli = []
+# The `deep-research` command's Jev, which scores its leads.
+research = [
+    "typesafe-sdk==0.7.2",
 ]
 
 [dependency-groups]
@@ -139,6 +146,8 @@ channels = [
     "src/examples/coder/tools.py",
     "src/examples/coder/machine.py",
     "src/examples/deep_research/research.py",
+    "src/examples/deep_research/judging.py",
+    "src/examples/deep_research/reconciliation.py",
     "src/examples/startup/asking.py",
     "src/examples/startup/incident.py",
     "src/examples/startup/voice.py",
@@ -204,6 +213,7 @@ markers = [
     "property: a law over a generated domain; it owes the corners its seeds reach and a mutant only it detects",
     # A tier identifies where a test runs; a role identifies what its pass proves.
     "odoo: reaches the live Odoo `just odoo-up` starts; `just odoo-test` runs these and `just test` leaves them out",
+    "tavily: sends a paid search to Tavily's API; `just tavily-test` runs these and `just test` leaves them out",
 ]
 
 [tool.coverage.run]
@@ -241,4 +251,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/effective", "src/agent", "src/tui"]
+packages = ["src/effective", "src/agent", "src/tui", "src/examples"]
+# The deep-research example ships as the `deep-research` command; the other examples stay in the
+# checkout.
+exclude = ["src/examples/agentfirm", "src/examples/coder", "src/examples/startup"]

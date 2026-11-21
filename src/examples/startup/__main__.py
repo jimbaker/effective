@@ -3,19 +3,31 @@
 `uv run python -m examples.startup incident`, and likewise `launch` and `voice`.
 """
 
-import argparse
+from typing import Literal
+
+from cyclopts import App
 
 from .engine import run
 from .scenarios import SCENARIOS
 
+type ScenarioName = Literal["incident", "launch", "voice"]
+"""The names `SCENARIOS` holds its scenarios under."""
 
-def main() -> None:
-    parser = argparse.ArgumentParser(prog="examples.startup")
-    parser.add_argument("scenario", choices=sorted(SCENARIOS))
-    name = parser.parse_args().scenario
-    scenario = SCENARIOS[name]
-    world = scenario.world()
-    ran = run(scenario.program, world, scenario.deliver)
+app = App(name="examples.startup", help_format="markdown", version_flags=[])
+
+
+@app.default
+def main(scenario: ScenarioName, /) -> None:
+    """Run a startup workflow against its scripted world, and print what it did.
+
+    Parameters
+    ----------
+    scenario
+        The workflow to run.
+    """
+    chosen = SCENARIOS[scenario]
+    world = chosen.world()
+    ran = run(chosen.program, world, chosen.deliver)
     print("result:   ", ran.result)
     print("ops:      ", *ran.keys)
     print("parked on:", *ran.delivered or ("nothing",))
@@ -23,4 +35,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    app()

@@ -19,11 +19,11 @@ from uuid import uuid4
 import pytest
 from _tier import RUNNING
 
-from examples.agent_firm.ar import Round
-from examples.agent_firm.cases import SLA_CAP, Case
-from examples.agent_firm.erp.odoo import OdooErp, Transport, XmlRpc, seed
-from examples.agent_firm.erp.port import Erp
-from examples.agent_firm.erp.scripted import READS, ScriptedOdoo
+from examples.agentfirm.ar import Round
+from examples.agentfirm.cases import SLA_CAP, Case
+from examples.agentfirm.erp.odoo import OdooErp, Transport, XmlRpc, seed
+from examples.agentfirm.erp.port import Erp
+from examples.agentfirm.erp.scripted import READS, ScriptedOdoo
 
 ERPS = ["scripted", pytest.param("odoo", marks=pytest.mark.odoo)]
 """The arms a test of the port runs on."""

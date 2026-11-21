@@ -26,9 +26,9 @@ from effective.cost import FORMAT_PARAM, NEWEST_FORMAT, MeteredInterpreter, Reco
 from effective.engines.sqlite import SqliteApp
 from effective.handlers.durable import DurableHandler
 from effective.ops import UnreadFormat
-from examples.agent_firm import critic
-from examples.agent_firm.engage import CritiqueWire
-from examples.agent_firm.world import World
+from examples.agentfirm import critic
+from examples.agentfirm.engage import CritiqueWire
+from examples.agentfirm.world import World
 from examples.startup import engine as startup
 
 

@@ -68,7 +68,8 @@ src/effective/        the substrate: ops, the authoring API, handlers, channels,
                       combinators, the SQLite engine, the ledger
 src/effective/interpreters/   what answers a domain op
 src/agent/            evaluation: bench harnesses, scoring, subagent runtimes
-src/examples/         packaged examples: the agent firm, coder, deep_research, startup
+src/examples/         packaged examples: the agent firm, coder, deep_research, startup, the
+                      software factory
 src/tui/              a terminal view over a durable run
 examples/             single-file examples: react_toy, hooks_as_layers, first_workflow, testing_a_workflow,
                       smol_*, demos

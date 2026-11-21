@@ -208,7 +208,7 @@ mechanisms carry that correspondence, and the gate runs each:
 | **vectors** | a Lean program evaluates the model on finite inputs and writes the answers to JSON; a pytest runs the same inputs through the Python and compares | `ConfigVectors.lean` writes `formal/config_vectors.json`; `tests/test_config_conformance.py` reads it |
 | **teeth** | a design rule in a Quint model is a boolean; the gate flips it to the rejected design and requires the checker to find a counterexample | `budget_confluence.qnt`'s `sharedMeter`, `write_off.qnt`'s `takeBack` |
 | **witnesses** | a property stating that some situation never happens, registered as one that must *fail*: the checker must reach that situation, so a passing invariant was checked over runs that matter | `budget_confluence.qnt`'s `neverAtTerminal`, `write_off.qnt`'s `neverLate` |
-| **trace replay** | a counterexample trace is replayed against the code as a test | `sla_cap_unguarded.trace.txt`, replayed by `tests/test_agent_firm_cap_schedules.py` |
+| **trace replay** | a counterexample trace is replayed against the code as a test | `sla_cap_unguarded.trace.txt`, replayed by `tests/test_agentfirm_cap_schedules.py` |
 
 `just formal` builds the Lean and type-checks the Quint; `just formal-verify` runs every registered
 check, witness and tooth in `scripts/formal_checks.sh`, in a network-less container, and
@@ -728,11 +728,11 @@ cover each other's gaps:
 `formal/quint/write_off.qnt`: `safe`, `leanInv`, `safeAndInv`, `liveness`, the witnesses, and the
 teeth in `scripts/formal_checks.sh`.
 
-**Code.** `src/examples/agent_firm/qtc/collect.py`: `_written_off` claims and posts the write-off;
+**Code.** `src/examples/agentfirm/qtc/collect.py`: `_written_off` claims and posts the write-off;
 `_taken_back` takes back a write-off another collector left, and `_retired` retires its key. The
 revision chain's claims are `qtc/obligation.py`'s `written`.
 
-**Tests.** `tests/test_agent_firm_collect.py`:
+**Tests.** `tests/test_agentfirm_collect.py`:
 `test_a_successor_takes_back_a_dead_collectors_write_off_and_its_late_call_lands_nothing` captures
 a dead collector's ERP call, lets the successor take the write-off back, then performs the captured
 call and checks it lands nothing; `test_a_collector_past_its_lease_lands_nothing_over_its_successors_take_back`

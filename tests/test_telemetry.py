@@ -201,6 +201,48 @@ def test_traced_layer_records_an_error_span_then_reraises(tmp_path):
     assert line["status"] == "ERROR"
 
 
+def test_a_call_billed_before_it_failed_puts_its_cost_on_the_error_span(tmp_path):
+    """`claude -p` bills a call, then its answer fails the schema: the failure still cost."""
+    from effective.cost import Billed
+    from effective.domain import AskLLM
+    from effective.layers import compose_domain
+    from effective.telemetry import traced
+
+    bill = Usage(prompt_tokens=10, completion_tokens=2, cost=0.125)
+
+    class _Billed:
+        def run(self, op):
+            raise Billed(bill, ValueError("off its schema"))
+
+    path = tmp_path / "spans.jsonl"
+    stack = compose_domain([traced(otlp_jsonl_sink(path), session_id="s1")], base=_Billed())
+    with pytest.raises(Billed):
+        stack.run(AskLLM(messages=[], response_schema=dict))
+
+    (row,) = sidecar_spans(path)
+    error = 2  # OTLP's status code
+    assert (row["attributes"]["effective.cost.usd"], row["status"]["code"]) == (0.125, error)
+
+
+def test_a_span_left_unwritten_does_not_hide_the_failure_it_records():
+    """The op's failure, and so its bill, reaches the meter above even when its span cannot."""
+    from effective.cost import Billed
+    from effective.domain import AskLLM
+    from effective.layers import compose_domain
+    from effective.telemetry import traced
+
+    class _Billed:
+        def run(self, op):
+            raise Billed(Usage(cost=0.125), ValueError("off its schema"))
+
+    def unwritable(_span):
+        raise OSError("disk full")
+
+    stack = compose_domain([traced(unwritable, session_id="s1")], base=_Billed())
+    with pytest.raises(Billed):
+        stack.run(AskLLM(messages=[], response_schema=dict))
+
+
 # --- the capture guard (M0 task 8 + the bench sidecar bloat) -----------------
 
 

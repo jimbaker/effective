@@ -17,10 +17,12 @@ import pytest
 
 from effective.cost import (
     NEWEST_FORMAT,
+    Billed,
     BudgetExceeded,
     CostBudget,
     MeteredInterpreter,
     RecordedFormat,
+    UnroutedModel,
     Usage,
 )
 from effective.domain import AskLLM, CallTool
@@ -210,9 +212,48 @@ def test_meter_accrual_is_lost_update_free_under_threads():
     assert interp.meter.cost == pytest.approx(total * 0.001)
 
 
+@pytest.mark.parametrize("seam", ["run", "run_metered"])
+def test_a_call_billed_before_it_failed_is_metered_and_charged(seam):
+    """`run` is the `metered` layer's seam and `run_metered` the durable handler's: on both, a
+    call that failed after it was billed counts in the meter and against the budget."""
+    bill = Usage(prompt_tokens=10, cost=0.125)
+
+    def billing(_op):
+        raise Billed(bill, ValueError("off its schema"))
+
+    budget = CostBudget(limit=1.0)
+    interp = MeteredInterpreter(llm=billing, tools=lambda _op: None, budget=budget)
+    with pytest.raises(Billed, match="off its schema"):
+        getattr(interp, seam)(AskLLM(messages=[], response_schema=dict))
+    assert (interp.meter, budget.spent) == (bill, bill)
+
+
 def test_cost_budget_add_is_lost_update_free_under_threads():
     """`CostBudget.add` is locked for the same reason: the telemetry ceiling's total is exact
     under concurrent accrual, though it is not the enforcement bookkeeper."""
     budget = CostBudget(limit=1e9)
     total = _accrue_from_threads(budget.add)
     assert budget.spent.prompt_tokens == total
+
+
+def _answers(who: str):
+    return lambda op: (who, Usage(prompt_tokens=1))
+
+
+@pytest.mark.parametrize(
+    ("route", "answered"),
+    [(None, "default"), ("reconciler", "luna")],
+    ids=["no route: the default caller", "a named route: its own caller"],
+)
+def test_an_ask_is_answered_by_the_caller_its_route_names(route, answered):
+    interp = MeteredInterpreter(
+        llm=_answers("default"), tools=_tool_runner, models={"reconciler": _answers("luna")}
+    )
+    assert interp.run(AskLLM(messages="q", response_schema=str, model=route)) == answered
+    assert interp.meter == Usage(prompt_tokens=1)
+
+
+def test_an_ask_on_a_route_no_caller_serves_is_refused_before_anything_is_asked():
+    interp = MeteredInterpreter(llm=lambda op: pytest.fail("asked"), tools=_tool_runner)
+    with pytest.raises(UnroutedModel, match="reconciler"):
+        interp.run(AskLLM(messages="q", response_schema=str, model="reconciler"))

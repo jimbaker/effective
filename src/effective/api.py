@@ -61,9 +61,13 @@ def step[T](
     return cast(T, served(name, raw))
 
 
-def ask_llm[T](name: str | Key, messages: Any, schema: type[T]) -> Effect[T]:
-    """A convenience over `step` carrying an `AskLLM`; `name` is the op name."""
-    return (yield from step(name, AskLLM(messages=messages, response_schema=schema)))
+def ask_llm[T](
+    name: str | Key, messages: Any, schema: type[T], *, model: str | None = None
+) -> Effect[T]:
+    """A convenience over `step` carrying an `AskLLM`; `name` is the op name, and `model` the
+    route it is asked on (`None` for the interpreter's default model)."""
+    op = AskLLM(messages=messages, response_schema=schema, model=model)
+    return (yield from step(name, op))
 
 
 def judge[M: BaseModel](name: str, template: Template, output: type[M]) -> Effect[M]:

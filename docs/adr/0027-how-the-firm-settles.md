@@ -25,7 +25,7 @@
 | 13 | no |
 | 14 | the obligation's supervisor spawned before an attempt can park on its approval, a successor for one that ended, write-offs held while a filing's settlement is open, a write-off held by a revision of its own and kept only when its memo matched what was owed, a successor taking back a write-off its predecessor left under way, a supervisor of an earlier episode stopping, and the notices and reminders; a settlement that finds the supervisor claimed by another settlement, its task not yet recorded, ends naming no supervisor rather than staying in flight: its notice waits for the supervisor the claim's holder spawns, and once the holder's task ends with none spawned, the next settlement of the invoice, or the next call on this one, takes the claim over and spawns it, a takeover whose own holder ends without spawning being taken over in turn; a supervisor the ended settlement spawned and did not record can run beside the takeover's, and the delivery keys keep each notice sent once; not the recovery pass for an obligation no settlement is coming for |
 | 15 | yes |
-| 16 | the settlement, resolution, fixpoint and assembly suites, and the README, example, config and gaps tests on the command line's new route; the posting plan's tests; the notices' tests (`tests/test_agent_firm_notices.py`); not the decision score's tests, `gaps`'s setting that turns the entitlement off, or the round-based suites' controls still to port |
+| 16 | the settlement, resolution, fixpoint and assembly suites, and the README, example, config and gaps tests on the command line's new route; the posting plan's tests; the notices' tests (`tests/test_agentfirm_notices.py`); not the decision score's tests, `gaps`'s setting that turns the entitlement off, or the round-based suites' controls still to port |
 
 ## 1. The decision
 
@@ -93,7 +93,7 @@ later round's live claim holds; an unapply reports removing a match it held that
 two fence runs at once leave a match no claim holds, or a hold on a match that is gone.
 **Checked by** `test_an_earlier_rounds_undo_leaves_the_match_a_later_round_adopted` and
 `test_an_unapply_says_whether_it_removed_the_match`, on scripted and live Odoo, the three races in
-`tests/test_agent_firm_erp_port.py` that hold a fence run open on live Odoo, and the claim model
+`tests/test_agentfirm_erp_port.py` that hold a fence run open on live Odoo, and the claim model
 `formal/quint/erp_claim.qnt`'s `liveClaimHasMatch`. The model finds the count and the ending to be
 two layers: with rounds that wait and an unlanded round continued, no two rounds' claims are live
 at once, so the count is what keeps a match when rounds overlap. The model's step is one whole
@@ -221,7 +221,7 @@ no terms makes no request:
 
 The documents stay what explain and engage read; the terms are what the firm's records hold (the
 contract system, the service records), so no model supplies a figure money is computed from. A
-test holds the paper's documents and terms to each other (`tests/test_agent_firm_paper_review.py`).
+test holds the paper's documents and terms to each other (`tests/test_agentfirm_paper_review.py`).
 
 ## 9. The contract decides the credit
 
@@ -444,7 +444,7 @@ wants a different proposal to own the round refuses the first.
 completed case is credited again; an unlanded case opens a new round.
 **Checked by** `test_a_round_waits_for_the_earlier_round_to_end`,
 `test_a_round_does_not_open_after_one_that_completed_or_ended_unlanded`, a pin per ending in
-`tests/test_agent_firm_fixpoint.py`, and the claim model's `noRoundBeforeEnded` and `creditedOnce`.
+`tests/test_agentfirm_fixpoint.py`, and the claim model's `noRoundBeforeEnded` and `creditedOnce`.
 
 ### What a round's pass reads
 
@@ -487,7 +487,7 @@ that made it.
 **Falsified if:** a run again after it converged with every case closed changes the books or tells
 the customer again; a denial ends the run; the run converges with a case unlanded or compensated;
 it fails to converge on the canonical cases within two passes, three with a stopped case.
-**Checked by** the convergence pins and the done pins in `tests/test_agent_firm_fixpoint.py`: the
+**Checked by** the convergence pins and the done pins in `tests/test_agentfirm_fixpoint.py`: the
 canonical firm run twice, two runs of one case in every schedule within one switch, and one run
 crashed at every op, each settling a credit that leaves the invoice owing.
 
@@ -526,14 +526,14 @@ it decides how many attempts a collection gets, and the attempts send the step t
 
 | tests | change |
 |---|---|
-| `tests/test_agent_firm_resolve.py` | the act stage's results are `settle_cash`'s; cash and the obligation before the models; the decision recorded |
-| `tests/test_agent_firm_settle.py` | the settlement's rows and attempts of §7, crashes after each, and its resume |
-| `tests/test_agent_firm_posting.py` | the plan as data: the digest across generations, a changed date or undo argument refused, an earlier credit posted by a later filing |
-| `tests/test_agent_firm_fixpoint.py` | every disposition of §11, its precedence, convergence and its falsifiers (§12); concurrent firm runs, an invocation's resume, another invocation's block under any executor |
-| `tests/test_agent_firm_binding.py` | its `ar.settle` pins stay; credit-row binding pins are added |
-| `tests/test_agent_firm_notices.py` | notices and reminders, refused and unknown deliveries, the delivery bound, and a notice handed to a running, a claimed, an ended and a closed supervisor |
+| `tests/test_agentfirm_resolve.py` | the act stage's results are `settle_cash`'s; cash and the obligation before the models; the decision recorded |
+| `tests/test_agentfirm_settle.py` | the settlement's rows and attempts of §7, crashes after each, and its resume |
+| `tests/test_agentfirm_posting.py` | the plan as data: the digest across generations, a changed date or undo argument refused, an earlier credit posted by a later filing |
+| `tests/test_agentfirm_fixpoint.py` | every disposition of §11, its precedence, convergence and its falsifiers (§12); concurrent firm runs, an invocation's resume, another invocation's block under any executor |
+| `tests/test_agentfirm_binding.py` | its `ar.settle` pins stay; credit-row binding pins are added |
+| `tests/test_agentfirm_notices.py` | notices and reminders, refused and unknown deliveries, the delivery bound, and a notice handed to a running, a claimed, an ended and a closed supervisor |
 | `factors`, `score`, `interaction`, `gaps`, `config` and example tests | the books score and the decision score; `gaps`'s setting |
-| `tests/test_agent_firm_saga.py`, `tests/test_agent_firm_stale_apply.py` | unchanged: they test `ar.settle` |
+| `tests/test_agentfirm_saga.py`, `tests/test_agentfirm_stale_apply.py` | unchanged: they test `ar.settle` |
 | the README's firm section | its diagram, the no-critic row ($12,000 credited, $18,000 open), and the output from the example as it then runs |
 
 The round-based formal claims (`formal/quint/erp_claim.qnt`'s `noRoundBeforeEnded`,

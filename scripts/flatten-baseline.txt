@@ -83,23 +83,22 @@ src/effective/telemetry.py :: concat :: '\n' :: a line ending on a record alread
 src/effective/telemetry.py :: join :: '' :: text -> effective.markdown
 src/effective/telemetry.py :: print :: '\n OTLP problem(s)' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
 src/effective/telemetry.py :: print :: ':: ' :: plain-text diagnostics -> a report with `code` holes through effective.command.run
-src/examples/agent_firm/__main__.py :: print :: 'approved: by' :: output -> effective.command.run
-src/examples/agent_firm/__main__.py :: print :: 'asked:    ' :: output -> effective.command.run
-src/examples/agent_firm/__main__.py :: print :: 'calls:    ' :: output -> effective.command.run
-src/examples/agent_firm/__main__.py :: print :: 'entry:    ' :: output -> effective.command.run
-src/examples/agent_firm/__main__.py :: print :: 'owed:     on' :: output -> effective.command.run
-src/examples/agent_firm/__main__.py :: print :: 'result:   ' :: output -> effective.command.run
-src/examples/agent_firm/__main__.py :: print :: 'told:     ' :: output -> effective.command.run
-src/examples/agent_firm/deduction_review.py :: concat :: '\n' :: a line ending on a record already serialized
-src/examples/agent_firm/deduction_review.py :: print :: 'banked runs replayed:' :: output -> effective.command.run
-src/examples/agent_firm/deduction_review.py :: print :: 'finds the entitlement:tokens spent:' :: output -> effective.command.run
-src/examples/agent_firm/deduction_review.py :: print :: 'no banked runs under' :: output -> effective.command.run
-src/examples/agent_firm/deduction_review.py :: print :: 'replayed, finds the entitlement:' :: output -> effective.command.run
-src/examples/agent_firm/gaps.py :: print :: 'result:   ' :: output -> effective.command.run
-src/examples/agent_firm/gaps.py :: print :: 'scored:   credited ofsupported' :: output -> effective.command.run
+src/examples/agentfirm/__main__.py :: print :: 'approved: by' :: output -> effective.command.run
+src/examples/agentfirm/__main__.py :: print :: 'asked:    ' :: output -> effective.command.run
+src/examples/agentfirm/__main__.py :: print :: 'calls:    ' :: output -> effective.command.run
+src/examples/agentfirm/__main__.py :: print :: 'entry:    ' :: output -> effective.command.run
+src/examples/agentfirm/__main__.py :: print :: 'owed:     on' :: output -> effective.command.run
+src/examples/agentfirm/__main__.py :: print :: 'result:   ' :: output -> effective.command.run
+src/examples/agentfirm/__main__.py :: print :: 'told:     ' :: output -> effective.command.run
+src/examples/agentfirm/deduction_review.py :: concat :: '\n' :: a line ending on a record already serialized
+src/examples/agentfirm/deduction_review.py :: print :: 'banked runs replayed:' :: output -> effective.command.run
+src/examples/agentfirm/deduction_review.py :: print :: 'finds the entitlement:tokens spent:' :: output -> effective.command.run
+src/examples/agentfirm/deduction_review.py :: print :: 'no banked runs under' :: output -> effective.command.run
+src/examples/agentfirm/deduction_review.py :: print :: 'replayed, finds the entitlement:' :: output -> effective.command.run
+src/examples/agentfirm/gaps.py :: print :: 'result:   ' :: output -> effective.command.run
+src/examples/agentfirm/gaps.py :: print :: 'scored:   credited ofsupported' :: output -> effective.command.run
 src/examples/coder/__main__.py :: print :: '' :: output -> effective.command.run :: 4
 src/examples/coder/tools.py :: join :: '' :: prompt -> effective.channels
-src/examples/deep_research/__main__.py :: print :: '' :: output -> effective.command.run :: 4
 src/examples/deep_research/research.py :: concat :: 'sha256-' :: key -> compose_key
 src/examples/startup/__main__.py :: print :: 'calls:    overattempts' :: output -> effective.command.run
 src/examples/startup/__main__.py :: print :: 'ops:      ' :: output -> effective.command.run

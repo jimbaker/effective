@@ -4,11 +4,12 @@
 |----------|-----------------|--------------------------------------------------|
 | `fetch`  | `fetch`         | one request per page                             |
 | `search` | `BraveSearch`   | one request per query, against a request budget  |
+| `search` | `TavilySearch`  | one credit per query, against a credit budget    |
 | `search` | `HeldSearch`    | nothing: only searches already kept on disk      |
 
 A fetch comes to a `Page`, an `Unreadable` answer or no answer at all (`Unreached`), and each is an
 answer: the workflow decides what an unreadable or unreached page means. A search response is kept
-on disk under its request URL, so a query is paid for once, and `HeldSearch` replays a run's
+on disk under its request, so a query is paid for once, and `HeldSearch` replays a run's
 searches without a key.
 """
 
@@ -27,7 +28,9 @@ import httpx
 from pydantic import BaseModel
 from pydantic import Field as PydanticField
 
+from effective.cost import Usage
 from effective.domain import CallTool, DomainOp
+from effective.layers import mark_reused
 from effective.spend import TokenBudget
 
 FETCH_TOOL = "fetch"
@@ -224,6 +227,24 @@ class NotHeld(LookupError):
 class SearchRefused(RuntimeError):
     """The search API answered a request with a status other than 200."""
 
+    def __init__(self, provider: str, status: int, query: str) -> None:
+        super().__init__(provider, status, query)
+        self.provider, self.status, self.query = provider, status, query
+
+    def __str__(self) -> str:
+        return f"{self.provider} answered {self.status} for {self.query!r}"
+
+
+class ResultCount(ValueError):
+    """A search asked for a number of results its API does not return in one request."""
+
+    def __init__(self, provider: str, count: int) -> None:
+        super().__init__(provider, count)
+        self.provider, self.count = provider, count
+
+    def __str__(self) -> str:
+        return f"{self.provider} returns 1 to 20 results a request, not {self.count}"
+
 
 BRAVE = "https://api.search.brave.com/res/v1/web/search"
 
@@ -254,25 +275,19 @@ class BraveSearch:
 
     def __post_init__(self) -> None:
         if not 1 <= self.count <= 20:
-            raise ValueError(f"Brave returns 1 to 20 results a request, not {self.count}")
+            raise ResultCount("Brave", self.count)
 
     def __call__(self, op: CallTool[Any]) -> Searched:
-        answered = [self._hits(query) for query in op.args["queries"]]
-        return Searched(
-            hits=[hit for hits, _ in answered for hit in hits],
-            kept=all(kept for _, kept in answered),
-            sent=sum(not kept for _, kept in answered),
-        )
+        return _marked(op, [self._hits(query) for query in op.args["queries"]])
 
     def _hits(self, query: str) -> tuple[list[Hit], bool]:
         url = brave_url(query, self.count)
         if (body := _kept(self.raw, url)) is not None:
             return _brave_hits(query, body), True
-        self.requests.check()
-        self.requests.add(1)
+        self.requests.reserve(1)
         response = self.get(url, self.key)
         if response.status_code != 200:
-            raise SearchRefused(f"Brave answered {response.status_code} for {query!r}")
+            raise SearchRefused("Brave", response.status_code, query)
         body = response.json()
         hits = _brave_hits(query, body)
         limits = {k: v for k, v in response.headers.items() if k.lower().startswith("x-ratelimit")}
@@ -280,21 +295,117 @@ class BraveSearch:
         return hits, False
 
 
+TAVILY = "https://api.tavily.com/search"
+
+
+def tavily_body(query: str, count: int) -> dict[str, Any]:
+    """The request Tavily is sent for `query`: a basic search, which costs one credit."""
+    return {
+        "query": query,
+        "max_results": count,
+        "search_depth": "basic",
+        "include_published_date": True,
+    }
+
+
+def tavily_request(query: str, count: int) -> str:
+    """The name the response to `query` is kept under: the endpoint and its request, as JSON."""
+    return json.dumps({"endpoint": TAVILY, **tavily_body(query, count)}, sort_keys=True)
+
+
+@dataclass(frozen=True)
+class Authorization:
+    """An HTTP `Authorization` header's value: its scheme and its credentials, rendered once both
+    are decided."""
+
+    scheme: Literal["Bearer"]
+    credentials: str
+
+    def render(self) -> str:
+        return f"{self.scheme} {self.credentials}"
+
+
+def _tavily_post(body: dict[str, Any], key: str) -> httpx.Response:
+    authorization = Authorization("Bearer", key).render()
+    headers = {"Accept": "application/json", "Authorization": authorization}
+    return httpx.post(TAVILY, json=body, headers=headers, timeout=30)
+
+
+@dataclass(frozen=True)
+class TavilySearch:
+    """The `search` tool on Tavily's search API: one basic request per query, its results in
+    rank order, each with the passage Tavily drew from the page. A request is charged before it
+    is sent, and a response is kept once its results read as hits, as `BraveSearch` does; the
+    key travels in a header, so it is never part of what is kept."""
+
+    key: str
+    credits: TokenBudget
+    """Credits spent, against the plan's allowance: a basic search costs one."""
+    raw: Path
+    count: int = 10
+    post: Callable[[dict[str, Any], str], httpx.Response] = _tavily_post
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.count <= 20:
+            raise ResultCount("Tavily", self.count)
+
+    def __call__(self, op: CallTool[Any]) -> Searched:
+        return _marked(op, [self._hits(query) for query in op.args["queries"]])
+
+    def _hits(self, query: str) -> tuple[list[Hit], bool]:
+        name = tavily_request(query, self.count)
+        if (body := _kept(self.raw, name)) is not None:
+            return _tavily_hits(query, body), True
+        self.credits.reserve(1)
+        response = self.post(tavily_body(query, self.count), self.key)
+        if response.status_code != 200:
+            raise SearchRefused("Tavily", response.status_code, query)
+        body = response.json()
+        hits = _tavily_hits(query, body)
+        _keep(self.raw, name, {"request": name, **body})
+        return hits, False
+
+
+type SearchProvider = Literal["brave", "tavily"]
+
+
 @dataclass(frozen=True)
 class HeldSearch:
-    """The `search` tool answering only from Brave responses already kept, so it spends nothing
-    and needs no key."""
+    """The `search` tool answering only from one provider's responses already kept, so it spends
+    nothing and needs no key."""
 
     raw: Path
     count: int = 10
+    provider: SearchProvider = "brave"
 
     def __call__(self, op: CallTool[Any]) -> Searched:
         hits: list[Hit] = []
         for query in op.args["queries"]:
-            if (body := _kept(self.raw, brave_url(query, self.count))) is None:
+            match self.provider:
+                case "brave":
+                    name, read = brave_url(query, self.count), _brave_hits
+                case "tavily":
+                    name, read = tavily_request(query, self.count), _tavily_hits
+                case unreachable:
+                    assert_never(unreachable)
+            if (body := _kept(self.raw, name)) is None:
                 raise NotHeld(f"no search is kept for {query!r}")
-            hits += _brave_hits(query, body)
-        return Searched(hits=hits, kept=True)
+            hits += read(query, body)
+        return _marked(op, [(hits, True)])
+
+
+def _marked(op: CallTool[Any], answered: list[tuple[list[Hit], bool]]) -> Searched:
+    """The answer to the search `op`: each query's hits, and whether they were read from disk. It
+    is marked reused when every query was answered from disk, since the run then spent nothing
+    on it."""
+    searched = Searched(
+        hits=[hit for hits, _ in answered for hit in hits],
+        kept=all(kept for _, kept in answered),
+        sent=sum(not kept for _, kept in answered),
+    )
+    if searched.kept:
+        mark_reused(op, Usage())
+    return searched
 
 
 def _file(raw: Path, url: str) -> Path:
@@ -324,4 +435,17 @@ def _brave_hits(query: str, body: dict[str, Any]) -> list[Hit]:
             age=r.get("page_age", "")[:10] or r.get("age", ""),
         )
         for r in results
+    ]
+
+
+def _tavily_hits(query: str, body: dict[str, Any]) -> list[Hit]:
+    return [
+        Hit(
+            query=query,
+            title=r["title"],
+            url=r["url"],
+            description=r.get("content") or "",
+            age=(r.get("published_date") or "")[:10],
+        )
+        for r in body.get("results", [])
     ]

@@ -10,7 +10,7 @@ import json
 import os
 import tempfile
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, assert_never
 
@@ -21,7 +21,7 @@ except ImportError as missing:
         "effective.interpreters.jev needs the judge extra: effective[judge]"
     ) from missing
 
-from effective.cost import Usage
+from effective.cost import Usage, billed
 from effective.domain import (
     Answers,
     ChoiceAnswer,
@@ -112,15 +112,18 @@ class Jev:
     budget: TokenBudget
     cache: Path | None = None
     model: str = MODEL
+    estimate: int = field(kw_only=True)
+    """Tokens reserved on `budget` while a call runs, corrected to its spend when it returns, so
+    calls running at once hold the cap to within their spend past their estimates."""
 
     def __call__(self, op: Judge[Any]) -> tuple[Answers, Usage]:
         kept = self._kept(op)
         if kept is not None and (answers := _read(kept)) is not None:
             return answers, Usage()
-        answers, tokens = self._ask(op)
+        answers, usage = self._ask(op)
         if kept is not None:
-            _keep(kept, {"answers": answers.model_dump(), "input_tokens": tokens})
-        return answers, Usage(prompt_tokens=tokens, cost=tokens * INPUT_PER_MTOK / 1e6)
+            _keep(kept, {"answers": answers.model_dump(), "input_tokens": usage.prompt_tokens})
+        return answers, usage
 
     def _kept(self, op: Judge[Any]) -> Path | None:
         if self.cache is None:
@@ -130,13 +133,24 @@ class Jev:
         digest = hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest()
         return (self.cache / digest).with_suffix(".json")
 
-    def _ask(self, op: Judge[Any]) -> tuple[Answers, int]:
-        self.budget.check()
+    def _ask(self, op: Judge[Any]) -> tuple[Answers, Usage]:
+        """Jev's answers to `op` and what they cost. A judgment with no questions has no answers
+        and asks nothing. A reply that reports no input tokens keeps the estimate on the cap and
+        reports no usage, since nothing was measured."""
+        if not op.questions:
+            return Answers({}), Usage()
         questions = {name: _question(q) for name, q in op.questions.items()}
+        reserved = self.budget.reserve(self.estimate)
         response = self._system_one(op.state, questions)
-        tokens = response.usage.input_tokens or 0
-        self.budget.add(tokens)
-        return Answers({name: _answer(a) for name, a in response.answers.items()}), tokens
+        tokens = response.usage.input_tokens
+        usage = (
+            Usage()
+            if tokens is None
+            else Usage(prompt_tokens=tokens, cost=tokens * INPUT_PER_MTOK / 1e6)
+        )
+        with billed(usage):
+            reserved.settle(self.estimate if tokens is None else tokens)
+        return Answers({name: _answer(a) for name, a in response.answers.items()}), usage
 
     def _system_one(
         self, state: dict[str, Any], questions: dict[str, jev.Choice | jev.Noul | jev.Score]

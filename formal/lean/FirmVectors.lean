@@ -2,14 +2,14 @@ import AgentFirm
 
 /-!
 Emit the agent firm's models' answers on a fixed set of inputs as JSON, which the Python tests run
-against `examples.agent_firm`:
+against `examples.agentfirm`:
 
     lake exe firm_vectors > ../firm_vectors.json   (`just formal-vectors`)
 
 | part          | the model                          | the code it is checked against                     |
 |---------------|------------------------------------|----------------------------------------------------|
-| `entitlement` | `Entitlement.entitlement`, `lines` | `examples.agent_firm.sla.contract.entitlement`     |
-| `cap`         | `Cap.credits`, gated or not        | `examples.agent_firm.sla.claim.admitted`, behind `positive` or not |
+| `entitlement` | `Entitlement.entitlement`, `lines` | `examples.agentfirm.sla.contract.entitlement`     |
+| `cap`         | `Cap.credits`, gated or not        | `examples.agentfirm.sla.claim.admitted`, behind `positive` or not |
 
 The inputs include the paper's contract and others, so a row checks the code on terms the paper
 never states.

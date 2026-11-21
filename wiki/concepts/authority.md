@@ -67,7 +67,7 @@ a credit and a plan nobody approved run nothing ([concepts/agent-firm](agent-fir
 |---|---|
 | the fold, its unit, dominance and order-free kind | `tests/test_govern.py`, `tests/test_govern_conformance.py`, `formal/lean/Effective/Govern.lean` |
 | an ordinary answer cannot settle an authority park, and a ruling records who ruled | `tests/test_authority_rulings.py` |
-| a ruling on another effect is refused before the policy reads it | `tests/test_govern.py`, `tests/test_agent_firm_binding.py` |
+| a ruling on another effect is refused before the policy reads it | `tests/test_govern.py`, `tests/test_agentfirm_binding.py` |
 
 ## Not built: attenuation and conservation
 

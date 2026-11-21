@@ -76,6 +76,9 @@ DESIGNATED: frozenset[tuple[str, str]] = frozenset(
         # the judgment processor: `battery` has decided which hole and which element before these
         # render a question's name, its instructions, and a state path in the context
         ("src/effective/judgment.py", "_element"),
+        # an HTTP Authorization header: its scheme is a closed choice and its credentials one
+        # value, so the header is decided before these bytes are composed
+        ("src/effective/interpreters/web.py", "Authorization.render"),
         ("src/effective/judgment.py", "_element_instructions"),
         ("src/effective/judgment.py", "_cited"),
         # the markdown processor: every cell is rendered and escaped before a row joins them, a

@@ -12,11 +12,13 @@ from math import ceil
 from pathlib import Path
 
 import pytest
+from cyclopts.exceptions import CycloptsError
 from pydantic import BaseModel
 
 from effective.api import Effect, sleep_until
 from effective.channels import DATA_MARK
 from effective.judgment import NO_MATCH
+from examples.startup import __main__ as startup_command
 from examples.startup import incident, launch, voice
 from examples.startup.asking import REPAIRS
 from examples.startup.engine import World, run
@@ -297,3 +299,15 @@ def test_an_empty_corpus_is_an_empty_radar():
     ran = run(SCENARIOS["voice"].program, world)
     assert ran.result == {"themes": {}, "settled": True, "routed": {}}
     assert world.calls["llm"] == 0
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_the_command_runs_each_scenario_by_its_name(name):
+    _, bound, *_ = startup_command.app.parse_args([name])
+    assert bound.args == (name,)
+
+
+@pytest.mark.parametrize("argv", [["--scenario", "incident"], ["unknown"], []])
+def test_the_command_refuses_anything_but_one_scenario_s_name(argv):
+    with pytest.raises((CycloptsError, SystemExit)):
+        startup_command.app.parse_args(argv, exit_on_error=False, print_error=False)
