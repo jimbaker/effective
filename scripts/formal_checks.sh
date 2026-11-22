@@ -37,13 +37,11 @@ FORMAL_CHECKS=(
     "verify govern_park.qnt --temporal=liveness --max-steps=10 --backend=tlc"
     # A bounded wait in a gather branch answers as the reference does, on both engines, and the
     # clock ends every wait. TLC enumerates the whole graph, so each verdict is unbounded.
-    "verify branch_bounded_wait.qnt --main=absurd --invariant=safe --backend=tlc"
-    "verify branch_bounded_wait.qnt --main=sqlite --invariant=safe --backend=tlc"
-    "verify branch_bounded_wait.qnt --main=absurd --temporal=answersEveryWait --backend=tlc"
-    "verify branch_bounded_wait.qnt --main=sqlite --temporal=answersEveryWait --backend=tlc"
+    "verify branch_bounded_wait.qnt --main=branch_bounded_wait --invariant=safe --backend=tlc"
+    "verify branch_bounded_wait.qnt --main=branch_bounded_wait --temporal=answersEveryWait --backend=tlc"
     # A branch decides a deadline already past itself, so the barrier never parks on one: the
-    # reference's extra claim for such a wait is spared inside a gather.
-    "verify branch_bounded_wait.qnt --main=absurd --invariant=neverSuspendsPastDeadline --backend=tlc"
+    # engines' extra claim for such a wait is spared inside a gather.
+    "verify branch_bounded_wait.qnt --main=branch_bounded_wait --invariant=neverSuspendsPastDeadline --backend=tlc"
     # Race and quorum: the choice, the flag and one global crash. TLC enumerates the
     # whole graph, so each verdict is unbounded.
     "verify race.qnt --main=race_all --invariant=safe --max-steps=40 --backend=tlc"
@@ -89,11 +87,11 @@ FORMAL_CHECKS=(
 # | a strongest reading   | a property a document could be read to claim, and the run that   |
 # |                       | breaks it                                                        |
 FORMAL_EXPECT_VIOLATION=(
-    "branch_bounded_wait.qnt|--main=absurd --invariant=neverTimerWoke --backend=tlc|a deadline wakes a parked run"
-    "branch_bounded_wait.qnt|--main=absurd --invariant=neverLateEvent --backend=tlc|an event lands after its deadline"
-    "branch_bounded_wait.qnt|--main=absurd --invariant=neverArrived --backend=tlc|a branch's wait arrives"
-    "branch_bounded_wait.qnt|--main=absurd --invariant=neverExpired --backend=tlc|a branch's wait expires"
-    "branch_bounded_wait.qnt|--main=absurd --invariant=neverDone --backend=tlc|a round answers every wait"
+    "branch_bounded_wait.qnt|--main=branch_bounded_wait --invariant=neverTimerWoke --backend=tlc|a deadline wakes a parked run"
+    "branch_bounded_wait.qnt|--main=branch_bounded_wait --invariant=neverLateEvent --backend=tlc|an event lands after its deadline"
+    "branch_bounded_wait.qnt|--main=branch_bounded_wait --invariant=neverArrived --backend=tlc|a branch's wait arrives"
+    "branch_bounded_wait.qnt|--main=branch_bounded_wait --invariant=neverExpired --backend=tlc|a branch's wait expires"
+    "branch_bounded_wait.qnt|--main=branch_bounded_wait --invariant=neverDone --backend=tlc|a round answers every wait"
     "sla_cap.qnt|--main=sla_cap_paper --invariant=neverStale --backend=tlc|a claim finds its revision held and retries"
     "sla_cap.qnt|--main=sla_cap_paper --invariant=neverBothDone --backend=tlc|both claims run to an end"
     "sla_cap.qnt|--main=sla_cap_seven --invariant=neverStale --backend=tlc|a claim on another entitlement retries"
@@ -166,12 +164,10 @@ FORMAL_TEETH=(
     # The run holds one wake: re-armed in branch order, a sibling's next wait parks over the
     # deadline's wake, and a late event answers a wait its timer ended. Found once a branch waits
     # twice, as the review's reproduction did (tests/test_conformance.py).
-    "branch_bounded_wait.qnt|wokenFirst: bool = true|wokenFirst: bool = false|--main=absurd --invariant=timerWakeExpires --backend=tlc|a sibling's park must not overwrite a deadline's wake"
-    "branch_bounded_wait.qnt|wokenFirst: bool = true|wokenFirst: bool = false|--main=sqlite --invariant=timerWakeExpires --backend=tlc|a sibling's park must not overwrite a deadline's wake on SQLite"
-    "branch_bounded_wait.qnt|branchPeeks: bool = false|branchPeeks: bool = true|--main=absurd --invariant=timerWakeExpires --backend=tlc|a branch that decides from the store answers a timed-out wait with a late event"
-    "branch_bounded_wait.qnt|wakeGuard: bool = true|wakeGuard: bool = false|--main=absurd --invariant=timerWakeExpires --backend=tlc|a branch that decides a wait its own deadline woke answers it with a late event"
-    "branch_bounded_wait.qnt|wakeGuard: bool = true|wakeGuard: bool = false|--main=sqlite --invariant=timerWakeExpires --backend=tlc|a branch that decides a wait its own deadline woke answers it with a late event on SQLite"
-    "branch_bounded_wait.qnt|plainRearm: bool = false|plainRearm: bool = true|--main=absurd --temporal=answersEveryWait --backend=tlc|a re-arm without its deadline leaves a wait no event answers parked for good"
+    "branch_bounded_wait.qnt|wokenFirst: bool = true|wokenFirst: bool = false|--main=branch_bounded_wait --invariant=timerWakeExpires --backend=tlc|a sibling's park must not overwrite a deadline's wake"
+    "branch_bounded_wait.qnt|branchPeeks: bool = false|branchPeeks: bool = true|--main=branch_bounded_wait --invariant=timerWakeExpires --backend=tlc|a branch that decides from the store answers a timed-out wait with a late event"
+    "branch_bounded_wait.qnt|wakeGuard: bool = true|wakeGuard: bool = false|--main=branch_bounded_wait --invariant=timerWakeExpires --backend=tlc|a branch that decides a wait its own deadline woke answers it with a late event"
+    "branch_bounded_wait.qnt|plainRearm: bool = false|plainRearm: bool = true|--main=branch_bounded_wait --temporal=answersEveryWait --backend=tlc|a re-arm without its deadline leaves a wait no event answers parked for good"
     # Without the claim on a credit's revision, two claims post above the entitlement: the
     # counterexample `formal/quint/sla_cap_unguarded.trace.txt` holds, replayed on the code by
     # tests/test_agentfirm_cap_schedules.py.

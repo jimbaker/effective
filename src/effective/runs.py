@@ -18,14 +18,12 @@ and `enqueue_at` on the other table, and `_state` refused `pending`, the ordinar
 every Absurd task.
 
 Writing it is open work, and what makes it a task rather than a patch is not the
-column names. `r_{queue}.failure_reason` is **jsonb** where SQLite's `tasks.failure` is
-`repr(exc)`, so `failure` would carry a different shape depending on which engine answered, which
-is the divergence this type exists to hide. And Absurd spells a timed sleep and an event park with
-one word, `sleeping`, so telling PARKED from READY needs the run-table join and a `wake_event`
-discriminator rather than a state lookup. Both are rulings about the shared vocabulary.
+column names. Absurd spells a timed sleep and an event park with one word, `sleeping`, so telling
+PARKED from READY needs the run-table join and a `wake_event` discriminator rather than a state
+lookup, which is a ruling about the shared vocabulary. The failure needs none: both engines keep
+the SDK's record of a failed run, and `failure` is its text either way.
 """
 
-import json
 import sqlite3
 from dataclasses import dataclass
 from enum import StrEnum
@@ -33,13 +31,13 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from effective.engines.sqlite import connect
+from effective.engines.sqlite import connect, read_json, stored_failure
 
 
 class RunState(StrEnum):
     """What a run is doing, in the vocabulary an engine's own word is read into.
 
-    Five, and the split that matters is `PARKED` against `READY`: a parked run is waiting on
+    Six, and the split that matters is `PARKED` against `READY`: a parked run is waiting on
     somebody, and a ready one is waiting on a drain. Those are different obligations and a surface
     that showed one word for both would tell a reader to sit still when the answer was to run a
     process."""
@@ -49,6 +47,7 @@ class RunState(StrEnum):
     PARKED = "parked"
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
     @property
     def live(self) -> bool:
@@ -88,6 +87,7 @@ _SQLITE_STATES = {
     "sleeping": RunState.PARKED,
     "completed": RunState.COMPLETED,
     "failed": RunState.FAILED,
+    "cancelled": RunState.CANCELLED,
 }
 """This engine's words, mapped. A word not in here is a divergence rather than a default — see
 `_state`, which refuses instead of guessing."""
@@ -146,9 +146,9 @@ def read_sqlite_runs_conn(conn: sqlite3.Connection) -> tuple[RunStatus, ...]:
             task_name=name,
             state=_state(state),
             raw_state=state,
-            failure=failure,
+            failure=None if failure is None else stored_failure(failure).text,
             waiting_on=waiting_event,
-            params=json.loads(params) if params else None,
+            params=read_json(params) if params else None,
         )
         for task_id, name, state, failure, waiting_event, params in conn.execute(_SQLITE_RUNS)
     )

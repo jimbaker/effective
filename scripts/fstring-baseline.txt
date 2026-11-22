@@ -99,8 +99,8 @@ src/effective/api.py :: 'questions  != fields ' :: raise -> structured exception
 src/effective/bridge_absurd.py :: 'c_' :: text :: 3
 src/effective/bridge_absurd.py :: 'checkpoints  and  of task  share (attempt, updated_at)= in absurd., which has no ordinal — their commit order is unrecoverable, and  would be silently wrong. Is `absurd.fake_now` set?' :: raise -> structured exception
 src/effective/bridge_absurd.py :: 'e_' :: text
-src/effective/bridge_absurd.py :: 'r_' :: text :: 2
-src/effective/bridge_absurd.py :: 't_' :: text :: 2
+src/effective/bridge_absurd.py :: 'r_' :: text
+src/effective/bridge_absurd.py :: 't_' :: text
 src/effective/budget.py :: '%' :: text
 src/effective/budget.py :: "MeasuredBudget: per_generation= exceeds overall=, so it can never bind — the run's cap trips first, every time. That reads like a limit and is a no-op; drop it, or raise `overall`." :: raise -> structured exception
 src/effective/cache.py :: ' is not a container' :: raise -> structured exception
@@ -229,8 +229,6 @@ src/effective/engines/sqlite.py :: 'a task runs at least once; max_attempts was 
 src/effective/engines/sqlite.py :: 'no task ' :: raise -> structured exception
 src/effective/engines/sqlite.py :: 'no task  in this store to read an attempt from' :: raise -> structured exception
 src/effective/engines/sqlite.py :: 'no task  in this store to read params from' :: raise -> structured exception
-src/effective/engines/sqlite.py :: 'task  is no longer running as attempt , so  was not settled' :: raise -> structured exception
-src/effective/engines/sqlite.py :: 'task  is no longer running as attempt , so its checkpoint  was not written' :: raise -> structured exception
 src/effective/envelope.py :: '""' :: prompt -> channels; needs a ruling: `Envelope.instructions` is a Protocol returning str, spliced by two benches
 src/effective/envelope.py :: 'Respond in labeled sections, each opened by its marker on its own line, exactly in this shape:\n\n\n[[ ##  ## ]]\n\nWrite each value as plain text on the lines after its marker — no quoting or escaping, multi-line values are fine. Omit a section that does not apply this turn. Always end with the [[ ##  ## ]] marker.' :: prompt -> channels; needs a ruling: `Envelope.instructions` is a Protocol returning str, spliced by two benches
 src/effective/envelope.py :: 'Respond with a single JSON object containing exactly these keys: . Use null for keys that do not apply this turn.' :: prompt -> channels; needs a ruling: `Envelope.instructions` is a Protocol returning str, spliced by two benches

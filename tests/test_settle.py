@@ -17,6 +17,7 @@ from effective.keys import Key, gather_prefix, race_choice
 from effective.steering import SteeringCtx
 
 CHOICE = race_choice(0)
+AFTER = Key.parse(placed_step("after", "tool"))
 
 
 def _settles(params: Any, ctx: Any) -> dict[str, Any]:
@@ -26,7 +27,8 @@ def _settles(params: Any, ctx: Any) -> dict[str, Any]:
     second = ctx.settle(CHOICE, {"winners": [1]})
     branch = _PrefixedCtx(ctx, gather_prefix(0, 1))
     framed = branch.settle(CHOICE, {"winners": [2]})
-    counted = ctx.step(Key.parse(placed_step("after", "tool")), lambda: "ran")
+    ahead = ctx.peek_step(AFTER)
+    counted = ctx.step(AFTER, lambda: "ran")
     return {
         "before": list(before),
         "first": first,
@@ -34,17 +36,19 @@ def _settles(params: Any, ctx: Any) -> dict[str, Any]:
         "after": list(ctx.peek_step(CHOICE)),
         "framed": framed,
         "framed_at": list(ctx.peek_step(Key.parse(gather_prefix(0, 1) + CHOICE.stored()))),
+        "ahead": list(ahead),
         "counted": counted,
     }
 
 
-@pytest.mark.parametrize("deployed", [False, True], ids=["concurrent-ctx", "deployed-ctx"])
-def test_the_first_value_settled_stands(backend, deployed):
+def test_the_first_value_settled_stands(backend):
     """Reddens if a second settle overwrites the first, if a peek counts an occurrence (the step
-    after it would read as `#2` and miss), or if a frame's settle lands outside its frame."""
+    of the name it peeked would record as `#2`), or if a frame's settle lands outside its
+    frame."""
     name = private("settles")
-    backend.register_body(name, _settles, deployed=deployed)
-    snapshot = backend.run_until_result(backend.spawn(name, str(uuid4()), max_attempts=1))
+    backend.register_body(name, _settles)
+    task = backend.spawn(name, str(uuid4()), max_attempts=1)
+    snapshot = backend.run_until_result(task)
     assert snapshot is not None
     assert snapshot.state == "completed", snapshot
     assert snapshot.result == {
@@ -54,12 +58,13 @@ def test_the_first_value_settled_stands(backend, deployed):
         "after": [True, {"winners": [0]}],
         "framed": {"winners": [2]},
         "framed_at": [True, {"winners": [2]}],
+        "ahead": [False, None],
         "counted": "ran",
     }
+    assert AFTER.stored() in backend.checkpoint_keys(task)
 
 
-@pytest.mark.parametrize("deployed", [False, True], ids=["concurrent-ctx", "deployed-ctx"])
-def test_a_retry_reads_the_value_its_crashed_attempt_settled(backend, deployed):
+def test_a_retry_reads_the_value_its_crashed_attempt_settled(backend):
     """Reddens if a settled checkpoint is attempt-local: the second attempt settles a different
     value and must be handed the first attempt's."""
     name = private("resettles")
@@ -71,7 +76,7 @@ def test_a_retry_reads_the_value_its_crashed_attempt_settled(backend, deployed):
             raise RuntimeError("the worker dies after settling")
         return "ok"
 
-    backend.register_body(name, body, deployed=deployed)
+    backend.register_body(name, body)
     snapshot = backend.run_until_result(backend.spawn(name, str(uuid4()), max_attempts=2))
     assert snapshot is not None
     assert snapshot.state == "completed", snapshot
@@ -81,7 +86,7 @@ def test_a_retry_reads_the_value_its_crashed_attempt_settled(backend, deployed):
 def test_a_stale_claim_settles_nothing_and_reads_what_is_there(tmp_path, monkeypatch):
     """SQLite's fence on `settle`: a claim the task has moved past raises when the name is
     unsettled, and is handed the settled value when it is not, as a read on Absurd would be."""
-    monkeypatch.setattr(sqlite, "CLAIM_LEASE_SECONDS", 0.0)
+    monkeypatch.setattr(sqlite, "CLAIM_TIMEOUT_SECONDS", 0)
     path = str(tmp_path / "settle.db")
     stale, fresh = SqliteApp(path), SqliteApp(path)
     outcomes: list[Any] = []
@@ -127,8 +132,7 @@ def test_a_fork_refuses_to_settle(wrapper):
     app.close()
 
 
-@pytest.mark.parametrize("deployed", [False, True], ids=["concurrent-ctx", "deployed-ctx"])
-def test_a_step_forwarded_again_lands_at_its_name_and_a_completed_one_is_served(backend, deployed):
+def test_a_step_forwarded_again_lands_at_its_name_and_a_completed_one_is_served(backend):
     """A step that raised is forwarded again at the same name, and a step forwarded after it
     completed is served its value: one checkpoint, at exactly the name handed down."""
     name, calls = private("forwarded"), list[str]()
@@ -148,7 +152,7 @@ def test_a_step_forwarded_again_lands_at_its_name_and_a_completed_one_is_served(
             ctx.step(op, thunk("raises"))
         return [ctx.step(op, thunk("first")), ctx.step(op, thunk("again"))]
 
-    backend.register_body(name, body, deployed=deployed)
+    backend.register_body(name, body)
     task_id = backend.spawn(name, str(uuid4()))
     snapshot = backend.run_until_result(task_id)
     assert snapshot is not None
@@ -158,10 +162,7 @@ def test_a_step_forwarded_again_lands_at_its_name_and_a_completed_one_is_served(
     assert backend.checkpoint_keys(task_id) == ["step;tool:a#2"]
 
 
-@pytest.mark.parametrize("deployed", [False, True], ids=["concurrent-ctx", "deployed-ctx"])
-def test_a_completed_step_serves_its_checkpoint_after_a_caller_changes_its_value(
-    backend, deployed
-):
+def test_a_completed_step_serves_its_checkpoint_after_a_caller_changes_its_value(backend):
     """A value handed back to a caller is the caller's: changing it, top level or nested,
     changes nothing a later forward of the step is served."""
     name = private("detached")
@@ -172,15 +173,14 @@ def test_a_completed_step_serves_its_checkpoint_after_a_caller_changes_its_value
         first["v"], first["nested"]["w"] = 999, 999
         return [ctx.step(op, lambda: {"v": 0}), ctx.peek_step(op)[1]]
 
-    backend.register_body(name, body, deployed=deployed)
+    backend.register_body(name, body)
     snapshot = backend.run_until_result(backend.spawn(name, str(uuid4())))
     assert snapshot is not None
     assert snapshot.state == "completed", snapshot
     assert snapshot.result == [{"v": 1, "nested": {"w": 2}}] * 2
 
 
-@pytest.mark.parametrize("deployed", [False, True], ids=["concurrent-ctx", "deployed-ctx"])
-def test_a_step_value_with_no_json_form_is_refused_with_nothing_written(backend, deployed):
+def test_a_step_value_with_no_json_form_is_refused_with_nothing_written(backend):
     name = private("unencodable")
     op = Key.parse("step;tool:a")
 
@@ -189,15 +189,14 @@ def test_a_step_value_with_no_json_form_is_refused_with_nothing_written(backend,
             ctx.step(op, lambda: {"v": object()})
         return list(ctx.peek_step(op))
 
-    backend.register_body(name, body, deployed=deployed)
+    backend.register_body(name, body)
     snapshot = backend.run_until_result(backend.spawn(name, str(uuid4())))
     assert snapshot is not None
     assert snapshot.state == "completed", snapshot
     assert snapshot.result == [False, None]
 
 
-@pytest.mark.parametrize("deployed", [False, True], ids=["concurrent-ctx", "deployed-ctx"])
-def test_a_step_lands_under_the_name_it_is_handed(backend, deployed):
+def test_a_step_lands_under_the_name_it_is_handed(backend):
     """Reddens if a checkpoint is written under any name but the one handed down, at either
     occurrence, in a frame or out of one, or if a retry's hit runs the thunk."""
     name, seen, calls = private("lands"), list[Any](), list[str]()
@@ -227,7 +226,7 @@ def test_a_step_lands_under_the_name_it_is_handed(backend, deployed):
             raise RuntimeError("the worker dies after its steps")
         return {"handed": handed, "landed": [list(peeked) for peeked in landed]}
 
-    backend.register_body(name, body, deployed=deployed)
+    backend.register_body(name, body)
     snapshot = backend.run_until_result(backend.spawn(name, str(uuid4()), max_attempts=2))
     assert snapshot is not None
     assert snapshot.state == "completed", snapshot

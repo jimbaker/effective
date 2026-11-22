@@ -120,7 +120,7 @@ def _fork_of_an_approved_run(backend, own: Governance | None, policy: str = "app
                 ledger.close()
 
     fork = f"fork-{token}"
-    backend.register_body(fork, forked, deployed=True)
+    backend.register_body(fork, forked)
     return fork, child_run, effect
 
 
@@ -271,7 +271,7 @@ def test_a_fork_of_an_ungoverned_run_is_ungoverned_whoever_spawned_it(in_process
         )
 
     fork = f"fork-{token}"
-    in_process.register_body(fork, forked, deployed=True)
+    in_process.register_body(fork, forked)
     pinned = {GOVERNANCE_PARAM: OFFICE.model_dump(mode="json")}
     fork_id = in_process.spawn(fork, child_run, params=pinned)
     snap = in_process.run_until_result(fork_id)
@@ -415,7 +415,7 @@ def test_a_forks_tail_checks_an_approval_given_in_a_gather_branch(in_process, re
             base_params=in_process.params(base_task),
         )
 
-    in_process.register_body(f"fork-{token}", forked, deployed=True)
+    in_process.register_body(f"fork-{token}", forked)
     fork = in_process.spawn(f"fork-{token}", child_run)
     in_process.run_until_result(fork)
     park = _approve_its_park(in_process, fork, effects)  # the same write-off binds the same effect
@@ -477,7 +477,7 @@ def test_a_fork_past_an_approval_replays_its_bases_check(in_process):
             transplanted=frozenset({park}),
         )
 
-    in_process.register_body(f"fork-{token}", forked, deployed=True)
+    in_process.register_body(f"fork-{token}", forked)
     fork = in_process.spawn(f"fork-{token}", child_run)
     snap = in_process.run_until_result(fork)
     assert (snap.state, snap.result) == ("completed", "written off"), snap

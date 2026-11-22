@@ -55,11 +55,17 @@ os.environ["EFFECTIVE_TRACK_CONNECTIONS"] = "1"
 from effective.config import configured
 from effective.engines.sqlite import SqliteApp, unclosed_connections
 
-_DEFAULT_DSN = "postgresql://effective:effective@localhost:5432/effective"
+_DEFAULT_DSN = (
+    f"postgresql://effective:effective@localhost:{os.environ.get('PGTEST_PORT', '5432')}/effective"
+)
+"""The test Postgres `just pgt-up` starts, on `PGTEST_PORT` as the justfile's `PG_URL` reads it.
+Published to the environment when unset, so every module that reads `DATABASE_URL` at import
+finds the same database a `just` recipe would hand it."""
+os.environ.setdefault("DATABASE_URL", _DEFAULT_DSN)
 
 # Read BEFORE the per-worker rewrite below: the template, the admin connection and every worker
 # database are all named relative to the database the run was pointed at.
-_BASE_DSN = os.environ.get("DATABASE_URL", _DEFAULT_DSN)
+_BASE_DSN = os.environ["DATABASE_URL"]
 
 
 def _dbname(dsn: str) -> str:
@@ -105,7 +111,7 @@ if _WORKER:
     _require_url_dsn(_BASE_DSN)
     os.environ["DATABASE_URL"] = _named(_BASE_DSN, f"{_dbname(_BASE_DSN)}_{_WORKER}")
 
-DSN = os.environ.get("DATABASE_URL", _DEFAULT_DSN)
+DSN = os.environ["DATABASE_URL"]
 
 TEMPLATE = f"{_dbname(_BASE_DSN)}_template"
 """The prepared database the worker copies are made from — built by `scripts/pgtest_up.sh` (and
@@ -453,29 +459,34 @@ def _distributing(config) -> bool:
     return config.getoption("dist") != "no" and bool(config.getoption("tx"))
 
 
-def _require_pg_if_asked() -> None:
-    """`EFFECTIVE_REQUIRE_PG=1` turns every Postgres skip into a refusal to start.
+def _require_pg() -> None:
+    """Refuse to start a session that cannot reach Postgres, unless `EFFECTIVE_SKIP_PG=1`.
 
-    A lane that skips its own subject reports success for a run that never happened:
-    `just pgt-test` exits 0 both against the container and with nothing listening, so
-    counting skips afterwards measures the wrong thing: the claim is *the Absurd arm
-    executed*, and a skip count moves whenever the authority census grows a row. This
-    asserts the claim itself, once, before collection.
+    Absurd on Postgres is the reference engine, and a run that skips it reports success for
+    tests that never ran, and with the container down `just check` exited 0 that way. So a
+    session needs Postgres by default, and the override is the
+    user's to give, for the rare run that must go without (`just test-fast`, CI's `check` job,
+    whose `durable` job runs the whole suite against Postgres). The override permits an
+    unreachable database; with one up, the Postgres tests still run.
+
+    Checked once, by the controller or a serial run, against the database the run was pointed
+    at. A worker's own copy is made in `pytest_sessionstart`, after this, so a worker that
+    xdist starts as a replacement must not be refused for lacking it yet.
 
     Six functions in this tree answer "is Postgres ready" (`_conformance.pg_ready`,
     `_durable.pg_ready`, and four private spellings), so a per-guard check would be a
     domain enumerated as spellings of one referent. The session is the one place that is
     upstream of all six.
     """
-    if os.environ.get("EFFECTIVE_REQUIRE_PG") not in ("1", "true", "yes"):
+    if os.environ.get("EFFECTIVE_SKIP_PG") == "1":
         return
-    from _durable import DSN, pg_ready
+    import _durable
 
-    if not pg_ready():
+    if not _durable.pg_ready():
         raise pytest.UsageError(
-            f"EFFECTIVE_REQUIRE_PG is set and {DSN.rsplit('@', 1)[-1]} has no reachable "
-            "Postgres with the Absurd schema and the ledger. Run `just pgt-up`, or unset "
-            "the variable to let the durable tests skip."
+            f"{_durable.DSN.rsplit('@', 1)[-1]} has no reachable Postgres with the Absurd schema "
+            "and the ledger. Run `just pgt-up`. Skipping the Postgres tests is an override for "
+            "the user to give (`EFFECTIVE_SKIP_PG=1`)."
         )
 
 
@@ -547,7 +558,8 @@ def pytest_configure(config) -> None:
     self-heal in `pytest_sessionstart` — the list is not complete, because a worker that dies is
     replaced by one with a HIGHER id than any name here."""
     global _LOCK_CONN
-    _require_pg_if_asked()
+    if not hasattr(config, "workerinput") and not (config.option.help or config.option.version):
+        _require_pg()
     if hasattr(config, "workerinput") or not _distributing(config):
         return  # a worker, or a serial run: the shared database, reset at session start as before
 

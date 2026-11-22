@@ -28,7 +28,6 @@ should be is an open decision rather than a `kind=` parameter.
 Engine differences the record carries rather than papers over are in `ParkedTask`.
 """
 
-import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -39,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from effective.engines import wall_clock
-from effective.engines.sqlite import SqliteApp, connect
+from effective.engines.sqlite import SqliteApp, connect, read_json
 from effective.govern import revocation_of
 from effective.graph.view import PARKED
 from effective.keys import Key, Segment, compose_key
@@ -203,7 +202,7 @@ def read_sqlite_parked_conn(
             task_id=task_id,
             task_name=task_name,
             wake_event=waiting_event,
-            params=json.loads(params),
+            params=read_json(params),
             state=PARKED,  # normalized: this engine's own word is 'waiting'
             parked_since=None,  # this engine records none; see ParkedTask.parked_since
         )
@@ -238,6 +237,10 @@ def read_absurd_parked(
     carries, so no consumer has to branch on which engine answered).
     The run's state is the authority, not the task's: `t.state` is set `'sleeping'` alongside it,
     but the run row is where the wake registration lives.
+
+    `r.available_at > absurd.current_time()` is the deadline still ahead, as on SQLite: a wait
+    with no deadline is available at `infinity`, and one whose deadline has passed answers
+    `Expired` on its next claim whatever is emitted, so it is nobody's to answer.
     """
     r_tbl, t_tbl = f"r_{queue}", f"t_{queue}"
     rows = conn.execute(
@@ -245,6 +248,7 @@ def read_absurd_parked(
         t"FROM absurd.{r_tbl:i} r "
         t"JOIN absurd.{t_tbl:i} t ON t.last_attempt_run = r.run_id "
         t"WHERE r.state = 'sleeping' AND r.wake_event IS NOT NULL "
+        t"  AND r.available_at > absurd.current_time() "
         t"ORDER BY r.started_at, t.task_id"
     ).fetchall()
     return tuple(
@@ -293,14 +297,12 @@ def answer(app: SqliteApp | AbsurdEngine, park: ParkedTask, payload: Any, *, by:
     discarded, not applied. A surface that must know whether ITS answer settled the park has to
     read the park back, not trust this return value.
 
-    **The reach differs by engine, and it is the name that has to carry the difference.** On
-    SQLite delivery is addressed, so this settles exactly the task named. On Absurd it is
-    broadcast: this settles EVERY task registered on `park.wake_event` in the queue, and the event
-    stays set, satisfying any later await on that name too (both measured,
-    `tests/test_conformance.py`). One answer settling one occurrence therefore rests on the NAME
-    carrying enough coordinates, which is what the generation coordinate on `depth-grant:`,
-    `govern:` and `approve:` is for, and why two hand-spawned tasks sharing a `run_id` alias by
-    design (`tests/test_grant_aliasing.py`).
+    **The reach is the name's.** Delivery is broadcast on both engines: this settles EVERY task
+    registered on `park.wake_event` in the queue, and the event stays set, satisfying any later
+    await on that name too (measured on both, `tests/test_conformance.py`). One answer settling
+    one occurrence therefore rests on the NAME carrying enough coordinates, which is what the
+    generation coordinate on `depth-grant:`, `govern:` and `approve:` is for, and why two
+    hand-spawned tasks sharing a `run_id` alias by design (`tests/test_grant_aliasing.py`).
 
     **An authority park takes a ruling.** A park in a reserved namespace receives the payload as
     an `AuthorityRuling` by `by`; any other park receives the payload as it stands.
@@ -314,8 +316,8 @@ def answer(app: SqliteApp | AbsurdEngine, park: ParkedTask, payload: Any, *, by:
 def revoke(app: SqliteApp | AbsurdEngine, park: ParkedTask, *, by: Segment, reason: str) -> Key:
     """Revoke the approval given, or still to be given, at the gate park you READ, and return the
     name emitted (`govern.revocation_of`). The caller learns the verdict from the run: its op is
-    refused only if the revocation was on record when the gate checked, and on Absurd outside a
-    gather the gate checks one claim before the op runs.
+    refused only if the revocation was on record when the gate checked, and outside a gather the
+    gate checks one claim before the op runs.
 
     A ruling by `by`, so on a store with a root `by` must be a ruler the root registers. First
     write wins, as for `answer`: a revocation stands, and to approve again a new ask is needed. An

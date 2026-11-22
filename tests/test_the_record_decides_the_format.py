@@ -99,18 +99,19 @@ type Build = Callable[[dict[str, Any], Any, list[str]], DurableHandler]
 
 BUILDS: dict[str, Build] = {
     "ctx alone": lambda params, ctx, calls: DurableHandler(ctx, _domain(calls)),
-    "its params": lambda params, ctx, calls: DurableHandler(ctx, _domain(calls)),
     "a forwarding wrapper": lambda params, ctx, calls: DurableHandler(
         _Forwarding(ctx),  # ty: ignore[invalid-argument-type] - the wrapper an untyped caller builds
         _domain(calls),
     ),
-    "a body that marks its params": lambda params, ctx, calls: DurableHandler(ctx, _domain(calls)),
+    "a body that marks its params": lambda params, ctx, calls: _marking(params, ctx, calls),
 }
 
 
-def _marked_in_place(params: dict[str, Any]) -> dict[str, Any]:
+def _marking(params: dict[str, Any], ctx: Any, calls: list[str]) -> DurableHandler:
+    """A body that marks the params it was handed with the newest format, then builds its handler:
+    the handler reads the format from the store, so the mark changes nothing."""
     params[FORMAT_PARAM] = NEWEST_FORMAT.value
-    return params
+    return DurableHandler(ctx, _domain(calls))
 
 
 class _Unmetered:
@@ -133,7 +134,7 @@ def _at_the_op_seam(op: Any) -> Any:
     return (yield op)
 
 
-def _resumed(backend, build: Build, *, deployed: bool) -> tuple[Any, list[str], bool]:
+def _resumed(backend, build: Build) -> tuple[Any, list[str], bool]:
     """An unmarked run parked after its model call, resumed by a handler built as `build`:
     its snapshot, the tools it called, and whether its checkpoints stayed as they were."""
     name, wake = private(f"record-{uuid4().hex[:8]}"), f"wake-{uuid4().hex}"
@@ -149,34 +150,24 @@ def _resumed(backend, build: Build, *, deployed: bool) -> tuple[Any, list[str], 
         yield from call_tool("effect", {}, str)
         return found
 
-    backend.register_body(name, legacy, deployed=deployed)
+    backend.register_body(name, legacy)
     task = _unmarked(backend, name)
     assert backend.engine.run_until_result(task).state == "waiting"
-    backend.register_body(
-        name,
-        lambda params, ctx: build(params, ctx, calls).run(workflow),
-        deployed=deployed,
-    )
+    backend.register_body(name, lambda params, ctx: build(params, ctx, calls).run(workflow))
     backend.engine.emit_event(wake, {})
     before = backend.checkpoint_states(task)  # the engine's delivery writes the wait's own
     snapshot = backend.engine.run_until_result(task)
     return snapshot, calls, backend.checkpoint_states(task) == before
 
 
-def _adapters(backend) -> list[bool]:
-    """The ctxs a body sees: on Absurd the concurrent adapter and the deployed one."""
-    return [False, True] if backend.name == "postgres" else [False]
-
-
 @pytest.mark.adversarial
 def test_every_build_of_a_handler_refuses_a_run_whose_record_marks_no_format(backend):
     accepted = []
-    for deployed in _adapters(backend):
-        for build in BUILDS:
-            snapshot, calls, kept = _resumed(backend, BUILDS[build], deployed=deployed)
-            refused = snapshot.failure and snapshot.failure.kind
-            if refused != "UnreadFormat" or calls or not kept:
-                accepted.append((build, deployed, snapshot.state, calls, kept))
+    for build in BUILDS:
+        snapshot, calls, kept = _resumed(backend, BUILDS[build])
+        refused = snapshot.failure and snapshot.failure.kind
+        if refused != "UnreadFormat" or calls or not kept:
+            accepted.append((build, snapshot.state, calls, kept))
     assert accepted == [], "\n".join(map(str, accepted))
 
 
@@ -195,7 +186,7 @@ def test_a_context_that_cannot_answer_its_format_is_refused_by_name_once(backend
         attempts.append(1)
         return BUILDS["a forwarding wrapper"](params, ctx, []).run(_branches)
 
-    backend.register_body(name, body, deployed=True)
+    backend.register_body(name, body)
     snapshot = backend.engine.run_until_result(backend.engine.spawn(name, {}))
     kind = snapshot.failure and snapshot.failure.kind
     assert (snapshot.state, kind, len(attempts)) == ("failed", "UnreadFormat", 1), snapshot
@@ -346,7 +337,7 @@ def _forked(backend, fork: Fork) -> list[str]:
             if backend.name == "postgres":
                 ledger.close()
 
-    backend.register_body(name, body, deployed=True)
+    backend.register_body(name, body)
     params = {
         "child_run_id": child,
         "forked_from": "base",
@@ -511,7 +502,7 @@ def _heard_at_the_point(backend, *, direct: bool) -> set[str]:
             if backend.name == "postgres":
                 ledger.close()
 
-    backend.register_body(name, body, deployed=True)
+    backend.register_body(name, body)
     task = backend.engine.spawn(
         name,
         {
@@ -576,7 +567,7 @@ def _parked_base(backend, *, marked: bool) -> UUID:
         ctx.step(Key.parse(PREFIX), lambda: COLLISION)
         return ctx.await_event(Key.parse(wake))
 
-    backend.register_body(name, legacy, deployed=True)
+    backend.register_body(name, legacy)
     task = backend.engine.spawn(name, {}) if marked else _unmarked(backend, name)
     assert backend.engine.run_until_result(task).state == "waiting"
     return task

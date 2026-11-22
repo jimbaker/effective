@@ -15,12 +15,13 @@ canonical appends, and when the real run resumes it finds the checkpoints presen
 at-most-once, skips the thunks, and the appends never happen. Measured end to end on SQLite; the
 run completed with zero ledger rows.
 
-**Both engines are exposed and neither refuses it.** SQLite hands out a public
-`SqliteApp.context(task_id)`. Absurd's SQL guard
-(`absurd.set_task_checkpoint_state`) raises on a run id absent from `r_{queue}`, a cancelled task
-and a run already failed, and silently skips a stale attempt — **claim ownership is among none of
-them**, so a viewer reusing the real `owner_run_id`, which any reader obtains with one `SELECT`,
-writes successfully against a completed run.
+**Both engines are exposed wherever a task still takes a write.** SQLite hands out a public
+`SqliteApp.context(task_id)`. Both refuse a write into a failed or cancelled task: Absurd's SQL
+guard (`absurd.set_task_checkpoint_state`) raises on those and on a run id absent from
+`r_{queue}`, and silently skips a stale attempt, and SQLite's refuses the same two. **Claim
+ownership is among none of them**, so a viewer reusing the real `owner_run_id`, which any reader
+obtains with one `SELECT`, writes successfully against a completed run on Absurd, as any
+`SqliteApp.context` does on SQLite.
 
 **So the guard is here, in one wrapper over both engines.** One wrapper serves both because
 **both engines are read-first**: `SqliteTaskContext.step` returns a found checkpoint without
@@ -195,21 +196,15 @@ class ViewingCtx:
         return settled_wait(stored)
 
     def sleep_until(self, when: datetime, /, *, name: Key) -> None:
-        """Three arms, because the engines disagree about whether a sleep has an identity.
-
-        A SQLite sleep is nameless — the wake time lands on `tasks.available_at` and no checkpoint
-        row is written — while Absurd's timer has a checkpoint of its own. So membership answers
-        the question on one engine and is silent on the other, and neither fact alone is a rule:
-
-        - recorded — a read on Absurd, and the ordinary path;
-        - already due and unrecorded — SQLite's nameless sleep, which writes nothing and returns.
-          Answered HERE rather than delegated, so the arm cannot write on the engine where the
-          same shape is keyed;
-        - not yet due — the run is suspended, which is a park by another name.
-        """
-        if name in self._tape:
-            self._ctx.sleep_until(when, name=name)
-            return
+        """A read of the wake time the run recorded, so viewing writes nothing. It returns once
+        the wake time is due on the viewer's clock and raises `ReachedThePark` while it is ahead.
+        The wake time is the one recorded under `name`; a SQLite sleep recorded before that engine
+        kept a wake time has none, and is measured by `when`."""
+        found, stored = self.peek_step(name)
+        if found:
+            if self._ctx.clock() >= datetime.fromisoformat(stored).timestamp():
+                return
+            raise ReachedThePark(name)
         if self._ctx.clock() >= when.timestamp():
             return
         raise ReachedThePark(name)

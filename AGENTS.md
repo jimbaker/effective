@@ -103,7 +103,7 @@ wiki/                 one concept a page; wiki/index.md catalogs it and indexes 
   the join column, the placed key. `wiki/concepts/tapes.md`.
 - **Absurd facts.** Pull-only: no push, webhook or cron trigger; something external `spawn`s
   tasks. The SDK and `absurd.sql` are **co-versioned**: vendored and pinned at
-  `infra/absurd/PIN.txt` (tag 0.5.0, matched to `absurd-sdk` 0.5.0). Checkpoints are JSON, so step
+  `infra/absurd/PIN.txt` (tag 0.5.1, matched to `absurd-sdk` 0.5.1). Checkpoints are JSON, so step
   results round-trip through Pydantic (`to_jsonable_python` and `TypeAdapter`).
 - **Keep the core DB-free.** SQLModel and SQLAlchemy live only in `effective.ledger`, never in
   the recording and replay core (`effective` ops, api, and the handlers' base, recording and
@@ -170,11 +170,12 @@ parameter instead of explaining it**.
 |---|---|
 | `just install` | `uv sync` |
 | `just check` | the gate: preflight, lint (ruff, the `effective.lint` rules, the f-string and flatten gates, `ty`), `docs-check`, `wiki-lint`, `key-check`, the full suite |
-| `just test` | the full suite, seed-pinned; Postgres-backed tests skip without a database |
-| `just test-fast` | infra-free tests only |
+| `just test` | the full suite, seed-pinned, against the test Postgres; refuses to start without one |
+| `just pytest FILES` | the given tests against the test Postgres, without coverage |
+| `just test-fast` | infra-free tests only, under `EFFECTIVE_SKIP_PG=1`, the override that skips Postgres |
 | `just fmt` | format and autofix |
 | `just pgt-up` / `just pgt-down` | start and bootstrap, or remove, the digest-pinned test Postgres under rootless Podman (role, database, vendored Absurd schema, migrations) |
-| `just pgt-test` | the durable lane with Postgres required: crash at every op, suspend and resume, conformance |
+| `just pgt-test` | the durable lane: crash at every op, suspend and resume, conformance |
 | `just cov` | the 90% coverage gate, against the test Postgres |
 | `just formal-setup` | once per machine: quint by `npm ci`, Apalache fetched and sha256-verified (needs node, npm and a JDK 17+) |
 | `just formal` | Lean build and quint typecheck, in seconds |

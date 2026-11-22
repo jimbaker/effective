@@ -5,13 +5,16 @@ silently depends on: the Absurd SDK's begin/complete split, and `_PrefixedCtx` p
 the backend's `concurrent_safe` capability one level down (so nested gather stays parallel).
 """
 
+import threading
 import time
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+import pytest
+
 from effective.cost import NEWEST_FORMAT, RecordedFormat, admitted
-from effective.engines.absurd import ConcurrentAbsurdCtx
+from effective.engines.absurd import ConcurrentAbsurdCtx, SdkCtx
 from effective.handlers.durable import _PrefixedCtx
 from effective.keys import Key
 
@@ -96,3 +99,20 @@ def test_concurrent_absurd_ctx_advertises_concurrent_safe():
             return None
 
     assert ConcurrentAbsurdCtx(_SdkLike()).concurrent_safe is True
+
+
+def test_every_adapter_over_one_claim_writes_under_one_lock():
+    """Two adapters over one SDK ctx share its connection, so they share its lock: with one each,
+    a sibling's commit could land inside the other's open transaction and roll back with it."""
+
+    class _SdkLike:
+        pass
+
+    claim, other = _SdkLike(), _SdkLike()
+
+    shared = ConcurrentAbsurdCtx(claim).write_lock
+    assert SdkCtx(claim).write_lock is shared
+    assert ConcurrentAbsurdCtx(claim, shared).write_lock is shared
+    assert ConcurrentAbsurdCtx(other).write_lock is not shared
+    with pytest.raises(ValueError, match="the claim's own lock"):
+        ConcurrentAbsurdCtx(claim, threading.Lock())

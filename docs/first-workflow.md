@@ -23,7 +23,8 @@ resume:    22.0 after an outage: 2 attempts, and the model was asked 1 time
 guardrail: {'reason': 'celsius outside the allowed range'} via governed step;llm:setpoint
 ```
 
-`uv run pytest --no-cov tests/test_first_workflow.py` pins each of those lines, and this block.
+`just pytest tests/test_first_workflow.py` pins each of those lines, and this block. It runs against
+the test Postgres (`just pgt-up` starts it); `EFFECTIVE_SKIP_PG=1` runs it without.
 
 ## The workflow
 

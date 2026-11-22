@@ -11,24 +11,19 @@ and `engines.absurd.sdk_await_until` are the two implementations.
 
 The first row that matches answers, so the order is the rule rather than a presentation of it.
 
-Rows four and five reach the same ANSWER by different routes, and row four is pinned on the
-absence of a park because nothing else tells them apart: disable the deadline read and the wait
-parks on an instant already gone, is claimable at once, and row two answers `Expired` on the next
-claim. Same answer, one extra claim, and every cross-engine history stays green.
-
-**That pin is the embedded engine's, and the reference takes the extra claim.** `absurd.await_event`
-has no deadline arm at all: a first call with no stored event registers a wait and suspends
-whatever the clock says, and row two answers it next time round. So the ANSWER is one and the
-number of claims is two, which is the one place this page's ordered table describes the engines
-and not just the rule. No cross-engine history pins the reference's extra claim yet.
+**A deadline already passed parks.** `absurd.await_event` has no deadline arm: a first call with
+no stored event registers a wait and suspends whatever the clock says, its timer is due at once,
+and row two answers `Expired` on the next claim. The embedded engine does the same, parking due at
+its own clock, so both take the extra claim, and an event emitted before it finds the wait expired
+and wakes nobody. A revocation check (`ops.ON_RECORD`) is such a wait, so a revocation counts only
+if it was on record when the gate checked.
 
 | the wait | answers | pinned by |
 |---|---|---|
 | has settled | what it settled, whatever has happened since | `test_a_bounded_wait_that_expired_ignores_a_later_event_on_both_engines` |
 | is open, and the clock woke this claim | `Expired` | `test_an_event_after_the_deadline_leaves_an_expired_wait_alone_on_both_engines` |
 | is open, and its event is stored | `Arrived(payload)` | `test_a_bounded_wait_takes_an_event_already_emitted_on_both_engines` |
-| is open, no event, and its deadline has passed | `Expired`. The embedded engine settles it here, the reference on the claim after | `test_a_deadline_already_past_expires_without_parking`, on the embedded engine |
-| is open, no event, and its deadline is ahead | parks on both | `test_every_history_in_the_bounded_wait_table_answers_alike_on_both_engines` |
+| is open, and no event is stored | parks on both, and a deadline already passed wakes it at once into row two | `test_every_history_in_the_bounded_wait_table_answers_alike_on_both_engines`; `test_a_deadline_already_past_parks_and_expires_on_the_next_claim`; `test_a_revocation_emitted_after_the_gate_checked_is_too_late` |
 
 Row one is what makes a wait replayable: the outcome is recorded when it is first reached, so a
 replay serves it rather than deciding again. **What enforces it is the settle.** Both engines
@@ -163,7 +158,7 @@ wake, so that wait, and one still open, parks with the event, the deadline and t
 and the barrier makes the engine's own wait under that name
 (`test_every_history_in_the_bounded_wait_table_answers_alike_on_both_engines`, in a branch;
 `formal/quint/branch_bounded_wait.qnt`). A deadline already past is therefore answered at once in
-a branch, without the reference's extra claim.
+a branch, without the extra claim it takes outside one.
 The run holds one wake, so the barrier re-arms first the wait whose deadline woke the claim (the
 engine's `deadline_woke`); parking on a sibling's wait first would overwrite that wake, and a late
 event would then answer a wait its timer had ended. When the barrier finds every parked branch

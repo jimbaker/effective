@@ -3,11 +3,10 @@
 Each pin is one of the durable predictions made before the build, named by its id.
 A pin runs on each engine over two ctx shapes:
 
-| shape        | SQLite                                  | Absurd                                |
-|--------------|-----------------------------------------|---------------------------------------|
-| `concurrent` | the claimed ctx, which holds a lock     | `ConcurrentAbsurdCtx`                 |
-| `sequential` | the claimed ctx, declining concurrency  | the adapted SDK ctx a deployed worker |
-|              |                                         | hands its handler                     |
+| shape        | the ctx                                                         |
+|--------------|-----------------------------------------------------------------|
+| `concurrent` | the engine's claimed ctx, which holds a lock                    |
+| `sequential` | the same ctx, declining concurrency                             |
 
 A sequential race runs its branches in index order, so every row there has one answer. A
 concurrent row holds a loser inside a domain call until the choice is in the store, which is how
@@ -70,7 +69,7 @@ SHAPES = ["concurrent", "sequential"]
 
 
 class _Sequential:
-    """A claimed SQLite ctx that declines concurrency, so a race runs in branch-index order."""
+    """A claimed ctx that declines concurrency, so a race runs in branch-index order."""
 
     concurrent_safe = False
 
@@ -192,12 +191,12 @@ def _run(
 
     def body(params: Any, ctx: Any) -> Any:
         seen["attempt"] += 1
-        ctx = wrap(_Sequential(ctx) if shape == "sequential" and backend.name == "sqlite" else ctx)
+        ctx = wrap(_Sequential(ctx) if shape == "sequential" else ctx)
         result = DurableHandler(ctx, domain).run(program)
         after(ctx, seen["attempt"])
         return result
 
-    backend.register_body(name, body, deployed=shape == "sequential")
+    backend.register_body(name, body)
     snapshot = backend.run_until_result(backend.spawn(name, str(uuid4()), max_attempts=attempts))
     assert snapshot is not None
     assert snapshot.state == "completed", snapshot
@@ -1291,10 +1290,10 @@ def _ended(backend: Any, shape: str, program: Callable[[], Any], attempts: int) 
     name = private("race")
 
     def body(params: Any, ctx: Any) -> Any:
-        held: Any = _Sequential(ctx) if shape == "sequential" and backend.name == "sqlite" else ctx
+        held: Any = _Sequential(ctx) if shape == "sequential" else ctx
         return DurableHandler(held, _Tools()).run(program)
 
-    backend.register_body(name, body, deployed=shape == "sequential")
+    backend.register_body(name, body)
     snapshot = backend.run_until_result(backend.spawn(name, str(uuid4()), max_attempts=attempts))
     assert snapshot is not None
     return snapshot.state

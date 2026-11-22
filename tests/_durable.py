@@ -27,7 +27,7 @@ def pg_ready() -> bool:
     try:
         with psycopg.connect(DSN, connect_timeout=2) as conn:
             conn.execute("SELECT 1 FROM ledger LIMIT 0")
-            conn.execute("SELECT 1 FROM pg_namespace WHERE nspname='absurd'")
+            conn.execute("SELECT 'absurd'::regnamespace")  # raises when the schema is absent
         return True
     except Exception:
         return False

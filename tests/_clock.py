@@ -59,8 +59,9 @@ class HeldClock:
 
     @contextlib.contextmanager
     def on_absurd(self, engine: AbsurdEngine) -> Generator[HeldClock]:
-        """Hold both clocks a durable wait consults: the server's, on the engine's session, and
-        the SDK's, which re-derives a sleep's remainder on resume.
+        """Hold both clocks a durable wait consults: the server's, on the engine's sessions (the
+        app's and the one its readers use), and the SDK's, which re-derives a sleep's remainder on
+        resume.
 
         The two move together. A server clock moved alone lets a run be claimed, re-park, and
         reschedule to the frozen clock plus its remainder, past any later advance to the same
@@ -80,6 +81,7 @@ class HeldClock:
             outer = len(self._sessions)
         try:
             self.hold(engine.app._conn)
+            self.hold(engine._reads())
             yield self
         finally:
             setattr(absurd_sdk, "_get_current_time", real)  # noqa: B010

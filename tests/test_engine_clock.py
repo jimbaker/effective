@@ -4,6 +4,7 @@ either engine by moving it, with no real wait."""
 import ast
 import importlib
 import inspect
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,10 +16,11 @@ from _clock import HeldClock
 from _durable import DSN, pg_ready
 
 import effective
+from effective import bridge_absurd, bridge_sqlite
 from effective.api import await_until, gather, sleep_until
 from effective.bridge_sqlite import park_name
 from effective.engines import REPARK_MARGIN, TaskState, open
-from effective.engines.absurd import AbsurdEngine, ConcurrentAbsurdCtx, SdkCtx
+from effective.engines.absurd import AbsurdEngine, ConcurrentAbsurdCtx, _adapt_ctx
 from effective.engines.sqlite import SqliteApp, SqliteTaskContext, _Suspend
 from effective.handlers.durable import (
     _WRAPPERS,
@@ -102,6 +104,48 @@ def test_a_parked_sleep_wakes_when_the_held_clock_reaches_it(held, where):
     assert (snap.state, snap.result) == (TaskState.COMPLETED, "awake")
 
 
+def test_a_sleep_wakes_at_the_time_its_first_ask_named(held):
+    """The wake time is recorded the first time a sleep asks, and a replay sleeps to it, as the
+    SDK's `sleep_until` checkpoints it: a body that names `now + an hour` on every replay still
+    wakes an hour after it first slept."""
+    engine, clock = held
+    first = clock.at + AN_HOUR
+    napping = Key.parse("napping")
+
+    def nap(params: Any, ctx: Any) -> str:
+        _adapt_ctx(ctx).sleep_until(clock.at + AN_HOUR, name=napping)
+        return "awake"
+
+    engine.register_task("nap")(nap)
+    task = engine.spawn("nap", {})
+    engine.work_batch()
+    clock.advance_to(first)
+    snap = engine.run_until_result(task)
+    assert snap is not None
+    assert (snap.state, snap.result) == (TaskState.COMPLETED, "awake")
+
+
+def test_a_park_whose_deadline_has_passed_is_no_longer_listed(held):
+    """Once a bounded wait's deadline passes, its next claim answers `Expired` whatever is
+    emitted, so the park readers stop offering it to answer, on either engine, before that claim
+    runs."""
+    engine, clock = held
+    task = _waiter(engine, clock.at + timedelta(minutes=10))
+    engine.work_batch()
+    assert [p.task_name for p in engine.parked()] == ["waits"]
+    assert _park_name(engine, task) == "ev:x"
+    clock.advance(timedelta(minutes=11))
+    assert engine.parked() == ()
+    assert _park_name(engine, task) is None
+
+
+def _park_name(engine: Any, task: Any) -> str | None:
+    """The one-task park lookup a fork's probe asks, on the engine's own store."""
+    if isinstance(engine, AbsurdEngine):
+        return bridge_absurd.park_name(engine._reads(), task, queue=engine.queue)
+    return bridge_sqlite.park_name(engine.conn, task, clock=engine.clock)
+
+
 def test_a_repark_wakes_when_the_held_clock_reaches_its_margin(held):
     """Each engine parks a repark `REPARK_MARGIN` past its clock, so it sleeps until the clock
     moves."""
@@ -156,7 +200,7 @@ def test_every_context_that_sleeps_reads_its_engines_clock():
     """A class answers `clock` itself, since one left to `__getattr__` answers whatever it wraps
     or nothing at all."""
     contexts = _contexts()
-    assert {SqliteTaskContext, SdkCtx, ViewingCtx} <= set(contexts)
+    assert {SqliteTaskContext, ConcurrentAbsurdCtx, ViewingCtx} <= set(contexts)
     assert [cls for cls in contexts if not callable(getattr(cls, "clock", None))] == []
 
 
@@ -245,6 +289,49 @@ def test_a_viewed_sleep_reads_the_apps_clock(sqlite_app):
     viewer.sleep_until(clock.at - timedelta(minutes=1), name=Key.parse("due"))
     with pytest.raises(ReachedThePark):
         viewer.sleep_until(clock.at + timedelta(minutes=1), name=Key.parse("undue"))
+
+
+def test_a_viewed_sleep_answers_from_its_recorded_wake_and_writes_nothing(sqlite_app):
+    """The viewer reads the wake the run recorded rather than the one it is handed now, and a
+    read-only connection serves it."""
+    app, clock = _app(sqlite_app, AN_HOUR)
+    nap = Key.parse("nap")
+    ctx = app.context(app.spawn("viewed", {}))
+    with pytest.raises(_Suspend):
+        ctx.sleep_until(clock.at + AN_HOUR, name=nap)
+    viewer = ViewingCtx(ctx, frozenset({nap}))
+    with pytest.raises(ReachedThePark):
+        viewer.sleep_until(clock.at, name=nap)
+    clock.advance_to(clock.at + AN_HOUR)
+    app.conn.execute("PRAGMA query_only=ON")
+    viewer.sleep_until(clock.at + AN_HOUR, name=nap)
+
+
+def test_a_sleep_until_the_last_instant_a_datetime_names_parks(sqlite_app):
+    """The wake time is stored as the instant `when` names, with no round trip through a float
+    timestamp, which cannot reach `datetime.max`."""
+    app = sqlite_app()
+    ctx = app.context(app.spawn("forever", {}))
+    with pytest.raises(_Suspend):
+        ctx.sleep_until(datetime.max.replace(tzinfo=UTC), name=Key.parse("nap"))
+
+
+def test_a_sleep_records_the_instant_a_naive_time_in_a_repeated_hour_names(
+    sqlite_app, monkeypatch
+):
+    """01:30 on the night New York's clocks fall back names two instants; `fold=1` is the later,
+    06:30 UTC, and the recorded wake keeps it rather than reading back the earlier."""
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        clock = HeldClock(datetime(2026, 11, 1, 6, 0, tzinfo=UTC))
+        app = sqlite_app(clock=clock)
+        ctx = app.context(app.spawn("folded", {}))
+        with pytest.raises(_Suspend):
+            ctx.sleep_until(datetime(2026, 11, 1, 1, 30, fold=1), name=Key.parse("nap"))
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 @pytest.mark.parametrize("ends", ["repark", "retry"])

@@ -469,8 +469,9 @@ just odoo-up      # Odoo Community under Podman; with `pgt-up`, `just odoo-test`
 How the substrate is verified, from crash sweeps to the formal models, is on the testing page
 ([`wiki/concepts/testing.md`](wiki/concepts/testing.md)).
 
-Run `just check` from a git clone: its docs gate reads `git ls-files`. Without a test Postgres, it
-skips the Postgres-backed tests and runs everything else.
+Run `just check` from a git clone: its docs gate reads `git ls-files`. It needs the test Postgres
+(`just pgt-up`); without one, a test session refuses to start rather than skip the Postgres-backed
+tests. `EFFECTIVE_SKIP_PG=1` runs without it.
 `AGENTS.md` is the contributor guide, for people and coding agents alike: the layout, every
 recipe, the invariants and the code-prose rules.
 

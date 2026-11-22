@@ -163,7 +163,7 @@ def work(engine: str, where: str, task: str, dsn: str, scenario: str = "gather")
     if engine == "sqlite":
         import effective.engines.sqlite as sqlite
 
-        sqlite.CLAIM_LEASE_SECONDS = 0.0  # the lease is spent the moment it is taken
+        sqlite.CLAIM_TIMEOUT_SECONDS = 0  # the lease is spent the moment it is taken
         app = sqlite.SqliteApp(where)
 
         @app.register_task(task)

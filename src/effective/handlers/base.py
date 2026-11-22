@@ -1232,7 +1232,7 @@ class Racing:
         The deadline is read before the first branch and at each branch boundary after it, which
         is everywhere a sequential interpreter can read it. So a branch already running when the
         deadline arrives finishes, and every branch after it stops at its first admission. This is
-        the path a deployed Absurd worker takes, since its SDK ctx is not `concurrent_safe`."""
+        the path a ctx that is not `concurrent_safe` takes, such as Absurd's `SdkCtx`."""
         slots: list[Any] = [None] * self.branches
         ended_at = [math.inf] * self.branches
         earlier: list[int] = []
@@ -1453,8 +1453,9 @@ class TaskContext(Protocol):
     **Optional capability: ``await_until(name: Key, deadline: float, decided: Key) ->
     WaitOutcome``** (discovered the same way): ``await_event`` with a clock beside it.
     ``deadline`` is absolute, in epoch seconds, so every attempt waits on the instant the first
-    one chose. It answers ``Arrived(payload)`` where an ``await_event`` would have returned,
-    ``Expired`` once the deadline has passed, and otherwise parks on both. The outcome is RECORDED
+    one chose. It answers ``Arrived(payload)`` where an ``await_event`` would have returned, and
+    otherwise parks, on both, until the event or the deadline; a park on a deadline already
+    passed is due at once, and the claim it wakes answers ``Expired``. The outcome is RECORDED
     under ``decided`` when it is first reached, so a replay serves it and an event landing after
     an expiry leaves that expiry standing: a wait with two possible answers has to say which one
     it gave. A ctx without this meets a named refusal (``DurableHandler._await_bounded``) rather
@@ -1520,8 +1521,8 @@ class TaskContext(Protocol):
         distinguishes the n-th sleep in a frame from the n+1-th. It is minted above the seam
         because that is where the frame path exists to qualify it with.
 
-        An engine that keeps a named wake-time checkpoint (Absurd) uses it; one that keeps the
-        wake time on the task row alone (the SQLite engine) ignores it."""
+        Either engine keeps the wake time its first call named as a checkpoint under ``name``,
+        and a replay waits until that recorded wake time."""
         ...
 
     def clock(self) -> float:

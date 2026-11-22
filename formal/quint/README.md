@@ -401,14 +401,14 @@ round, one waiting twice in a row and one once, each wait with its own event and
 ticks, events land at any moment, and a deadline wakes a parked run. A branch decides what the
 reference would (its record, a stored event, a passed deadline), except a wait its own deadline
 woke; that one and any still open park, and the barrier runs the reference's decision order for
-each, the one whose deadline woke the claim first. `ENGINE` is the reference (`absurd`, which parks even past a
-deadline) or `sqlite`.
+each, the one whose deadline woke the claim first. Both engines follow one decision order, which
+parks even on a deadline already past.
 
 | Property | What | Checked |
 |---|---|---|
-| `safe` | an arrival was emitted; no expiry before its deadline; an event in time never expires; a wait its own timer woke expires, whatever lands late; a finished round answered every wait | ✅ TLC, complete state space, both engines |
-| `answersEveryWait` | under fairness every wait is answered | ✅ TLC, both engines |
-| `neverSuspendsPastDeadline` | the barrier never parks on a deadline already past, so a branch spares the reference's extra claim | ✅ TLC, Absurd |
+| `safe` | an arrival was emitted; no expiry before its deadline; an event in time never expires; a wait its own timer woke expires, whatever lands late; a finished round answered every wait | ✅ TLC, complete state space |
+| `answersEveryWait` | under fairness every wait is answered | ✅ TLC |
+| `neverSuspendsPastDeadline` | the barrier never parks on a deadline already past, so a branch spares the engines' extra claim | ✅ TLC |
 
 Teeth: `wokenFirst=false` (re-arm in branch order) lets a sibling's next park overwrite the
 deadline's wake, and a late event then answers `Arrived`; `wakeGuard=false` (a branch decides a

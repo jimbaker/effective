@@ -8,13 +8,13 @@
 // case, and a wait still open, park: it answers from its record, or parks as a value with its event, its
 // deadline and its record's name. The barrier then runs the engine's own bounded wait for the
 // lowest parked branch still open, in the reference's decision order
-// (`wiki/concepts/bounded-wait.md`):
+// (`wiki/concepts/bounded-wait.md`), which both engines follow:
 //
 //   1. its record is settled          -> that answer
 //   2. its own timer woke this claim  -> Expired   (the SDK raises from `wake_event` first)
 //   3. its event is stored            -> Arrived
-//   4. SQLite only: the deadline has passed -> Expired; Absurd has no deadline arm, so it parks
-//   5. otherwise                      -> the run parks on the event and the deadline
+//   4. otherwise                      -> the run parks on the event and the deadline, even one
+//                                        already past, which its timer then wakes at once
 //
 // A barrier that finds every parked branch decided reparks (the wake race), and the replay reads
 // the records. An emit wakes a run parked on that event only while its deadline is ahead
@@ -31,7 +31,6 @@
 // `test_a_deadline_wake_survives_a_siblings_next_park_on_both_engines`), and the payload.
 
 module branch_bounded_wait {
-  const ENGINE: str          // "absurd" (the reference) or "sqlite"
 
   // TOGGLES (the gather.qnt `handlerFixed` idiom). The shipped design is the first value of each.
   pure val wokenFirst: bool = true    // false: the barrier re-arms in branch order only
@@ -137,8 +136,6 @@ module branch_bounded_wait {
         { ...acc, rec: acc.rec.set(i, "expired"), early: acc.early or clock < deadline(i) }
       else if (emittedAt.get(i) >= 0)
         { ...acc, rec: acc.rec.set(i, "arrived") }
-      else if (ENGINE == "sqlite" and not(plainRearm) and clock >= deadline(i))
-        { ...acc, rec: acc.rec.set(i, "expired"), early: acc.early or clock < deadline(i) }
       else
         { ...acc, stop: i })
     all {
@@ -205,7 +202,7 @@ module branch_bounded_wait {
 
   // --- witnesses, registered to be violated where they are reachable ---
   // The barrier never parks on a deadline already past: a branch decides it, sparing the
-  // reference's extra claim for such a wait (checked, not a witness).
+  // engines' extra claim for such a wait (checked, not a witness).
   val neverSuspendsPastDeadline: bool = not(suspendedPastDeadline)
   val neverDone: bool = phase != "done"
   val neverArrived: bool = WAITS.forall(i => record.get(i) != "arrived")
@@ -214,5 +211,3 @@ module branch_bounded_wait {
   val neverLateEvent: bool = WAITS.forall(i => emittedAt.get(i) < deadline(i))
 }
 
-module absurd { import branch_bounded_wait(ENGINE = "absurd").* }
-module sqlite { import branch_bounded_wait(ENGINE = "sqlite").* }

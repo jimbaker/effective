@@ -2,10 +2,10 @@
 # Bootstrap the local Absurd substrate for `effective` (sandbox Postgres).
 #
 # Requires a running local Postgres. Idempotent: safe to re-run. Applies the
-# *vendored*, pinned schema (infra/absurd/PIN.txt — absurd 0.5.0, matched to
-# absurd-sdk 0.5.0), migrating an older install in place.
+# *vendored*, pinned schema (infra/absurd/PIN.txt — absurd 0.5.1, matched to
+# absurd-sdk 0.5.1), migrating an older install in place.
 #
-# Needs no superuser step: absurd 0.5.0 has no uuid-ossp dependency, so there is no
+# Needs no superuser step: absurd has had no uuid-ossp dependency since 0.5.0, so there is no
 # `CREATE EXTENSION`. The role/database creation assumes rights over the local cluster.
 #
 #   bash scripts/setup_absurd.sh
@@ -50,20 +50,22 @@ if [[ "${applied}" == "0" ]]; then
 else
   have=$(PGPASSWORD="${PW}" psql "${DSN}" -tAc "SELECT absurd.get_schema_version()")
   want=$(sed -n 's/^tag: //p' "${ROOT}/infra/absurd/PIN.txt")
-  if [[ "${have}" == "${want}" ]]; then
-    echo "    absurd schema already at ${have} — nothing to do"
-  else
-    mig="${ROOT}/infra/absurd/migrations/${have}-${want}.sql"
-    if [[ -f "${mig}" ]]; then
-      echo "    migrating ${have} -> ${want}"
-      PGPASSWORD="${PW}" psql "${DSN}" -v ON_ERROR_STOP=1 -f "${mig}" >/dev/null
-      now=$(PGPASSWORD="${PW}" psql "${DSN}" -tAc "SELECT absurd.get_schema_version()")
-      [[ "${now}" == "${want}" ]] || { echo "    MIGRATION DID NOT TAKE: still ${now}" >&2; exit 1; }
-    else
-      echo "    no vendored migration ${have} -> ${want} (looked for ${mig})" >&2
+  [[ "${have}" == "${want}" ]] && echo "    absurd schema already at ${have} — nothing to do"
+  # One vendored step at a time (`{from}-{to}.sql`), so an install two releases back migrates.
+  while [[ "${have}" != "${want}" ]]; do
+    steps=("${ROOT}/infra/absurd/migrations/${have}-"*.sql)
+    mig="${steps[0]}"
+    if [[ ${#steps[@]} -ne 1 || ! -f "${mig}" ]]; then
+      echo "    no single vendored migration from ${have} toward ${want} (looked for ${have}-*.sql)" >&2
       exit 1
     fi
-  fi
+    next=$(basename "${mig}" .sql); next="${next#"${have}"-}"
+    echo "    migrating ${have} -> ${next}"
+    PGPASSWORD="${PW}" psql "${DSN}" -v ON_ERROR_STOP=1 -f "${mig}" >/dev/null
+    now=$(PGPASSWORD="${PW}" psql "${DSN}" -tAc "SELECT absurd.get_schema_version()")
+    [[ "${now}" == "${next}" ]] || { echo "    MIGRATION DID NOT TAKE: still ${now}" >&2; exit 1; }
+    have="${now}"
+  done
 fi
 
 echo "==> queue 'default'"

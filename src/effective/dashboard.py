@@ -299,9 +299,8 @@ def dashboard(engine: SqliteApp, spans: Path | None = None) -> FastAPI:
             raise HTTPException(404, f"no task {task_id!r} in this engine")
         park = _park_of(engine, task_id)
         # `exclude=()` names the VIEW projection: keep the engine's own suspension bookkeeping,
-        # because the await is the node a reader is looking for. SQLite writes none of those
-        # rows, so it is inert here; spelling it anyway keeps the choice visible for the engine
-        # where it is not.
+        # because the await is the node a reader is looking for. On SQLite the rows it keeps are a
+        # sleep's wake times.
         # Under the lock for the same reason as `_parked`, and taken here rather than around
         # the whole route: `fetch_task_result` above locks internally, so a route-wide `with`
         # would re-enter a non-reentrant lock and deadlock.

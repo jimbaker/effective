@@ -78,8 +78,8 @@ comes into it.
 
 **The limit is the interpreter, not the primitive.** On a ctx whose branches cannot overlap the
 first attempt runs to its end before the hedge arm is reached, so the second attempt never starts
-and the first always wins. That is `Racing.in_order`, the path a deployed Absurd worker takes, and
-it is the same weaker promise a race's deadline makes on a sequential ctx.
+and the first always wins. That is `Racing.in_order`, the path a handler over `SdkCtx` or a ctx
+of your own without `concurrent_safe` takes, and it is the same weaker promise a race's deadline makes on a sequential ctx.
 
 ## Why a deadline is a keyword and not a combinator
 

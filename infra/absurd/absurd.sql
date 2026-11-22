@@ -157,7 +157,7 @@ create or replace function absurd.get_schema_version ()
   returns text
   language sql
 as $$
-  select '0.5.0'::text;
+  select '0.5.1'::text;
 $$;
 
 -- Queue names are used in generated table/index identifiers.
@@ -329,6 +329,13 @@ begin
         and claim_expires_at is not null',
     ('r_' || p_queue_name) || '_cei',
     'r_' || p_queue_name
+  );
+
+  execute format(
+    'create index if not exists %I on absurd.%I (task_id)
+      where cancellation is not null',
+    ('t_' || p_queue_name) || '_ci',
+    't_' || p_queue_name
   );
 
   execute format(
@@ -953,6 +960,7 @@ begin
       'select task_id
          from absurd.%I
         where state in (''pending'', ''sleeping'', ''running'')
+          and cancellation is not null
           and (
             (
               (cancellation->>''max_delay'')::bigint is not null

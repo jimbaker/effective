@@ -71,7 +71,7 @@ def _task(
         seen["attempt"] += 1
         attempt = seen["attempt"]
         ctx = wrap(
-            _Sequential(ctx) if shape == "sequential" and backend.name == "sqlite" else ctx,
+            _Sequential(ctx) if shape == "sequential" else ctx,
             attempt,
         )
         result = DurableHandler(ctx, tools, op_layers=layers(attempt)).run(program)
@@ -79,7 +79,7 @@ def _task(
             raise RuntimeError("the worker dies after the race")
         return result
 
-    backend.register_body(name, body, deployed=shape == "sequential")
+    backend.register_body(name, body)
     task = backend.spawn(name, str(uuid4()), max_attempts=2)
     return backend.run_until_result(task), task, tools
 
@@ -793,10 +793,10 @@ def _parking(backend: Any, shape: str, race_of: Callable[[], Any], layers: list[
         return [_described(answer), (yield from await_event(review_name(run_id), dict))]
 
     def body(params: Any, ctx: Any) -> Any:
-        run: Any = _Sequential(ctx) if shape == "sequential" and backend.name == "sqlite" else ctx
+        run: Any = _Sequential(ctx) if shape == "sequential" else ctx
         return DurableHandler(run, tools, op_layers=layers).run(lambda: program(params["run_id"]))
 
-    backend.register_body(name, body, deployed=shape == "sequential")
+    backend.register_body(name, body)
     run_id = str(uuid4())
     task = backend.spawn(name, run_id, max_attempts=3)
     parked = backend.run_until_result(task)
@@ -1097,10 +1097,10 @@ _RESHAPED: dict[str, tuple[Any, Any]] = {
 @pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("handed", list(_RESHAPED))
 def test_A19_a_value_the_store_reshapes_retries_to_its_ending(backend, shape, handed):
-    """Absurd keeps a checkpoint as jsonb, which sorts an object's keys, drops a zero's sign and
-    reads `1e+16` back as an integer. The first attempt is handed the live value and the retry
-    what the store holds, so a witness finer than the store would fail a retry handed the same
-    input."""
+    """Either engine hands a checkpoint back as Absurd's jsonb keeps it, which sorts an object's
+    keys, drops a zero's sign and reads `1e+16` back as an integer. The first attempt is handed
+    the live value and the retry what the store holds, so a witness finer than the store would
+    fail a retry handed the same input."""
     schema, value = _RESHAPED[handed]
 
     def branch() -> Any:
@@ -1197,10 +1197,10 @@ def test_A20_a_race_that_left_records_without_a_choice_fails_its_attempt(backend
     name = private("fresh")
 
     def body(params: Any, ctx: Any) -> Any:
-        run: Any = _Sequential(ctx) if shape == "sequential" and backend.name == "sqlite" else ctx
+        run: Any = _Sequential(ctx) if shape == "sequential" else ctx
         return DurableHandler(run, tools).run(lambda: program(params["run_id"]))
 
-    backend.register_body(name, body, deployed=shape == "sequential")
+    backend.register_body(name, body)
     task = backend.spawn(name, str(uuid4()), max_attempts=2)
     snapshot = backend.run_until_result(task)
     assert snapshot.state == "failed", (snapshot.state, tools.calls)

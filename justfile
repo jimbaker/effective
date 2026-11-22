@@ -23,20 +23,26 @@ default:
 install:
     uv sync
 
-# Full test suite, seed-pinned. Postgres-backed tests skip without a database; `just pgt-up`
-# first to run them, on `PGTEST_PORT` if set. Each xdist worker gets its own copy of a template
+# Full test suite, seed-pinned, against the test Postgres on `PGTEST_PORT` (5432 by default). The
+# session refuses to start when Postgres is down: run `just pgt-up`. Each xdist worker gets its own copy of a template
 # database. Tests spread one at a time, except a file marked with an `xdist_group`, which shares
 # state across its tests and runs on one worker.
 test: key-registry
     DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily"
 
-# Infra-free tests only: a dead DATABASE_URL makes every backend-gated test skip.
-test-fast: key-registry
-    DATABASE_URL="postgresql://dead:dead@127.0.0.1:1/dead" uv run pytest -q -n auto --no-cov -m "not odoo and not tavily"
+# Pytest on the given files or node ids, against the test Postgres, without coverage:
+# `just pytest tests/test_root_scope.py`. The run a reviewer or a single-file check uses.
+pytest *ARGS:
+    DATABASE_URL="{{PG_URL}}" uv run pytest -q --no-cov "$@"
 
-# The durable lane alone, with Postgres required rather than optional.
+# Infra-free tests only, skipping every Postgres test: the override `EFFECTIVE_SKIP_PG` gives,
+# for a run the user has said may go without the reference engine.
+test-fast: key-registry
+    EFFECTIVE_SKIP_PG=1 DATABASE_URL="postgresql://dead:dead@127.0.0.1:1/dead" uv run pytest -q -n auto --no-cov -m "not odoo and not tavily"
+
+# The durable lane alone.
 pgt-test:
-    EFFECTIVE_REQUIRE_PG=1 DATABASE_URL="{{PG_URL}}" uv run pytest tests/test_conformance.py tests/test_absurd_integration.py tests/test_replay_crash.py tests/test_replay_improve.py tests/test_replay_permission.py tests/test_spawned_subagent.py tests/test_skills_durable.py tests/test_absurd_seed_reader.py tests/test_parked_reader.py tests/test_durable_voi_bridge_absurd.py tests/test_fork_sweep.py tests/test_fork_sweep_absurd.py tests/test_carrier_audit.py tests/test_respawn_hazards_pending.py tests/test_durable_sleep_and_drain_depth.py tests/test_grant_aliasing.py tests/test_await_occurrence_walks.py tests/test_placement_visible_to_domain_layer.py tests/test_span_key_joins_the_tape.py tests/test_machine_telemetry_joins_the_tape.py tests/test_worker_death.py tests/test_settle.py tests/test_race_durable.py -v
+    DATABASE_URL="{{PG_URL}}" uv run pytest tests/test_conformance.py tests/test_absurd_integration.py tests/test_replay_crash.py tests/test_replay_improve.py tests/test_replay_permission.py tests/test_spawned_subagent.py tests/test_skills_durable.py tests/test_absurd_seed_reader.py tests/test_parked_reader.py tests/test_durable_voi_bridge_absurd.py tests/test_fork_sweep.py tests/test_fork_sweep_absurd.py tests/test_carrier_audit.py tests/test_respawn_hazards_pending.py tests/test_durable_sleep_and_drain_depth.py tests/test_grant_aliasing.py tests/test_await_occurrence_walks.py tests/test_placement_visible_to_domain_layer.py tests/test_span_key_joins_the_tape.py tests/test_machine_telemetry_joins_the_tape.py tests/test_worker_death.py tests/test_settle.py tests/test_race_durable.py -v
 
 # Lint: ruff, the effect-boundary and key rules, the f-string and flatten gates, and ty.
 lint:
@@ -169,8 +175,9 @@ elk-setup:
         echo "$entry OK: $actual"
     done
 
+# These tests use no Postgres, so the session's check is waived.
 elk-test:
-    uv run pytest tests/test_graphlayout.py tests/test_graphlayout_elkjs.py -q --no-cov
+    EFFECTIVE_SKIP_PG=1 uv run pytest tests/test_graphlayout.py tests/test_graphlayout_elkjs.py -q --no-cov
 
 elk-demo:
     uv run python -m effective.graph.layout.demo
@@ -268,7 +275,7 @@ redis-down:
     podman rm -f effective-redis-test
 
 redis-probe:
-    EFFECTIVE_REQUIRE_REDIS=1 REDIS_URL="redis://localhost:${REDISTEST_PORT:-6379}/0" uv run pytest tests/test_redis_streams_probe.py -v --no-cov
+    EFFECTIVE_SKIP_PG=1 EFFECTIVE_REQUIRE_REDIS=1 REDIS_URL="redis://localhost:${REDISTEST_PORT:-6379}/0" uv run pytest tests/test_redis_streams_probe.py -v --no-cov
 
 # Odoo Community for the AR firm's ERP port: a pod with its own Postgres and a `spike` database
 odoo-up:
@@ -280,12 +287,12 @@ odoo-down:
 # Every test marked `odoo`, with the live Odoo required, against a running `odoo-up` and `pgt-up`:
 # run it when the ERP adapter, the scripted Odoo or Odoo's version changes
 odoo-test:
-    EFFECTIVE_REQUIRE_ODOO=1 EFFECTIVE_REQUIRE_PG=1 DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --no-cov -m odoo
+    EFFECTIVE_REQUIRE_ODOO=1 DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --no-cov -m odoo
 
 # The one test marked `tavily`, which sends a single basic search (one credit) to Tavily with
 # `TAVILY_API_KEY` from the environment: run it when the Tavily adapter or Tavily's API changes
 tavily-test:
-    uv run pytest -q --no-cov -m tavily -p no:randomly tests/test_tavily_live.py
+    EFFECTIVE_SKIP_PG=1 uv run pytest -q --no-cov -m tavily -p no:randomly tests/test_tavily_live.py
 
 # The agent firm's evidence from a checkout: the services first, then the example, every suite the
 # firm's claims cite with Postgres and Odoo required, and both formal lanes. A skipped test fails
@@ -298,7 +305,7 @@ evidence:
     uv run python -m examples.agentfirm sla-cap
     uv run python -m examples.agentfirm.gaps
     mkdir -p build
-    EFFECTIVE_REQUIRE_ODOO=1 EFFECTIVE_REQUIRE_PG=1 DATABASE_URL="{{PG_URL}}" uv run pytest \
+    EFFECTIVE_REQUIRE_ODOO=1 DATABASE_URL="{{PG_URL}}" uv run pytest \
       tests/test_agentfirm_*.py tests/test_govern_conformance.py \
       tests/test_enforce_measured_conformance.py tests/test_pareto_laws.py tests/test_effect.py \
       tests/test_shape_conformance.py tests/test_conformance.py tests/test_telemetry_otlp.py \
@@ -313,8 +320,8 @@ evidence:
 # consumer installs.
 race-free-threaded runs="3":
     UV_PROJECT_ENVIRONMENT=build/venv-ft uv sync --quiet --frozen --python cpython-3.14.10+freethreaded --no-default-groups --group race --extra judge
-    PYTHON_GIL=0 build/venv-ft/bin/python scripts/gil_free_pytest.py tests/test_core_install.py -q --no-cov -p no:cacheprovider
-    for n in $(seq 1 {{runs}}); do PYTHON_GIL=0 PSYCOPG_IMPL=python EFFECTIVE_REQUIRE_PG=1 DATABASE_URL="{{PG_URL}}" build/venv-ft/bin/python scripts/gil_free_pytest.py tests/test_race_admission.py tests/test_race_durable.py tests/test_race.py tests/test_race_deadline.py tests/test_race_shapes.py tests/test_watched_descent.py tests/test_hedge.py tests/test_settle.py tests/test_choice.py tests/test_race_publish_seal.py -q --no-cov -p no:cacheprovider || exit 1; done
+    EFFECTIVE_SKIP_PG=1 PYTHON_GIL=0 build/venv-ft/bin/python scripts/gil_free_pytest.py tests/test_core_install.py -q --no-cov -p no:cacheprovider
+    for n in $(seq 1 {{runs}}); do PYTHON_GIL=0 PSYCOPG_IMPL=python DATABASE_URL="{{PG_URL}}" build/venv-ft/bin/python scripts/gil_free_pytest.py tests/test_race_admission.py tests/test_race_durable.py tests/test_race.py tests/test_race_deadline.py tests/test_race_shapes.py tests/test_watched_descent.py tests/test_hedge.py tests/test_settle.py tests/test_choice.py tests/test_race_publish_seal.py -q --no-cov -p no:cacheprovider || exit 1; done
 
 # --- database ---
 

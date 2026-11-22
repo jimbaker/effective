@@ -135,7 +135,7 @@ def test_a_stale_claim_changes_nothing(tmp_path: Any, monkeypatch: pytest.Monkey
     and its checkpoints are the ones the second worker left. Events change only by the parent's
     answer from a swept last attempt, which Absurd's worker also sends. The stale worker's batch
     returns, and its ctx reports the attempt it claimed."""
-    monkeypatch.setattr(sqlite, "CLAIM_LEASE_SECONDS", 0.0)
+    monkeypatch.setattr(sqlite, "CLAIM_TIMEOUT_SECONDS", 0)
     wrong = {}
     cells = [(s, se, fe) for s in STALLS for se in STALE_ENDS for fe in (*FRESH_ENDS, None)]
     for n, (stall, stale_end, fresh_end) in enumerate(cells):
@@ -156,7 +156,7 @@ def test_a_checkpoint_extends_the_claim(tmp_path: Any, monkeypatch: pytest.Monke
     checkpoint write extends its claim, so a second worker polling after the first lease would
     have expired finds nothing to reclaim."""
     clock = HeldClock(datetime.now(UTC))
-    monkeypatch.setattr(sqlite, "CLAIM_LEASE_SECONDS", 10.0)
+    monkeypatch.setattr(sqlite, "CLAIM_TIMEOUT_SECONDS", 10)
     path = str(tmp_path / "lease.db")
     live, poller = SqliteApp(path, clock=clock), SqliteApp(path, clock=clock)
     turns = {n: (threading.Event(), threading.Event()) for n in (1, 2)}

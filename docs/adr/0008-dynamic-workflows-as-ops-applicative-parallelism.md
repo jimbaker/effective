@@ -119,8 +119,11 @@ A durable gather holds one `write_lock` around the connection I/O and runs each 
 tool or model call) outside it. The SQLite engine shares the lock between ctx and ledger
 ([`src/effective/engines/sqlite.py`](../../src/effective/engines/sqlite.py)); `ConcurrentAbsurdCtx` ([`src/effective/engines/absurd.py`](../../src/effective/engines/absurd.py)) does the
 same over the Absurd SDK's public `begin_step`/`complete_step` split, so branch tools overlap
-while commits serialize on the one task connection. `ConcurrentAbsurdCtx` is constructed only in
-tests; a worker passing the raw SDK ctx runs branches in index order.
+while commits serialize on the one task connection. It is the production ctx, not a test
+harness: `_adapt_ctx` builds one over every raw SDK ctx a handler, a fork or a child task is
+handed, so a deployed worker runs branches concurrently, peeks a branch's await, and races as
+SQLite does, and the conformance suite runs the same ctx. A handler over `SdkCtx`, the adapter
+without the lock, runs branches in index order.
 
 The shape is CPython's GIL:
 

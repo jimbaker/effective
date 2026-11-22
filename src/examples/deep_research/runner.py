@@ -190,7 +190,7 @@ def governed(
         if not has(Feature.from_params(adapted.recorded_params()), Feature.BUDGET_SHARES):
             raise QueuedBeforeShares()
         measured = MeasuredBudget(run_id=run, overall=budget, on_exhaust="fail")
-        ran = DurableHandler(ctx, answer(), op_layers=[noted, capped], budget=measured).run(
+        ran = DurableHandler(adapted, answer(), op_layers=[noted, capped], budget=measured).run(
             workflow
         )
         stopping = refusals[-1:] if ran["stopped"] == "budget" else []

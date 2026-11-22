@@ -74,7 +74,7 @@ that Effective uses:
 |---|---|
 | claim and lease | single writer, so no `SKIP LOCKED`: a claim selects and updates one claimable task under the engine's write lock, and an expired `claim_expires_at` makes a dead worker's task reclaimable |
 | checkpoint store | rows keyed `(task_id, name)`, upserted with `ON CONFLICT ... DO UPDATE` |
-| await and emit | a waits table; `await_event` parks, `emit_event` wakes by name, and the recorded payload re-binds on replay |
+| await and emit | an `events` table keyed by name, and `tasks.waiting_event` for the waiter; `await_event` parks, `emit_event` wakes by name, and the recorded payload re-binds on replay |
 | ledger | `SqliteLedger`, append-only by a trigger that raises `RAISE(ABORT, ...)` on UPDATE or DELETE, idempotent by `ON CONFLICT(event_id) DO NOTHING` |
 | task ids | `uuid7`, generated in Python |
 | drive | pull-only like Absurd: `SqliteApp.work_batch` claims one ready task; `run_until_result` drains |

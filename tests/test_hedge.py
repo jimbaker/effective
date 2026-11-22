@@ -20,7 +20,7 @@ the race answers `TimedOut`. Nothing sleeps and nothing waits out a margin.
 
 **On a ctx whose branches cannot overlap the hedge degenerates**, and the row below pins it: a
 sequential interpreter runs the first attempt to its end before it reaches the hedge arm, so the
-second attempt never starts and the first always wins. That is the path a deployed Absurd worker
+second attempt never starts and the first always wins. That is the path a handler over `SdkCtx`
 takes, and it is the limit that IS structural.
 """
 
@@ -52,7 +52,7 @@ comparison is between two instants the race read."""
 
 
 class _Sequential:
-    """A ctx whose branches cannot overlap, which is what a deployed Absurd worker hands a race."""
+    """A ctx whose branches cannot overlap, as a handler over `SdkCtx` runs a race."""
 
     concurrent_safe = False
 

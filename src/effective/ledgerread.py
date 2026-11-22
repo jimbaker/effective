@@ -5,10 +5,10 @@ Rows come in append order (`seq`), payloads decoded to dicts, so a reader such a
 `runview.run_view` sees the same value whichever engine answered.
 """
 
-import json
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
+from effective.engines.sqlite import read_json
 from effective.sql import bind
 
 if TYPE_CHECKING:
@@ -16,7 +16,8 @@ if TYPE_CHECKING:
 
 
 def sqlite_payloads(conn: sqlite3.Connection, run_id: str) -> tuple[dict[str, Any], ...]:
-    """The rows of `run_id`; a store with no ledger table has none."""
+    """The rows of `run_id`, read as Postgres's `jsonb` keeps them; a store with no ledger table
+    has none."""
     try:
         rows = conn.execute(
             *bind(
@@ -26,7 +27,7 @@ def sqlite_payloads(conn: sqlite3.Connection, run_id: str) -> tuple[dict[str, An
         ).fetchall()
     except sqlite3.OperationalError:
         return ()
-    return tuple(json.loads(row[0]) for row in rows)
+    return tuple(read_json(row[0]) for row in rows)
 
 
 def pg_payloads(conn: psycopg.Connection[Any], run_id: str) -> tuple[dict[str, Any], ...]:

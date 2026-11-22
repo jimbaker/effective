@@ -13,7 +13,7 @@ dependencies = [
     "pydantic>=2.10",
     "httpx>=0.28",
     "pyyaml>=6.0",
-    "absurd-sdk>=0.5.0",
+    "absurd-sdk>=0.5.1",
     # Exact pin: the code engine's entry path and its clock policy follow this API, so a bump
     # re-runs the engine's suites and the coverage probe.
     "pydantic-monty==1.1.0",

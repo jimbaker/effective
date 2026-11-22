@@ -256,7 +256,7 @@ deadline is, so every bound names its instant.
 | a timeout is an outcome in the same choice checkpoint | one authority decides |
 | a completion at exactly the deadline is a timeout | the bound is the instant, not the interval |
 | the deadline is read before the first branch runs and at every wake after it | a race whose deadline is already behind it starts nothing, which is the state a crash before the choice leaves a retry in |
-| on a ctx whose branches cannot overlap, a branch already running when the deadline arrives finishes | a sequential interpreter reads the deadline between branches and nowhere else, and a deployed Absurd worker takes that path |
+| on a ctx whose branches cannot overlap, a branch already running when the deadline arrives finishes | a sequential interpreter reads the deadline between branches and nowhere else, and a handler over `SdkCtx` takes that path |
 
 **The instant is what a restart cannot extend, and it is already durable when the race sees it.**
 A workflow reads its clock through a `step` and hands the answer in, which is `await_until`'s

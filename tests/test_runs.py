@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from _jsonb import AS_JSONB, AWKWARD
 
 from effective.api import await_event, call_tool, compose_key
 from effective.cost import MeteredInterpreter, Usage
@@ -68,7 +69,8 @@ def test_a_failed_run_carries_its_reason(store):
     database, which is the drop-out that produced this module."""
     boom = next(r for r in read_sqlite_runs(store) if r.task_name == "boom")
     assert boom.failure is not None
-    assert "not what the park awaited" in boom.failure
+    assert boom.failure.startswith("Traceback (most recent call last):"), boom.failure
+    assert boom.failure.rstrip().endswith("not what the park awaited"), boom.failure
     assert next(r for r in read_sqlite_runs(store) if r.task_name == "ok").failure is None
 
 
@@ -123,3 +125,34 @@ def test_the_conn_form_reads_an_in_memory_store():
         assert run.run_id == "r-mem"
     finally:
         app.close()
+
+
+def test_a_cancelled_run_reads_as_cancelled(tmp_path: Path):
+    """`SqliteApp.cancel` writes `cancelled`, so the reader maps it, not refusing the store."""
+    db = tmp_path / "cancelled.db"
+    app = SqliteApp(str(db))
+
+    @app.register_task("parks")
+    def task(params, ctx):
+        return DurableHandler(
+            ctx, MeteredInterpreter(llm=lambda _op: ({}, Usage()), tools=lambda _op: "ran")
+        ).run(lambda: _parks(params["run_id"]))
+
+    task_id = app.spawn("parks", {"run_id": "r-cancelled"})
+    app.work_batch()
+    app.cancel(task_id)
+    app.close()
+    (run,) = read_sqlite_runs(db)
+    assert (run.state, run.state.live) == (RunState.CANCELLED, False)
+
+
+def test_a_runs_params_read_back_as_jsonb_keeps_them(tmp_path: Path):
+    """The run list reads a task's params as the engine hands them to its body, in the form
+    Postgres's `jsonb` keeps."""
+    db = tmp_path / "jsonb.db"
+    app = SqliteApp(str(db))
+    app.spawn("never-run", {"awkward": AWKWARD})
+    app.close()
+    (run,) = read_sqlite_runs(db)
+    assert run.params is not None
+    assert repr(run.params["awkward"]) == AS_JSONB

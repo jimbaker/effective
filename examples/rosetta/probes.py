@@ -84,15 +84,15 @@ def scratch() -> Iterator[Path]:
 
 
 @contextlib.contextmanager
-def lease(seconds: float) -> Iterator[None]:
-    """Shorten the SQLite engine's claim lease, so a worker that died is reclaimed at once."""
+def lease(seconds: int) -> Iterator[None]:
+    """Shorten the SQLite engine's claim timeout, so a worker that died is reclaimed at once."""
     from effective.engines import sqlite
 
-    held, sqlite.CLAIM_LEASE_SECONDS = sqlite.CLAIM_LEASE_SECONDS, seconds
+    held, sqlite.CLAIM_TIMEOUT_SECONDS = sqlite.CLAIM_TIMEOUT_SECONDS, seconds
     try:
         yield
     finally:
-        sqlite.CLAIM_LEASE_SECONDS = held
+        sqlite.CLAIM_TIMEOUT_SECONDS = held
 
 
 class EffectiveWorker:
@@ -149,7 +149,7 @@ def effective_crash() -> Calls:
             raise Crash("the worker died after the model answered")
         return answer
 
-    with scratch() as directory, lease(0.0):
+    with scratch() as directory, lease(0):
         first = EffectiveWorker(directory / "rag.db", world, program)
         run = first.app.spawn("rag", {})
         with contextlib.suppress(Crash):

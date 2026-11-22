@@ -32,6 +32,7 @@ operators (3.38), the append-only trigger via ``RAISE(ABORT)``.
 
 import itertools
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -39,7 +40,8 @@ import time
 import traceback
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
+from decimal import Decimal
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, assert_never
 from uuid import UUID, uuid7
@@ -48,11 +50,15 @@ from pydantic_core import to_jsonable_python
 
 from effective.cost import RecordedFormat, admitted
 from effective.engines import (
+    CLAIM_TIMEOUT_FAILURE,
+    CLAIM_TIMEOUT_SECONDS,
     REPARK_MARGIN,
     Failure,
     TaskSnapshot,
     TaskState,
     drain,
+    failure_record,
+    read_failure,
     wall_clock,
 )
 from effective.handlers.base import Attempt, EngineSignal, failing_leaf
@@ -79,7 +85,6 @@ from effective.sql import bind
 if TYPE_CHECKING:
     from effective.parked import ParkedTask
 
-CLAIM_LEASE_SECONDS = 30.0
 DEFAULT_MAX_ATTEMPTS = 5
 
 # A task id is a `UUID` OBJECT at every seam — never a string the caller might parse.
@@ -244,16 +249,60 @@ def enable_wal(conn: sqlite3.Connection) -> str:
     return conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
 
 
+def read_json(text: str) -> Any:
+    """Stored JSON text read back as Postgres's `jsonb` hands Absurd's values back, so a value
+    replays alike on either engine: an object's members in jsonb's order, shorter keys first and
+    then by their UTF-8 bytes, the last of a repeated key; and a number as `numeric` writes it,
+    so one with no fraction digits (`1e+16`, `1.5e+3`) is an integer and a zero has no sign."""
+    return json.loads(text, parse_float=_jsonb_number, object_pairs_hook=_jsonb_object)
+
+
+def _jsonb_number(literal: str) -> int | float:
+    exact = Decimal(literal)
+    match exact.as_tuple().exponent:
+        case int(exponent) if exponent >= 0:
+            return int(exact)
+        case _:
+            return 0.0 if exact.is_zero() else float(literal)
+
+
+def _jsonb_object(members: list[tuple[str, Any]]) -> dict[str, Any]:
+    kept = dict(members)
+    return dict(sorted(kept.items(), key=lambda member: _jsonb_key(member[0])))
+
+
+def _jsonb_key(key: str) -> tuple[int, bytes]:
+    encoded = key.encode()
+    return len(encoded), encoded
+
+
 def _failure_text(error: BaseException) -> str:
-    """A failed task's `failure`: the error's `repr`, then its notes, a line each."""
-    return "\n".join([repr(error), *getattr(error, "__notes__", ())])
+    """A failed task's `failure`: the record Absurd's SDK keeps for a failed run, as JSON."""
+    return json.dumps(failure_record(error))
 
 
-def _failure(text: str) -> Failure:
-    """A stored failure as a `Failure`, its kind the type name its `repr` opens with. A failure the
-    engine wrote itself, a lease that ran out on the last attempt, names no type."""
-    kind, paren, _ = text.partition("(")
-    return Failure(kind if paren and kind.isidentifier() else None, text)
+def _raised_alone(error: BaseException) -> BaseException:
+    """`error` raised `from None`, as Absurd's worker raises the error it records, so a leaf of a
+    group that was never raised alone has a traceback to record."""
+    try:
+        raise error from None
+    except BaseException as recorded:
+        return recorded
+
+
+def stored_failure(text: str) -> Failure:
+    """A stored failure as a `Failure`, read as Absurd's record is. A row written before the
+    engine kept that record holds the error's `repr`, its kind the type name the text opens
+    with, and the claim sweep's message bare, which names no type."""
+    try:
+        record = json.loads(text)
+    except ValueError:
+        kind, paren, _ = text.partition("(")
+        return Failure(kind if paren and kind.isidentifier() else None, text)
+    return read_failure(record)
+
+
+_CLAIM_TIMEOUT = json.dumps(CLAIM_TIMEOUT_FAILURE)
 
 
 class _Suspend(EngineSignal):
@@ -414,7 +463,7 @@ def read_sqlite_params(conn: sqlite3.Connection, task_id: UUID) -> dict[str, Any
     row = conn.execute(*bind(t"SELECT params FROM tasks WHERE task_id={task_id}")).fetchone()
     if row is None:
         raise LookupError(f"no task {task_id} in this store to read params from")
-    return json.loads(row[0])
+    return read_json(row[0])
 
 
 def _root_in(conn: sqlite3.Connection) -> RootScope | None:
@@ -497,11 +546,33 @@ def immediate(conn: sqlite3.Connection) -> Iterator[None]:
 
 
 class ClaimLost(RuntimeError):
-    """A checkpoint write from a claim the task has moved past.
+    """A checkpoint write the task no longer takes: from a claim it has moved past, or from
+    outside any claim into a task that failed or was cancelled.
 
     A claim is stale once its task is no longer running as the attempt it claimed: another worker
     reclaimed an expired lease, which starts the next attempt, or the claim sweep failed the task
-    on its last attempt. Absurd's `set_task_checkpoint_state` raises for the same run."""
+    on its last attempt. Absurd's `set_task_checkpoint_state` raises for the same run, and for a
+    failed run or a cancelled task whoever writes. `attempt` is the claim's, or `None` for a write
+    from outside one."""
+
+    def __init__(self, task_id: UUID | None, attempt: int | None, name: Key) -> None:
+        super().__init__(task_id, attempt, name)
+        self.task_id = task_id
+        self.attempt = attempt
+        self.name = name
+
+    def __str__(self) -> str:
+        match self.attempt:
+            case None:
+                return (
+                    f"task {self.task_id} failed or was cancelled, so it takes no checkpoint "
+                    f"from outside a claim, and {self.name.display()!r} was not written"
+                )
+            case attempt:
+                return (
+                    f"task {self.task_id} is no longer running as attempt {attempt}, so its "
+                    f"checkpoint {self.name.display()!r} was not written"
+                )
 
 
 class LedgerClaimLost(ClaimLost):
@@ -509,8 +580,6 @@ class LedgerClaimLost(ClaimLost):
 
     def __init__(self, task_id: UUID | None, attempt: int, event_id: Key) -> None:
         super().__init__(task_id, attempt, event_id)
-        self.task_id = task_id
-        self.attempt = attempt
         self.event_id = event_id
 
     def __str__(self) -> str:
@@ -541,7 +610,8 @@ class SqliteTaskContext:
     ``claimed_as`` is the attempt the worker's claim runs as. A checkpoint write lands only while
     the task is running as that attempt, raises ``ClaimLost`` otherwise, and extends the claim's
     lease as Absurd's checkpoint write does. A ctx built outside a claim passes ``None`` and
-    writes unfenced.
+    writes into any task but a failed or cancelled one, as Absurd's checkpoint write refuses
+    those whoever writes.
 
     ``clock`` is the app's, so every deadline the ctx compares reads the time its app reads.
     """
@@ -565,6 +635,7 @@ class SqliteTaskContext:
         # attempt it woke, and the claim is what ends one. See `_clock_woke_us`.
         self._spent_wakes: set[str] = set()
         self._spawned: Mapping[str, Any] | None = None
+        self._written: dict[Key, str] = {}
 
     @property
     def attempt(self) -> Attempt:
@@ -614,8 +685,8 @@ class SqliteTaskContext:
             row = self.conn.execute(
                 *bind(t"SELECT state FROM checkpoints WHERE task_id={task_id} AND name={name}")
             ).fetchone()
-        if row is not None:  # already committed on a prior attempt — do NOT re-run the thunk
-            return json.loads(row[0]) if row[0] is not None else None
+        if row is not None:  # already committed — do NOT re-run the thunk
+            return self._recorded(name, row[0])
         result = thunk()  # OUTSIDE the lock: tool work overlaps across branches
         with self._guard:
             task_id, state, claimed_as = self.task_id, json.dumps(result), self.claimed_as
@@ -623,25 +694,35 @@ class SqliteTaskContext:
                 *bind(
                     t"INSERT INTO checkpoints (task_id, name, state) "
                     t"SELECT {task_id}, {name}, {state} "
-                    t"WHERE {claimed_as} IS NULL OR EXISTS (SELECT 1 FROM tasks "
-                    t"WHERE task_id={task_id} AND attempt={claimed_as} AND state='running') "
+                    t"WHERE CASE WHEN {claimed_as} IS NULL THEN NOT EXISTS (SELECT 1 FROM tasks "
+                    t"WHERE task_id={task_id} AND state IN ('failed', 'cancelled')) "
+                    t"ELSE EXISTS (SELECT 1 FROM tasks WHERE task_id={task_id} "
+                    t"AND attempt={claimed_as} AND state='running') END "
                     t"ON CONFLICT(task_id, name) DO UPDATE SET state=excluded.state"
                 )
             ).rowcount
             if written and claimed_as is not None:
                 self._extend_claim()
+            if written:
+                self._written[name] = state
         if written == 0:
-            raise ClaimLost(
-                f"task {task_id} is no longer running as attempt {claimed_as}, so its "
-                f"checkpoint {name.stored()!r} was not written"
-            )
+            raise ClaimLost(task_id, claimed_as, name)
         return result
+
+    def _recorded(self, name: Key, stored: str | None) -> Any:
+        """A checkpoint's value as Absurd's SDK serves it: as it was handed when this claim wrote
+        it, which the SDK's cache holds, and otherwise as the store's `jsonb` keeps it."""
+        if stored is None:
+            return None
+        with self._guard:
+            handed = self._written.get(name)
+        return read_json(stored) if handed is None else json.loads(handed)
 
     def _extend_claim(self) -> None:
         """Push the claim's lease out by a full lease while the task still runs as its attempt;
         called under the guard, right after a fenced checkpoint write landed."""
         task_id, claimed_as = self.task_id, self.claimed_as
-        expires_at = self._clock() + CLAIM_LEASE_SECONDS
+        expires_at = self._clock() + CLAIM_TIMEOUT_SECONDS
         self.conn.execute(
             *bind(
                 t"UPDATE tasks SET claim_expires_at={expires_at} WHERE task_id={task_id} "
@@ -656,36 +737,40 @@ class SqliteTaskContext:
             row = self.conn.execute(
                 *bind(t"SELECT state FROM checkpoints WHERE task_id={task_id} AND name={name}")
             ).fetchone()
-        return (False, None) if row is None else (True, json.loads(row[0]))
+        return (False, None) if row is None else (True, self._recorded(name, row[0]))
 
     def settle(self, name: Key, value: Any, /) -> Any:
         """Write `value` under `name` unless the store holds one, then return what it holds.
 
         The write carries `step`'s fence and extends the claim's lease as `step` does, and one
         critical section covers the write and the read, so the value returned is the one every
-        later reader sees."""
+        later reader sees. As the SDK's does, the write's first read is the store's and a later
+        one in the same claim serves the value as it was handed."""
         task_id, state, claimed_as = self.task_id, json.dumps(value), self.claimed_as
         with self._guard:
+            if (handed := self._written.get(name)) is not None:
+                return json.loads(handed)
             written = self.conn.execute(
                 *bind(
                     t"INSERT INTO checkpoints (task_id, name, state) "
                     t"SELECT {task_id}, {name}, {state} "
-                    t"WHERE {claimed_as} IS NULL OR EXISTS (SELECT 1 FROM tasks "
-                    t"WHERE task_id={task_id} AND attempt={claimed_as} AND state='running') "
+                    t"WHERE CASE WHEN {claimed_as} IS NULL THEN NOT EXISTS (SELECT 1 FROM tasks "
+                    t"WHERE task_id={task_id} AND state IN ('failed', 'cancelled')) "
+                    t"ELSE EXISTS (SELECT 1 FROM tasks WHERE task_id={task_id} "
+                    t"AND attempt={claimed_as} AND state='running') END "
                     t"ON CONFLICT(task_id, name) DO NOTHING"
                 )
             ).rowcount
             if written and claimed_as is not None:
                 self._extend_claim()
+            if written:
+                self._written[name] = state
             row = self.conn.execute(
                 *bind(t"SELECT state FROM checkpoints WHERE task_id={task_id} AND name={name}")
             ).fetchone()
         if row is None:
-            raise ClaimLost(
-                f"task {task_id} is no longer running as attempt {claimed_as}, so "
-                f"{name.stored()!r} was not settled"
-            )
-        return json.loads(row[0])
+            raise ClaimLost(task_id, claimed_as, name)
+        return read_json(row[0])
 
     def await_event(self, name: Key, /) -> Any:
         found, payload = self.peek_event(name)
@@ -701,8 +786,14 @@ class SqliteTaskContext:
         | is settled                                | what it settled, whatever since    |
         | is open, the clock woke this task         | ``Expired``, settled now           |
         | is open, its event is stored              | ``Arrived``, settled now           |
-        | is open, no event, the deadline passed    | ``Expired``, settled now           |
-        | is open, no event, the deadline is ahead  | park on both                       |
+        | is open, no event                         | park on both                       |
+
+        A deadline already passed parks too, as the reference engine's does with a timeout of 0:
+        the park is due at once, and the claim it wakes answers ``Expired`` by row two. It keeps
+        its deadline, as the reference's does, so an emitter whose clock reads before this one's
+        still finds it expired. Only a deadline at or before the epoch, ``ON_RECORD``'s, moves to
+        the smallest positive instant, because ``available_at = 0`` is the park that named no
+        deadline.
 
         Row one is what makes this replayable: the settle is the record that survives, which a
         wait with one possible answer can do without and a wait with two cannot. **What enforces
@@ -735,9 +826,7 @@ class SqliteTaskContext:
         found, payload = self.peek_event(name)
         if found:
             return settled_wait(self.settle(decided, ["arrived", payload]))
-        if self._clock() >= deadline:
-            return settled_wait(self.settle(decided, ["expired"]))
-        raise _Suspend(event=name, until=deadline)
+        raise _Suspend(event=name, until=max(deadline, math.ulp(0.0)))
 
     def _clock_woke_us(self, name: Key, /) -> bool:
         """Whether this claim is the deadline's wake for a park on ``name``, consuming it.
@@ -789,16 +878,19 @@ class SqliteTaskContext:
             ).fetchone()
         if row is None:
             return False, None
-        return True, json.loads(row[0]) if row[0] is not None else None
+        return True, read_json(row[0]) if row[0] is not None else None
 
     def sleep_until(self, when: datetime, /, *, name: Key) -> None:
-        # `name` is unused here, like `repark`'s: a SQLite sleep is NAMELESS — the wake time
-        # lands on `tasks.available_at` and no checkpoint row is written at all, so there is
-        # nothing for an identity to key. The parameter exists because the seam is shared with
-        # Absurd, where the timer really does have a checkpoint of its own.
-        if self._clock() >= when.timestamp():
+        """Sleep until the wake time this sleep first named, as the SDK's `sleep_until` does: the
+        first ask settles `when` under `name` as ISO text, and every replay sleeps to that, so a
+        `when` computed afresh on each replay does not move the wake."""
+        # An aware time keeps its offset, as the SDK stores it; a naive one is resolved in local
+        # time, its fold included, since the SDK cannot compare one with its clock.
+        instant = (when if when.utcoffset() is not None else when.astimezone(UTC)).isoformat()
+        wake = datetime.fromisoformat(self.settle(name, instant)).timestamp()
+        if self._clock() >= wake:
             return None
-        raise _Suspend(until=when.timestamp())
+        raise _Suspend(until=wake)
 
     def clock(self) -> float:
         return self._clock()
@@ -835,8 +927,8 @@ class SqliteTaskContext:
 
     def repark(self, name: str, /) -> None:
         """Park the task `REPARK_MARGIN` past its clock, spending no attempt. `name` is
-        unused, since a SQLite sleep checkpoints no wake time, where Absurd's checkpoints one under
-        `name`."""
+        unused, since a SQLite repark checkpoints no wake time, where Absurd's checkpoints one
+        under `name`."""
         raise _Suspend(until=self._clock() + REPARK_MARGIN)
 
 
@@ -926,7 +1018,7 @@ class SqliteLedger:
                 )
             ).fetchone()
             if inserted is not None:
-                return json.loads(payload)
+                return json.loads(payload)  # as handed, as the Postgres ledger returns it
             if claimed_as is not None and not _runs_as(self.conn, fenced_task, claimed_as):
                 raise LedgerClaimLost(fenced_task, claimed_as, event_id)
             # The append LOST a conflict. `DO NOTHING` returns no row, so read back the winner —
@@ -950,7 +1042,7 @@ class SqliteLedger:
             ).fetchone()
         refuse_placed_writer_collision(row.event_id, writer, None if held is None else held[:2])
         refuse_a_lineage_collision(row.event_id, self.hypothetical, bool(held[3]))
-        return json.loads(held[2])
+        return read_json(held[2])
 
     def read(self, event_id: Key) -> dict[str, Any] | None:
         """The payload on record under `event_id` in this writer's lineage: a canonical reader
@@ -964,7 +1056,7 @@ class SqliteLedger:
                     t"AND hypothetical={hypothetical}"
                 )
             ).fetchone()
-        return None if held is None else json.loads(held[0])
+        return None if held is None else read_json(held[0])
 
 
 type TaskFn = Callable[[dict[str, Any], SqliteTaskContext], Any]
@@ -1222,7 +1314,7 @@ class SqliteApp:
                 case None:
                     raise LookupError(f"no task {task_id}")
                 case ("cancelled", params_json) if DONE_EVENT_PARAM in (
-                    params := json.loads(params_json)
+                    params := read_json(params_json)
                 ):
                     _deliver(
                         self.conn, params[DONE_EVENT_PARAM], cancelled_payload(), self.clock()
@@ -1239,22 +1331,24 @@ class SqliteApp:
 
     def _claim_locked(self) -> tuple[UUID, str, str, int, int] | None:
         now = self.clock()
-        # A 'running' task whose lease has expired lost its worker mid-execution, and that
-        # execution counts. On its last attempt the task fails here, as Absurd's claim sweep
+        # A 'running' task whose claim has expired counts that execution, whether its worker
+        # died or is still inside a step: the claim is what a worker holds a task by. On its
+        # last attempt the task fails here, as Absurd's claim sweep
         # fails it through `fail_run`; otherwise the reclaim below starts the next attempt.
         self.conn.execute(
             *bind(
                 t"UPDATE tasks SET state='failed', claimed_by=NULL, "
-                t"failure='worker repeatedly died; reclaim exceeded max_attempts' "
+                t"failure={_CLAIM_TIMEOUT} "
                 t"WHERE state='running' AND claim_expires_at IS NOT NULL "
                 t"  AND claim_expires_at <= {now} AND attempt >= max_attempts"
             )
         )
         # Claimable: a ready/sleeping task whose time has come, OR a 'running' task whose
-        # lease has expired — the worker that held it died mid-run (no `except` fired, so it
-        # never re-queued). Reclaiming it re-runs from scratch, replaying committed
-        # checkpoints: worker-death + fresh-worker-resume, the durability story (the
-        # Cloudflare-DO eviction case). The lease bounds how long a dead worker holds a task.
+        # claim has expired: its worker died mid-run (no `except` fired, so it never
+        # re-queued), or ran past the claim without a checkpoint to renew it. Reclaiming it
+        # re-runs from scratch, replaying committed checkpoints: worker-death +
+        # fresh-worker-resume, the durability story (the Cloudflare-DO eviction case). The claim
+        # timeout bounds how long a dead worker holds a task.
         # CLAIM ONLY WHAT THIS WORKER CAN RUN. A task whose name is not registered here is not
         # this worker's to touch: claiming it and then failing on the registry lookup conflates two
         # different things — "the task BODY raised" (a workflow failure; retry, burn an attempt)
@@ -1297,7 +1391,7 @@ class SqliteApp:
         #
         # This is the only place that has to know: a READER asking "is this parked" asks for
         # `state='waiting'` instead, so a registration a park left behind answers nobody.
-        expires_at, claimed = now + CLAIM_LEASE_SECONDS, row[0]
+        expires_at, claimed = now + CLAIM_TIMEOUT_SECONDS, row[0]
         return self.conn.execute(
             *bind(
                 t"UPDATE tasks SET state='running', claimed_by='w', "
@@ -1321,7 +1415,7 @@ class SqliteApp:
         The row is failed only while the claim still runs it. The parent is answered while the
         task is still at this claim's attempt, which includes a task the claim sweep failed under
         it, as Absurd's worker answers for the task's latest run."""
-        failure = _failure_text(noted(leaf, raised))
+        failure = _failure_text(_raised_alone(noted(leaf, raised)))
         with self.write_lock:
             self.conn.execute(
                 *bind(
@@ -1351,14 +1445,14 @@ class SqliteApp:
         if claimed is None:
             return False
         task_id, name, params_json, attempt, max_attempts = claimed
-        params = json.loads(params_json)
+        params = read_json(params_json)
         ctx = self.context(task_id, claimed_as=attempt)
         try:
             # Serialized inside the attempt, so a result no JSON can hold fails the attempt as the
             # body raising would. `to_jsonable_python`, not a bare `json.dumps`: the substrate's
             # serde policy is one policy, the round-trip the ledger and the checkpoints use.
             result_json = json.dumps(
-                to_jsonable_python(self._tasks[name](json.loads(params_json), ctx))
+                to_jsonable_python(self._tasks[name](read_json(params_json), ctx))
             )
         except _Suspend as s:
             if s.event is not None:
@@ -1444,8 +1538,8 @@ class SqliteApp:
         state, result, failure = row
         return TaskSnapshot(
             TaskState.PENDING if state == "ready" else TaskState(state),
-            json.loads(result) if result is not None else None,
-            None if failure is None else _failure(failure),
+            read_json(result) if result is not None else None,
+            None if failure is None else stored_failure(failure),
         )
 
     def run_until_result(self, task_id: UUID, max_batches: int = 64) -> TaskSnapshot | None:

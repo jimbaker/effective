@@ -34,8 +34,8 @@ def test_absurd_events_alias_across_tasks_sharing_a_composed_name():
     any record that two generations shared one authorization. Run-scoping the name does not
     separate them, because the run id is constant across the chain.
 
-    **SQLite cannot show this**: its events are addressed by `(task_id, name)`
-    (`sqlite.py:153-157`), so a green 0<->1 pass proves nothing here.
+    SQLite keys events by name as well, so it shows the same; this test runs on Absurd because
+    Absurd is the reference.
 
     **This test pins ENGINE semantics and never flips.** It imports no `effective` module and
     composes the park name by hand, so what it asserts is Absurd's own behavior: a

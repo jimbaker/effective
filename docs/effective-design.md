@@ -200,9 +200,9 @@ easy to get backwards. A ctx advertising `concurrent_safe` runs branches under s
 concurrency, where *"tools overlap, writes serialize (sequential consistency, a partial order on
 the ledger)"*; otherwise branches run sequentially and the order is branch-index
 (`absurd.py:1874-1879`). As shipped, the SQLite engine passes its write lock and so **is**
-concurrent (`sqlite.py:890`, `:439`), while a worker that hands the handler the raw SDK ctx is
-**not**, because a raw ctx does not advertise `concurrent_safe` (`absurd.py:2570`). The conformance harness wraps both, which is why a claim about
-"the durable path" has to say which wiring it means.
+concurrent (`sqlite.py:890`, `:439`), and so is a deployed Absurd worker: the handler adapts a
+raw SDK ctx to `ConcurrentAbsurdCtx` (`engines/absurd.py`, `_adapt_ctx`). A ctx that does not
+advertise `concurrent_safe`, such as `SdkCtx`, runs branches in index order.
 
 So read the rule as **a quotient**, and one that composes recursively. What a handler owes is the
 multiset of rows plus the **required precedence**: sequential composition preserves precedence, and
@@ -334,7 +334,7 @@ capability that is absent, or miss one that is already there.
 | | fact | where |
 |---|---|---|
 | 1 | **Nothing chooses a schedule, and the seam to choose one is already there.** No enabled-set and no `advance(branch_i)` exist in `src/`, and branches run on OS threads via `asyncio.to_thread` under a `TaskGroup`, so CPython picks. An `op_layer` that blocks before its `yield op` picks instead, on both handlers and with no change to a drive loop, because one layer object is re-injected into every child | `recording.py:679-681`, `absurd.py:2001-2007`, `:1822`, `layers.py:329` |
-| 2 | **Concurrency is a property of the ctx**, whose wiring §3.3 states. What that account leaves out is the reach: every `ConcurrentAbsurdCtx` construction is in `tests/`, so the concurrent durable gather described anywhere below is the harness's | `absurd.py:1881-1888` |
+| 2 | **Concurrency is a property of the ctx**, whose wiring §3.3 states. Both engines hand a handler a concurrent ctx, so the concurrent durable gather described below is the deployed one | `engines/absurd.py`, `_adapt_ctx` |
 | 3 | **"Serialized writes" serializes access, not order.** The lock wraps `begin_step` and `complete_step`; the thunk, which is where a ledger append rides, runs lock-free | `absurd.py:931-939`, `:1528`, `effective/engines/sqlite.py:461-483` |
 | 4 | **An author's `await_event` inside a branch works**, given a ctx with `peek_event`, and parks the whole round. A *spawn done-event* await is refused, because it is `ABSOLUTE` and nothing may complete it. A branch **sleep** parks on the durable path and is a silent no-op on the recorder | `absurd.py:1704-1722`, `ops.py:666-697`, `recording.py:841-842` |
 
@@ -631,7 +631,7 @@ so `Chosen` means every winner landed strictly before it.
 
 The deadline is read before the first branch runs, so a race whose deadline is already behind it
 starts nothing. What a ctx whose branches cannot overlap can promise after that is weaker, and it
-is the path a deployed Absurd worker takes: the deadline is read between branches, so a branch
+is the path a handler over `SdkCtx` takes: the deadline is read between branches, so a branch
 already running when it arrives finishes rather than stopping at its next admission.
 
 ### 6.2 `unfold`: one driver, three decisions
@@ -1309,7 +1309,7 @@ claim about coverage that nobody can audit.
 |---|---|
 | cancelling a loser's own work | a quorum stops its losers at op admission, which is not the same as stopping a request already sent: an op past admission runs to its end and records its result, and its spend reaches the meter at the barrier. Stopping an op mid-stream exists for an op a face stops, recorded as a `Cancelled` result; a loser does not use it, and whether a provider stops billing on disconnect is unmeasured |
 | a race's alternatives parking | an await or a sleep inside a race branch is refused by the op's kind, so a race today is among branches that are running. Lifting it reuses a gather's park-and-replay path, and racing several alternatives parked on DISTINCT events needs an engine wait-any, which neither engine has |
-| a deadline over branches that PARK | a race's deadline is built and so is a bounded wait, both taking an absolute instant. Neither reaches a race whose branches are parked, since a race branch may not park at all. The ctx surfaces also still differ: `await_until` answers a `WaitOutcome` on SQLite alone |
+| a deadline over branches that PARK | a race's deadline is built and so is a bounded wait, both taking an absolute instant. Neither reaches a race whose branches are parked, since a race branch may not park at all. |
 | compensating what a stopped loser committed | cancellation's residue is reversal, and forced: a committed row is undone only by a later row, and a cancel that unwound a captured stack is what the no-`call/cc` invariant refuses. The cut is voluntary, so no enumeration over cuts is owed, and the signal races the loser, so the footprint to compensate is the one the barrier sees. [`wiki/concepts/recursion-shapes.md`](../wiki/concepts/recursion-shapes.md) |
 | sharing | memoization and dynamic programming need two paths to reach one durable result. A naming rule where placement always separates footprints cannot express it, so a sharing combinator must name its subproblem by a semantic key the author supplies |
 | `monitor` | the name is reserved for evaluation over outside arrivals, which waits on a bridge that delivers them. Watching a run while it goes is telemetry, with no op |

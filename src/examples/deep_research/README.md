@@ -166,56 +166,56 @@ $ uv run deep-research demo --format json
   },
   "claims": [
     {
-      "cell": "launch",
-      "value": "2029",
-      "quote": "Kestrel launched in 2029",
       "url": "https://blog.example/kestrel-myths",
+      "cell": "launch",
+      "quote": "Kestrel launched in 2029",
+      "value": "2029",
       "located": true,
       "support": null
     },
     {
-      "cell": "operator",
-      "value": "Deep Space Office",
-      "quote": "run by the Deep Space Office",
       "url": "https://blog.example/kestrel-myths",
+      "cell": "operator",
+      "quote": "run by the Deep Space Office",
+      "value": "Deep Space Office",
       "located": false,
       "support": null
     },
     {
+      "url": "https://news.example/kestrel",
       "cell": "launch",
-      "value": "2031",
       "quote": "launched in 2031",
-      "url": "https://news.example/kestrel",
-      "located": true,
-      "support": null
-    },
-    {
-      "cell": "operator",
-      "value": "Orbital Survey Agency",
-      "quote": "the Orbital Survey Agency",
-      "url": "https://news.example/kestrel",
-      "located": true,
-      "support": null
-    },
-    {
-      "cell": "operator",
-      "value": "Orbital Survey Agency",
-      "quote": "operated by the Orbital Survey Agency",
-      "url": "https://agency.example/missions/kestrel",
-      "located": true,
-      "support": null
-    },
-    {
-      "cell": "launch",
       "value": "2031",
-      "quote": "Launched: 2031",
+      "located": true,
+      "support": null
+    },
+    {
+      "url": "https://news.example/kestrel",
+      "cell": "operator",
+      "quote": "the Orbital Survey Agency",
+      "value": "Orbital Survey Agency",
+      "located": true,
+      "support": null
+    },
+    {
+      "url": "https://agency.example/missions/kestrel",
+      "cell": "operator",
+      "quote": "operated by the Orbital Survey Agency",
+      "value": "Orbital Survey Agency",
+      "located": true,
+      "support": null
+    },
+    {
       "url": "https://wiki.example/Kestrel",
+      "cell": "launch",
+      "quote": "Launched: 2031",
+      "value": "2031",
       "located": true,
       "support": null
     }
   ],
-  "stopped": "settled",
-  "refused": null
+  "refused": null,
+  "stopped": "settled"
 }
 ```
 

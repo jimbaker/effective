@@ -1,11 +1,14 @@
 """The Absurd engine: its driver, and the durable ctx `DurableHandler` drives on Postgres.
 
-`AbsurdEngine` is the driver. `SdkCtx` adapts the Absurd SDK's `TaskContext` to the handler's ctx
-protocol, and `ConcurrentAbsurdCtx` lets gather branches run concurrently over one task
-connection. This is the
-one module that reaches past the SDK's public surface. The public surface cannot read or write a
-checkpoint without advancing the SDK's per-name step counter, so the sites below use the private
-read and write, the claimed task row, and the queue's tables, at the version pinned in
+`AbsurdEngine` is the driver. `ConcurrentAbsurdCtx` adapts the Absurd SDK's `TaskContext` to the
+handler's ctx protocol, and `_adapt_ctx` hands it to every handler over a raw SDK ctx, so a
+deployed worker's gather branches run concurrently over one task connection, as SQLite's do.
+`SdkCtx` is the same adapter without the write lock or the branch peek: a handler over it runs
+branches in index order.
+
+This is the one module that reaches past the SDK's public surface. The public surface cannot read
+or write a checkpoint without advancing the SDK's per-name step counter, so the sites below use
+the private read and write, the claimed task row, and the queue's tables, at the version pinned in
 `infra/absurd/PIN.txt`. Each private name the module reads is pinned against the installed SDK, so
 an upgrade that moves one fails by name.
 """
@@ -25,7 +28,15 @@ from uuid import UUID
 from pydantic_core import to_jsonable_python
 
 from effective.cost import RecordedFormat, admitted
-from effective.engines import REPARK_MARGIN, Failure, TaskFn, TaskSnapshot, TaskState, drain
+from effective.engines import (
+    CLAIM_TIMEOUT_SECONDS,
+    REPARK_MARGIN,
+    TaskFn,
+    TaskSnapshot,
+    TaskState,
+    drain,
+    read_failure,
+)
 from effective.handlers.base import Attempt
 from effective.keys import Key
 from effective.ops import DONE_EVENT_PARAM, RunFence, WaitOutcome, emitted_name, settled_wait
@@ -264,12 +275,16 @@ class ClaimSteps:
     anything is written, and a caller that changes a value it was handed changes nothing a later
     forward is served.
 
-    One per SDK ctx, which is one per claim, so every adapter over a claim shares it. It holds no
-    reference to the SDK ctx, which keys it weakly, so the entry ends with the claim."""
+    One per SDK ctx, which is one per claim, so every adapter over a claim shares it, and with it
+    `lock`, which every write on the claim's one connection is taken under: two adapters with a
+    lock each could commit one branch's step inside another's open transaction, which then rolls
+    it back. It holds no reference to the SDK ctx, which keys it weakly, so the entry ends with
+    the claim."""
 
     def __init__(self) -> None:
         self._handles: dict[str, Any] = {}
         self._values: dict[str, str] = {}
+        self.lock = threading.Lock()
 
     @classmethod
     def of(cls, sdk: Any) -> ClaimSteps:
@@ -307,105 +322,6 @@ class ClaimSteps:
 
 _CLAIM_STEPS: weakref.WeakKeyDictionary[Any, ClaimSteps] = weakref.WeakKeyDictionary()
 _CLAIM_STEPS_LOCK = threading.Lock()
-
-
-class SdkCtx:
-    """The adapter over the Absurd SDK's own ctx: the one place a `Key` becomes a `str` on the
-    durable path.
-
-    `TaskContext` is a structural Protocol, and the SDK's ctx satisfies it by duck-typing. But the
-    SDK is a FOREIGN implementation that takes `str` and does string work on it: it composes
-    `f"{name}#{count}"` for a repeated step name and `$awaitEvent:{name}` for an await, so a `Key`
-    handed through renders its repr into a durable name. A psycopg dumper fixes the *binding* and
-    cannot fix that, because the corruption happens in Python before any parameter is bound.
-
-    So the boundary is named. This is the per-engine adapter pattern the bridges and
-    `spawning.deliver` already use: our protocol says what OUR ctxs promise, and one small class
-    translates at the edge of somebody else's library. `DurableHandler` wraps a raw SDK ctx
-    automatically, so callers keep passing `ctx` straight through.
-
-    **ARITY is part of the boundary too.** The SDK's `sleep_until(step_name, wake_at)` takes TWO
-    arguments, while our `TaskContext` protocol, written to the SQLite shape, takes one; a
-    one-argument forward makes every top-level durable sleep on Absurd raise `TypeError`, retry
-    to death, and fail the task. A durable sleep *inside a gather* routes to `_branch_sleep`,
-    which compares its wake time to the ctx's clock and sleeps nothing, so only a top-level sleep
-    reaches this method.
-    `ConcurrentAbsurdCtx.sleep_until` makes the same call.
-    """
-
-    speaks_sdk_text = True
-    """Declares that THIS class converts `Key` -> `str` for the vendored SDK.
-
-    Read by `_adapt_ctx`, which stops descending here: a second converter beneath one of these
-    receives a `str` and fails on `.stored()`. Declared at the definition site, so a new adapter
-    announces itself and the walk stays a decision table over a property of the class."""
-
-    def __init__(self, ctx: Any) -> None:
-        self._ctx = ctx
-        self._steps = ClaimSteps.of(ctx)
-        self._spawned: Mapping[str, Any] | None = None
-
-    @property
-    def ledger_fence(self) -> RunFence:
-        """The claimed run, which a ledger append from this ctx is fenced by."""
-        return sdk_ledger_fence(self._ctx)
-
-    def step(self, name: Key, thunk: Callable[[], Any], /) -> Any:
-        handle = self._steps.begin(self._ctx, name)
-        if handle.done:
-            return self._steps.served(handle)
-        return self._steps.complete(self._ctx, handle, thunk())
-
-    def await_event(self, name: Key, /) -> Any:
-        # `.stored()` at the SDK boundary, as `step` does: below this line is the vendored SDK,
-        # which speaks text.
-        return self._ctx.await_event(name.stored())
-
-    def await_until(self, name: Key, deadline: float, decided: Key, /) -> WaitOutcome[Any]:
-        return sdk_await_until(self._ctx, name, deadline, decided)
-
-    def sleep_until(self, when: datetime, /, *, name: Key) -> None:
-        # Two args: the SDK wants an explicit step name (its wake-time checkpoint) first, and
-        # `.stored()` at that boundary, as `step` and `await_event` do. Below this line is the
-        # vendored SDK, which f-strings what it is given; a `Key` handed through would render its
-        # repr into a durable name.
-        return self._ctx.sleep_until(name.stored(), when)
-
-    def clock(self) -> float:
-        return sdk_clock()
-
-    def peek_step(self, name: Key, /) -> tuple[bool, Any]:
-        return sdk_peek_step(self._ctx, name)
-
-    def settle(self, name: Key, value: Any, /) -> Any:
-        return sdk_settle(self._ctx, name, value)
-
-    def deadline_woke(self) -> str | None:
-        return sdk_deadline_woke(self._ctx)
-
-    def repark(self, name: str, /) -> None:
-        sdk_repark(self._ctx, name)
-
-    @property
-    def attempt(self) -> Attempt:
-        return sdk_attempt(self._ctx)
-
-    def recorded_format(self) -> RecordedFormat:
-        """Read from the stored params, as `SqliteTaskContext.recorded_format` is."""
-        return RecordedFormat.from_params(self.recorded_params())
-
-    def recorded_params(self) -> Mapping[str, Any]:
-        """Read once, as `SqliteTaskContext.recorded_params` is."""
-        if self._spawned is None:
-            self._spawned = sdk_params(self._ctx)
-        return self._spawned
-
-    def emit_event(self, name: str | Key, payload: Any, /) -> None:
-        wire = emitted_name(name).stored()
-        return self._ctx.emit_event(wire, wire_payload(wire, payload))
-
-    def __getattr__(self, attr: str) -> Any:
-        return getattr(self._ctx, attr)
 
 
 @dataclass(frozen=True, slots=True)
@@ -547,7 +463,7 @@ def sdk_attempt(ctx: Any) -> Attempt:
 
 
 def _adapt_ctx(ctx: Any) -> Any:
-    """Wrap a raw Absurd SDK ctx in `SdkCtx`, **at whatever depth it sits**.
+    """Wrap a raw Absurd SDK ctx in `ConcurrentAbsurdCtx`, **at whatever depth it sits**.
 
     An `isinstance` against the SDK's class rather than a duck-check: the question is "is this
     somebody else's ctx?", and the SDK type asks it directly. Imported lazily, matching the
@@ -590,7 +506,8 @@ def _adapt_ctx(ctx: Any) -> Any:
             case _ if getattr(node, "speaks_sdk_text", False):
                 return node  # already an SDK adapter: a second one beneath it would convert twice
             case SdkTaskContext():
-                return SdkCtx(node)  # the foreign ctx: THIS is the boundary
+                # the foreign ctx: THIS is the boundary, concurrent as SQLite's ctx is
+                return ConcurrentAbsurdCtx(node)
             case _ if (inner := getattr(node, "__dict__", {}).get("_ctx")) is not None:
                 node._ctx = adapt(inner)  # one of ours: rebuild the link beneath it
                 return node
@@ -615,18 +532,27 @@ class ConcurrentAbsurdCtx:
     so it is near-free for the I/O-bound workloads gather fans out. (For *write*-bound fan-out
     it would serialize, like the GIL on CPU-bound threads; that case wants a connection per
     branch.) ``concurrent_safe`` tells the handler it may fan branches out.
+
+    It is the ctx a deployed worker runs: `_adapt_ctx` builds one over every raw SDK ctx a
+    handler, a fork or a child task is handed.
     """
 
     speaks_sdk_text = True
     """This class converts `Key` -> `str` for the SDK itself (see its `.stored()` calls below), so
-    `_adapt_ctx` must NOT insert an `SdkCtx` beneath it: the double conversion fails with
+    `_adapt_ctx` must NOT insert another adapter beneath it: the double conversion fails with
     `'str' object has no attribute 'stored'`."""
+
+    concurrent_safe = True
 
     def __init__(self, ctx: Any, write_lock: threading.Lock | None = None) -> None:
         self._ctx = ctx
-        self.write_lock = write_lock or threading.Lock()
-        self.concurrent_safe = True
         self._steps = ClaimSteps.of(ctx)
+        if write_lock not in (None, self._steps.lock):
+            raise ValueError(
+                "every adapter over a claim writes under the claim's own lock; pass no "
+                "`write_lock`, or this claim's"
+            )
+        self.write_lock = self._steps.lock
         self._spawned: Mapping[str, Any] | None = None
 
     @property
@@ -666,7 +592,8 @@ class ConcurrentAbsurdCtx:
         with self.write_lock:
             found, raw = _sdk_lookup(self._ctx, step_name)
             if found:
-                return True, raw
+                # The SDK serves what it caches, so the caller gets its own copy, as `served` does.
+                return True, json.loads(json.dumps(raw))
             # Delivered but never awaited: read the queue's events table (emit_event
             # upserts a non-NULL payload; NULL is the "not emitted" sentinel row).
             e_tbl = queue_table("e", self._ctx._queue_name)
@@ -680,7 +607,7 @@ class ConcurrentAbsurdCtx:
                 return False, None
             payload = row[0]
             self._ctx._persist_checkpoint(step_name, payload)  # freeze for replay
-            return True, payload
+            return True, json.loads(json.dumps(payload))
 
     def sleep_until(self, when: datetime, /, *, name: Key) -> None:
         # The SDK's sleep_until takes an explicit step name first (its wake-time checkpoint);
@@ -692,12 +619,15 @@ class ConcurrentAbsurdCtx:
         return sdk_clock()
 
     def peek_step(self, name: Key, /) -> tuple[bool, Any]:
+        """A copy of what the SDK holds, as `ClaimSteps.served` serves a step: the SDK's cache
+        holds the object a settle was handed, which its caller can change."""
         with self.write_lock:
-            return sdk_peek_step(self._ctx, name)
+            found, value = sdk_peek_step(self._ctx, name)
+        return found, json.loads(json.dumps(value))
 
     def settle(self, name: Key, value: Any, /) -> Any:
         with self.write_lock:
-            return sdk_settle(self._ctx, name, value)
+            return json.loads(json.dumps(sdk_settle(self._ctx, name, value)))
 
     def deadline_woke(self) -> str | None:
         return sdk_deadline_woke(self._ctx)
@@ -727,18 +657,48 @@ class ConcurrentAbsurdCtx:
         SQLite test cannot assert an isolation the deployed engine lacks, and
         `effective.spawning.deliver` is a single call rather than a branch."""
         wire = emitted_name(name).stored()
+        # Plain JSON before the lock: serializing a caller's value runs the caller's code.
+        plain = to_jsonable_python(wire_payload(wire, payload))
         with self.write_lock:
-            self._ctx.emit_event(wire, wire_payload(wire, payload))
+            self._ctx.emit_event(wire, plain)
 
     def repark(self, name: str, /) -> None:
         with self.write_lock:
             sdk_repark(self._ctx, name)
 
     def __getattr__(self, attr: str) -> Any:
-        # Read-only attribute delegation (e.g. concurrent_safe, task_id). Writes go through the
-        # locked methods above, and nothing on the gather path reaches the ctx by another route,
-        # so this delegation never bypasses the write lock.
+        # Everything else reaches the SDK ctx unlocked (`task_id`, and SDK calls such as
+        # `heartbeat`). The handler's writes go through the locked methods above, and nothing on
+        # the gather path reaches the ctx by another route.
         return getattr(self._ctx, attr)
+
+
+class SdkCtx(ConcurrentAbsurdCtx):
+    """The adapter over the Absurd SDK's own ctx: the one place a `Key` becomes a `str` on the
+    durable path.
+
+    `TaskContext` is a structural Protocol, and the SDK's ctx satisfies it by duck-typing. But the
+    SDK is a FOREIGN implementation that takes `str` and does string work on it: it composes
+    `f"{name}#{count}"` for a repeated step name and `$awaitEvent:{name}` for an await, so a `Key`
+    handed through renders its repr into a durable name. A psycopg dumper fixes the *binding* and
+    cannot fix that, because the corruption happens in Python before any parameter is bound.
+
+    So the boundary is named. This is the per-engine adapter pattern the bridges and
+    `spawning.deliver` already use: our protocol says what OUR ctxs promise, and one small class
+    translates at the edge of somebody else's library. `DurableHandler` wraps a raw SDK ctx in
+    `ConcurrentAbsurdCtx`, so callers keep passing `ctx` straight through; a caller that wants
+    branches in index order wraps it in this one itself. It is `ConcurrentAbsurdCtx` declining
+    concurrency, so it writes under the claim's one lock as every adapter over the claim does.
+
+    **ARITY is part of the boundary too.** The SDK's `sleep_until(step_name, wake_at)` takes TWO
+    arguments, while our `TaskContext` protocol, written to the SQLite shape, takes one; a
+    one-argument forward makes every top-level durable sleep on Absurd raise `TypeError`, retry
+    to death, and fail the task. A durable sleep *inside a gather* routes to `_branch_sleep`,
+    which compares its wake time to the ctx's clock, and the barrier then calls this method for a
+    branch that parked on one.
+    """
+
+    concurrent_safe = False
 
 
 _ADMISSIONS: dict[tuple[int, str], tuple[psycopg.Connection[Any], threading.Lock]] = {}
@@ -791,10 +751,6 @@ def _root_on(conn: psycopg.Connection[Any], queue: str) -> RootScope | None:
         return None
     revision, stored = newest
     return RootScope(revision=revision, governance=Governance.model_validate(stored))
-
-
-CLAIM_TIMEOUT_SECONDS = 120
-"""How long a claim holds a task before another worker may take it, the SDK's default."""
 
 
 class AbsurdEngine:
@@ -944,7 +900,11 @@ class AbsurdEngine:
                 state = TaskState(snapshot.state)
                 if state is TaskState.SLEEPING and self._awaits_an_event(task_id):
                     state = TaskState.WAITING
-                return TaskSnapshot(state, snapshot.result, sdk_failure(snapshot.failure))
+                return TaskSnapshot(
+                    state,
+                    snapshot.result,
+                    None if snapshot.failure is None else read_failure(snapshot.failure),
+                )
 
     def _awaits_an_event(self, task_id: UUID) -> bool:
         runs, tasks = queue_table("r", self.queue), queue_table("t", self.queue)
@@ -978,22 +938,3 @@ class AbsurdEngine:
         if self._reader is not None:
             self._reader.close()
         self.app.close()
-
-
-def sdk_failure(record: Any) -> Failure | None:
-    """The SDK's failure record as a `Failure`: its error's name, and the traceback the SDK
-    rendered, which names the type and the notes beside it, else its message. A name the engine
-    wrote itself, as `$ClaimTimeout` for a lease that ran out, names no type."""
-    match record:
-        case None:
-            return None
-        case {"name": str(kind), "message": str(text)} if kind.startswith("$"):
-            return Failure(None, text)
-        case {"name": str(kind), "traceback": str(rendered)}:
-            return Failure(kind, rendered)
-        case {"name": str(kind), "message": str(text)}:
-            return Failure(kind, text)
-        case {"message": str(text)}:
-            return Failure(None, text)
-        case _:
-            return Failure(None, json.dumps(record))

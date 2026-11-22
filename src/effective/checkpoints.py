@@ -17,7 +17,6 @@ Reads recorded state, imports no domain package, and holds no policy about what 
 *means*.
 """
 
-import json
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -25,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from effective.engines.sqlite import connect
+from effective.engines.sqlite import connect, read_json
 from effective.handlers.base import TraceEntry
 from effective.keys import FramePosition, Key, unframed
 from effective.keys.frame import is_race_record_frame, split_frames
@@ -41,8 +40,9 @@ class Checkpoint:
 
     Two decodes, and only one belongs to a reader. JSON *deserialization* (the storage string ->
     a Python value) DOES belong here, so every source yields the same kind of thing: Absurd's jsonb
-    is a Python value already, SQLite's `read_sqlite_task` `json.loads`es its TEXT column, and
-    `from_trace` passes the live result through. Envelope *decoding* (splitting a metered op's
+    is a Python value already, SQLite's `read_sqlite_task` reads its TEXT column as jsonb would
+    keep it (`engines.sqlite.read_json`), and `from_trace` passes the live result through.
+    Envelope *decoding* (splitting a metered op's
     `{result, usage}` value into `(result, usage)`) does NOT: that stays the driver's job at the
     op, which knows the op class (a reader that stripped usage here would rob the meter). So
     `state` is the full checkpoint value (for a metered op, the whole `{result, usage}` envelope
@@ -75,15 +75,14 @@ ENGINE_INTERNAL: tuple[str, ...] = (
 """Checkpoint names an ENGINE writes for its own SUSPENSION bookkeeping, rather than to commit an
 op's value through `ctx.step`. Excluded by every task reader here, on both engines.
 
-The rule is structural — *not written by `ctx.step`* — and this is its enumeration on Absurd,
-which is the only engine that has any: the SDK freezes a delivered payload as `$awaitEvent:{name}`
-(and `$awaitTaskResult:{id}`), and every `sleep_until` writes a wake-time checkpoint under the name
-its caller passes — `sleep:{n}` for a real `SleepUntil` (the ordinal the handler's walk assigns,
-`keys.FramePosition`), and a `gather:…;wake-race:…` name for a `repark`, whose two shapes are
-composed by `handlers.durable.wake_race_on_event` / `wake_race_at_time` and are stated THERE, so
-a marker list here cannot drift apart from the producer it describes (see `is_engine_internal`).
-**SQLite has none of these by construction**: its awaits live in `tasks.waiting_event` + the
-`events` table, and its `sleep_until`/`repark` write nothing at all.
+The rule is structural: a row *not written by `ctx.step`*. On both engines a `sleep_until` writes
+a wake-time checkpoint under the name its caller passes, `sleep:{n}` for a real `SleepUntil` (the
+ordinal the handler's walk assigns, `keys.FramePosition`). Absurd has more: the SDK freezes a
+delivered payload as `$awaitEvent:{name}` (and `$awaitTaskResult:{id}`), and a `repark` writes a
+wake time under a `gather:…;wake-race:…` name. Those two shapes are composed by
+`handlers.durable.wake_race_on_event` / `wake_race_at_time` and are stated THERE, so a marker list
+here cannot drift apart from the producer it describes (see `is_engine_internal`). SQLite's awaits
+live in `tasks.waiting_event` and the `events` table, and its `repark` writes nothing.
 
 Two things depend on the exclusion. **Parity:** without it the same workflow projects to a
 DIFFERENT key sequence per engine, so a cross-engine alignment (`~_H`) or a fork seeded on one
@@ -143,7 +142,7 @@ NON_STEP = (
 `to_step_index`'s op-type projection.
 
 **Its overlap with `ENGINE_INTERNAL` is not redundancy:** that one asks *did the engine write this
-row for its own suspension bookkeeping* (engine-specific — SQLite writes none of them), this one
+row for its own suspension bookkeeping* (engine-specific: SQLite writes only wake times), this one
 asks *does this row commit a Step's value* (engine-independent, and true of `ledger:` rows that
 are emphatically not bookkeeping). `sleep:` and `$awaitEvent:` satisfy both; neither list subsumes
 the other."""
@@ -251,7 +250,7 @@ def read_sqlite_conn(
     return tuple(
         # `Key.parse` — the SQLite read boundary. The name is text in the column and becomes
         # an identity here, at the one named door, rather than by being assumed to be one.
-        Checkpoint(Key.parse(name), json.loads(state) if state is not None else None)
+        Checkpoint(Key.parse(name), read_json(state) if state is not None else None)
         for name, state in rows
         if not is_engine_internal(name, exclude)
     )

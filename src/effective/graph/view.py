@@ -1335,8 +1335,8 @@ def to_text(graph: RunGraph, *, title: str | None = None) -> str:
     gather branches that alternated on the tape draw as two contiguous blocks. `graph.nodes`
     stays in run order for a pane that wants to show the interleaving. Whether branches interleave
     is a property of the CTX: a ctx advertising `concurrent_safe` races them (a SQLite ctx built
-    with a write lock, or `ConcurrentAbsurdCtx`), and any other ctx runs them in index order.
-    Which ctx an engine hands out depends on how it is wired, so the rule is stated by ctx.
+    with a write lock, or `ConcurrentAbsurdCtx`, which both engines hand a handler), and any other
+    ctx (`SdkCtx`, or one of your own) runs them in index order.
     """
     lines = [title if title is not None else graph.run_id]
     _draw(list(graph.nodes), depth=0, prefix="", lines=lines)

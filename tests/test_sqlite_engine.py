@@ -701,18 +701,43 @@ def _waits_until(app: SqliteApp, name: str, deadline: float, seen: list[Any]) ->
     return app.spawn("waiter", {})
 
 
-def test_a_deadline_already_past_expires_without_parking(tmp_path: Path) -> None:
-    """The wait is over before it starts, so it answers at once."""
+def test_a_deadline_already_past_parks_and_expires_on_the_next_claim(tmp_path: Path) -> None:
+    """As on the reference engine: the wait parks on its deadline, which is already due, and the
+    claim its deadline wakes answers it."""
     app = SqliteApp(str(tmp_path / "past.db"))
     try:
         seen: list[Any] = []
         task = _waits_until(app, "ev:x", app.clock() - 1.0, seen)
+        app.work_batch()
+        parked = app.fetch_task_result(task)
+        assert parked is not None
+        assert (parked.state, seen) == ("waiting", [])
         app.work_batch()
         snap = app.fetch_task_result(task)
         assert snap is not None
         assert snap.state == "completed"
         assert seen == [Expired()]
     finally:
+        app.close()
+
+
+def test_a_deadline_already_past_stays_expired_for_an_emitter_whose_clock_is_behind(
+    tmp_path: Path,
+) -> None:
+    """The park keeps its deadline, as the reference's does, so an emitter on another connection
+    whose clock reads before the parker's still finds the wait expired."""
+    path = str(tmp_path / "skew.db")
+    app = SqliteApp(path, clock=HeldClock(datetime.fromtimestamp(1000.0, UTC)))
+    behind = SqliteApp(path, clock=HeldClock(datetime.fromtimestamp(999.5, UTC)))
+    try:
+        seen: list[Any] = []
+        _waits_until(app, "ev:x", 0.0, seen)
+        app.work_batch()
+        behind.emit_event(Key.parse("ev:x"), {"late": True})
+        app.work_batch()
+        assert seen == [Expired()]
+    finally:
+        behind.close()
         app.close()
 
 
@@ -823,7 +848,8 @@ def test_a_wait_that_expired_stays_expired_when_its_event_arrives_late(tmp_path:
             return ctx.await_event(Key.parse("ev:b"))
 
         task = app.spawn("waiter", {})
-        app.work_batch()
+        app.work_batch()  # parks on the deadline already due
+        app.work_batch()  # the claim it wakes answers, then parks on `ev:b`
         assert seen == [Expired()]
 
         outside.emit_event(compose_key(t"ev:{Subject('a')}"), {"late": True})
@@ -1107,7 +1133,7 @@ def test_a_wake_survives_a_claim_that_did_not_settle_it(
 
 
 def _raises_claim_lost(name: Key, value: Any, /) -> Any:
-    raise ClaimLost("this claim moved on")
+    raise ClaimLost(None, 1, name)
 
 
 def test_a_park_that_ended_stops_reading_as_a_park(tmp_path: Path) -> None:
@@ -1189,3 +1215,4 @@ def test_a_park_a_deadline_has_passed_is_not_a_park_to_key_a_grant_on(tmp_path: 
         assert [r.waiting_on for r in read_sqlite_runs_conn(app.conn)] == ["ev:x"]
     finally:
         app.close()
+

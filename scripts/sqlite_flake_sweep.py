@@ -42,6 +42,7 @@ Exit status is 1 if any iteration failed.
 """
 
 import argparse
+import os
 import re
 import subprocess
 from collections import Counter
@@ -90,6 +91,8 @@ def run_once(seed: int) -> tuple[bool, list[str], str]:
         ],
         capture_output=True,
         text=True,
+        # The SQLite lane alone (`-k sqlite`), so the session's Postgres check is waived.
+        env={**os.environ, "EFFECTIVE_SKIP_PG": "1"},
     )
     if proc.returncode == 0:
         return False, [], ""

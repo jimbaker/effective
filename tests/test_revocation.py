@@ -1,24 +1,24 @@
 """A revoked approval: an op the gate let through on an approval is refused when the park's
 revocation (`govern.revocation_of`, emitted by `parked.revoke`) was on record when the gate
 checked. The gate checks with a wait on `ops.ON_RECORD`, the engine's own bounded wait, so it is
-recorded: a gather branch answers it at once, and outside a gather Absurd answers it on the next
-claim.
+recorded: a gather branch answers it at once, and outside a gather the engine answers it on the
+next claim.
 
 | the revocation                                        | the op                               |
 |-------------------------------------------------------|--------------------------------------|
 | none                                                  | runs                                 |
 | emitted after the ruling, before the gate checked     | is refused as `Revoked`, with reason |
 | emitted before the park was approved                  | is refused once it is approved       |
-| emitted after the gate checked, before the op ran     | runs: on Absurd, the check answered  |
-|                                                       | on the claim before                  |
+| emitted after the gate checked, before the op ran     | runs: the check answered on the      |
+|                                                       | claim before                         |
 | emitted after the op ran                              | its result stands                    |
 | emitted for an approval given inside a gather branch  | is refused as `Revoked`              |
 | emitted for either of two parks an op was let through | is refused as `Revoked`              |
 | on                                                    |                                      |
 | emitted by someone the root does not register         | is refused at the emit; the op runs  |
 
-The rows that need no root run on both engines, since the reference engine suspends on the check
-and answers it on the next claim. The register, a run with no ledger, a run spawned before the
+The rows that need no root run on both engines, since both suspend on the check and answer it on
+the next claim. The register, a run with no ledger, a run spawned before the
 feature, the refusal's contents and the revocation's name are the gate's logic, so they run once,
 on SQLite in memory.
 """
@@ -226,12 +226,10 @@ def test_a_run_spawned_before_the_feature_records_no_check(in_process, monkeypat
     assert not any("revoke:" in key for key in recorded), recorded
 
 
-def test_a_revocation_emitted_after_the_gate_checked_is_too_late_on_absurd(held_backend):
-    """Outside a gather, the reference answers the check on the claim after the approval, and the
-    op runs on that claim: a revocation emitted in between is after the check."""
+def test_a_revocation_emitted_after_the_gate_checked_is_too_late(held_backend):
+    """Outside a gather, the check is answered on the claim after the approval, and the op runs
+    on that claim: a revocation emitted in between is after the check."""
     backend, clock = held_backend
-    if backend.name != "postgres":
-        pytest.skip("SQLite answers the check at once (conform-sqlite-to-absurd-task)")
     task, run = _parked_for_approval(backend, _writes_off)
     park = _approve(backend, run, task)
     backend.app.work_batch()  # the ruling is read and the check suspends

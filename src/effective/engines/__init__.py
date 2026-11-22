@@ -13,7 +13,9 @@ command-line run does, also `Drives`. A spawn's idempotency key is the task's st
 repeat returns the task already spawned under it.
 """
 
+import json
 import time
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -69,6 +71,43 @@ class Failure:
         return self.text
 
 
+def failure_record(error: BaseException) -> dict[str, Any]:
+    """An error as the Absurd SDK records a failed run: its type's name, its message, and its
+    traceback rendered, which names the type and the notes beside it. The SDK's worker raises the
+    error it records `from None`, so the rendering carries no chained error. An error that is not
+    an `Exception` is recorded by its message alone, as the SDK records one."""
+    if not isinstance(error, Exception):
+        return {"message": str(error)}
+    rendered = (
+        "".join(traceback.format_exception(error, chain=False)) if error.__traceback__ else None
+    )
+    return {"name": type(error).__name__, "message": str(error), "traceback": rendered}
+
+
+def read_failure(record: Any) -> Failure:
+    """A failed run's record as a `Failure`: its error's name, and the traceback rendered, else
+    its message. A name the engine wrote itself, as `$ClaimTimeout` for a lease that ran out,
+    names no type."""
+    match record:
+        case {"name": str(kind), "message": str(text)} if kind.startswith("$"):
+            return Failure(None, text)
+        case {"name": str(kind), "traceback": str(rendered)}:
+            return Failure(kind, rendered)
+        case {"name": str(kind), "message": str(text)}:
+            return Failure(kind, text)
+        case {"message": str(text)}:
+            return Failure(None, text)
+        case _:
+            return Failure(None, json.dumps(record))
+
+
+CLAIM_TIMEOUT_FAILURE = {
+    "name": "$ClaimTimeout",
+    "message": "worker did not finish task within claim interval",
+}
+"""The record Absurd's claim sweep writes for a run whose lease ran out on its last attempt."""
+
+
 @dataclass(frozen=True)
 class TaskSnapshot:
     """A task's state, with its result once completed and its failure once failed."""
@@ -117,6 +156,11 @@ class Drives(Protocol):
 
     def run_until_result(self, task_id: UUID, max_batches: int = 64) -> TaskSnapshot | None: ...
 
+
+CLAIM_TIMEOUT_SECONDS: int = 120
+"""How long a claim holds a task before another worker may take it, the same on both engines and
+named as Absurd names it (`absurd.CLAIM_TIMEOUT_SECONDS`, `sqlite.CLAIM_TIMEOUT_SECONDS`): the
+SDK's default claim timeout. A checkpoint the claim writes renews it on either engine."""
 
 REPARK_MARGIN = 0.25
 """Seconds past its engine's clock at which a repark parks a task, the same on both engines.

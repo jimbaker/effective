@@ -132,6 +132,9 @@ def pins(source: Path | None) -> subprocess.CompletedProcess[str]:
 def main() -> int:
     if (baseline := pins(None)).returncode != 0:
         print(baseline.stdout[-2000:])
+        print(
+            baseline.stderr[-2000:], file=sys.stderr
+        )  # a session that never started says why here
         print("the unmutated pins fail; no mutant result means anything", file=sys.stderr)
         return 1
     source = SCRIPT.read_text()

@@ -504,7 +504,7 @@ def _watched(thunk: Callable[..., Any], raised: list[BaseException]) -> Callable
 def _supports_peek(ctx: Any) -> bool:
     """Whether the ctx (unwrapping name-decorating wrappers) offers the optional
     ``peek_event`` capability — without it the await-in-gather wall stays up,
-    legibly (a raw SDK ctx not wrapped in ``ConcurrentAbsurdCtx``).
+    legibly (``SdkCtx``, which offers none).
 
     Unwraps EVERY ctx wrapper (``_PrefixedCtx`` for a gather branch, and
     ``RenamedAwaitCtx`` + ``SeedingCtx`` for a fork child) before probing the real
@@ -530,8 +530,8 @@ def _supports_await_until(ctx: Any) -> bool:
 
     The same unwrap `_supports_peek` makes, and for the reason its docstring gives: a wrapper
     always defines the method, so probing the outermost ctx reports support the base ctx lacks.
-    SQLite answers this today and the Absurd SDK ctx does not, so a caller that needs it asks
-    here and refuses legibly rather than meeting an `AttributeError` from inside a branch.
+    Both engines' ctxs answer it; a caller that needs it asks here so a ctx that lacks it is
+    refused legibly rather than met as an `AttributeError` from inside a branch.
     """
     while isinstance(ctx, _WRAPPERS):
         ctx = ctx._ctx
@@ -819,8 +819,8 @@ class RenamedAwaitCtx:
     *workflow* authors embeds no run id: a ticket workflow awaits ``review:{ticket_id}``. On
     Absurd events are queue-global and first-emit-wins, so without rescoping the child's await
     would absorb the BASE's answer (the substitution at ``at`` lost), the tail await would not
-    re-park, and two sweep forks would collide on one answer. (SQLite parks instead: an engine
-    divergence.) This wrapper rescopes every workflow-authored event name to
+    re-park, and two sweep forks would collide on one answer. SQLite events are keyed by name
+    too, so the same holds there. This wrapper rescopes every workflow-authored event name to
     ``fork:{child_run_id};{name}`` on ``await_event``/``peek_event``, so the child parks and
     resolves in its own namespace.
 
@@ -2448,9 +2448,9 @@ class DurableHandler:
         the run's wake before it reads the events table, so a wait its timer woke answers
         `Expired` even when its event has landed since, and only the engine's own `await_until`
         spends that wake; the barrier makes that call under this record's name (`_rearm`). In
-        every other row the reference's answer is fixed by what is stored now: Absurd, past the
-        deadline with no event, parks and answers `Expired` on the next claim, which the branch
-        answers at once (`formal/quint/branch_bounded_wait.qnt`, `branchDecides`)."""
+        every other row the reference's answer is fixed by what is stored now: either engine,
+        past the deadline with no event, parks and answers `Expired` on the next claim, which the
+        branch answers at once (`formal/quint/branch_bounded_wait.qnt`, `branchDecides`)."""
         _require_await_until(self.ctx, name, deadline)
         _refuse_a_deadline_in_a_forked_tail(self.ctx, name, deadline)
         decided = _unframed(self._slot(op), self.ctx)
@@ -2633,9 +2633,9 @@ class DurableHandler:
         crash mid-gather keeps committed branch-steps and re-runs only the rest). Results
         join in branch index order.
 
-        If the ctx advertises ``concurrent_safe`` (the SQLite engine, or an Absurd ctx
-        wrapped in ``ConcurrentAbsurdCtx`` — whose write-lock serializes commits while tool
-        work runs lock-free), the branches run under structured concurrency — **tools
+        If the ctx advertises ``concurrent_safe`` (the SQLite engine's, or Absurd's
+        ``ConcurrentAbsurdCtx``, whose write lock serializes commits while tool work runs
+        lock-free), the branches run under structured concurrency — **tools
         overlap, writes serialize** (sequential consistency → a partial order on the
         ledger). Otherwise they run sequentially; the structural keying carries the
         durability either way.

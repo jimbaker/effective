@@ -276,7 +276,8 @@ def witness(value: Any) -> Any:
     engines share, so two values durability cannot tell apart witness alike.
 
     Absurd holds a checkpoint as `jsonb`, which sorts an object's keys, drops the sign of a zero
-    and reads `1e+16` back as an integer. A branch is handed the live value on the attempt that
+    and reads `1e+16` back as an integer, and the SQLite engine reads its JSON text back the same
+    way. A branch is handed the live value on the attempt that
     ran the op and the store's value on the next, so a witness finer than the store fails a retry
     that was handed the same input.
 

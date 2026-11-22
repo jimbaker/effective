@@ -157,20 +157,20 @@ def test_a_stack_of_wrappers_is_STILL_adapted() -> None:
     adapted = A._adapt_ctx(stack)
 
     assert adapted is stack, "the caller's own stack is returned, adapted in place"
-    assert isinstance(stack._ctx._ctx, A.SdkCtx), "the innermost raw ctx must be wrapped"
+    assert isinstance(stack._ctx._ctx, A.ConcurrentAbsurdCtx), "the innermost raw ctx is wrapped"
     assert stack._ctx._ctx._ctx is raw
 
     # IDEMPOTENT: re-adapting must not double-wrap, or `.stored()` would run twice.
     A._adapt_ctx(stack)
-    assert isinstance(stack._ctx._ctx, A.SdkCtx)
+    assert isinstance(stack._ctx._ctx, A.ConcurrentAbsurdCtx)
     assert stack._ctx._ctx._ctx is raw
 
     # ANTI-VACUITY: a bare raw ctx is still adapted directly, and a stack with no SDK ctx in it
     # is returned untouched — so this is not passing because the walk adapts everything.
-    assert isinstance(A._adapt_ctx(raw), A.SdkCtx)
+    assert isinstance(A._adapt_ctx(raw), A.ConcurrentAbsurdCtx)
     plain = _Wrapper(_Wrapper(object()))
     assert A._adapt_ctx(plain) is plain
-    assert not isinstance(plain._ctx._ctx, A.SdkCtx)
+    assert not isinstance(plain._ctx._ctx, A.ConcurrentAbsurdCtx)
 
 
 class _CannedDomain:
@@ -283,8 +283,9 @@ class _CapturingCtx:
 
     The oracle question for fidelity is "did what we composed reach the store", and answering it
     needs the composed value — not a re-derivation, which would agree with the code by
-    construction. This sits ABOVE the engine adapter (`_adapt_ctx` inserts `SdkCtx` *beneath* it,
-    which the wrapper-stack pin above covers), so it sees `Key` objects rather than text.
+    construction. This sits ABOVE the engine adapter (`_adapt_ctx` inserts `ConcurrentAbsurdCtx`
+    *beneath* it, which the wrapper-stack pin above covers), so it sees `Key` objects rather
+    than text.
 
     **The RecordingHandler is not the oracle.** It returns `step;tool:dup` twice for a repeated
     name where both durable engines write `step;tool:dup` and `step;tool:dup#2`: it consumes its
@@ -418,8 +419,8 @@ def test_every_foreign_name_the_SDK_can_MINT_is_one_we_can_READ() -> None:
     it SCANS, and the store does not scan an unexercised code path.
 
     So this reads the producer instead. `absurd.sql` is vendored under `infra/absurd/`; the
-    PYTHON SDK this reads is a PyPI package in `.venv`, co-versioned with it at 0.5.0 through
-    `PIN.txt` plus `uv.lock` and an `exclude-newer-package` override. Pinned either way, which is
+    PYTHON SDK this reads is a PyPI package in `.venv`, co-versioned with it at 0.5.1 through
+    `PIN.txt` and `uv.lock`. Pinned either way, which is
     what makes its set of foreign mints closed and readable rather than an open denylist — a
     version bump that adds a third fails here instead of silently widening the language.
     """

@@ -2,25 +2,34 @@
 
 import sqlite3
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4, uuid7
 
 import pytest
 from _durable import DSN
+from _jsonb import AS_JSONB, AWKWARD
 from pydantic import BaseModel
 
 from effective.api import await_event, call_tool, sleep_until
 from effective.cancel import OpCancelled
 from effective.cost import MeteredInterpreter, Usage
 from effective.domain import SPAWN_TOOL
-from effective.engines import Drives, Engine, NoDriver, TaskState, open
+from effective.engines import (
+    Drives,
+    Engine,
+    NoDriver,
+    TaskState,
+    failure_record,
+    open,
+    read_failure,
+)
 from effective.engines import sqlite as sqlite_engine
-from effective.engines.absurd import AbsurdEngine, sdk_failure
+from effective.engines.absurd import AbsurdEngine, _adapt_ctx
 from effective.engines.sqlite import SqliteApp
 from effective.handlers.durable import DurableHandler
 from effective.interpreters.tools import make_tool_runner, spawn_tool
-from effective.keys import Name, Run, compose_key
+from effective.keys import Key, Name, Run, Subject, compose_key
 from effective.ops import DONE_EVENT_PARAM, Unretryable
 from effective.spawning import join_answer, spawn_child
 
@@ -151,6 +160,118 @@ def test_a_failed_task_reports_its_errors_type_name(engine):
     assert snapshot.failure.kind == "ValueError"
     assert "ValueError" in str(snapshot.failure)
     assert "kaboom" in str(snapshot.failure)
+
+
+def test_a_replayed_value_reads_back_as_jsonb_keeps_it_on_either_engine(engine):
+    """A step's recorded value and an awaited payload, read on the attempt after the park, are
+    what Absurd's `jsonb` keeps; the SQLite engine reads its JSON text back the same way."""
+    event = compose_key(t"ev:{Subject(f'e{uuid4().hex[:8]}')}")
+
+    @engine.register_task("replays")
+    def replays(params, ctx):
+        adapted = _adapt_ctx(ctx)
+        recorded = adapted.step(Key.parse("v"), lambda: AWKWARD)
+        delivered = adapted.await_event(event)
+        return [repr(recorded), repr(delivered)]
+
+    task = engine.spawn("replays", {}, max_attempts=1)
+    engine.work_batch()
+    engine.emit_event(event, AWKWARD)
+    snapshot = engine.run_until_result(task)
+    assert snapshot is not None
+    assert snapshot.result == [AS_JSONB, AS_JSONB], snapshot
+
+
+def test_a_settled_value_read_again_is_a_copy_of_its_json_on_either_engine(engine):
+    """A settle and a peek in the claim that settled hand back the value's JSON, a tuple read as
+    a list, and a change the caller makes to one reaches no later read."""
+    settled = Key.parse("s")
+
+    @engine.register_task("copies")
+    def copies(params, ctx):
+        adapted = _adapt_ctx(ctx)
+        adapted.settle(settled, {"k": (1, 2)})
+        again = adapted.settle(settled, {"k": (3,)})
+        again["k"].append("changed")
+        _, peeked = adapted.peek_step(settled)
+        peeked["k"].append("changed")
+        return repr(adapted.peek_step(settled)[1])
+
+    snapshot = engine.run_until_result(engine.spawn("copies", {}, max_attempts=1))
+    assert snapshot is not None
+    assert snapshot.result == "{'k': [1, 2]}", snapshot
+
+
+def test_a_value_this_claim_recorded_reads_back_as_it_was_handed_on_either_engine(engine):
+    """The SDK serves a step this claim completed, and a settled value after its first read, from
+    what it was handed; the store's `jsonb` form waits for the next claim. The SQLite engine
+    serves the same."""
+
+    @engine.register_task("rereads")
+    def rereads(params, ctx):
+        adapted = _adapt_ctx(ctx)
+        stepped = [adapted.step(Key.parse("v"), lambda: AWKWARD) for _ in range(2)]
+        settled = [adapted.settle(Key.parse("s"), AWKWARD) for _ in range(2)]
+        return [repr(value) for value in (*stepped, *settled)]
+
+    snapshot = engine.run_until_result(engine.spawn("rereads", {}, max_attempts=1))
+    assert snapshot is not None
+    handed = repr(AWKWARD)
+    assert snapshot.result == [handed, handed, AS_JSONB, handed], snapshot
+
+
+def test_a_sleep_records_its_wake_time_with_the_offset_it_was_named_in_on_either_engine(engine):
+    """The SDK records `wake_at.isoformat()`, so a wake named at -08:00 is recorded at -08:00."""
+    wake = (datetime.now(UTC) - timedelta(hours=1)).astimezone(timezone(timedelta(hours=-8)))
+    nap = Key.parse("nap")
+
+    @engine.register_task("naps")
+    def naps(params, ctx):
+        adapted = _adapt_ctx(ctx)
+        adapted.sleep_until(wake, name=nap)
+        return adapted.peek_step(nap)[1]
+
+    snapshot = engine.run_until_result(engine.spawn("naps", {}, max_attempts=1))
+    assert snapshot is not None
+    assert snapshot.result == wake.isoformat(), snapshot
+
+
+def test_a_failed_tasks_text_is_the_traceback_that_raised_it(engine):
+    """Absurd's text is the SDK's rendering of the traceback, so an operator reads where the error
+    was raised; the SQLite engine renders the same."""
+
+    @engine.register_task("deep")
+    def deep(params, ctx):
+        return raises_kaboom()
+
+    snapshot = engine.run_until_result(engine.spawn("deep", {}, max_attempts=1))
+    assert snapshot is not None
+    assert snapshot.failure is not None
+    assert snapshot.failure.text.startswith("Traceback (most recent call last):"), snapshot
+    assert "in raises_kaboom" in snapshot.failure.text, snapshot
+
+
+def test_a_failed_group_s_text_is_the_traceback_of_its_first_leaf_with_its_notes(engine):
+    """A task that raises a group fails of its first leaf, which was never raised alone, so the
+    worker raises it to record it: its traceback, its own note and its sibling's note."""
+
+    @engine.register_task("bundled")
+    def bundled(params, ctx):
+        first = ValueError("first")
+        first.add_note("a note of its own")
+        raise ExceptionGroup("bundle", [first, RuntimeError("second")])
+
+    snapshot = engine.run_until_result(engine.spawn("bundled", {}, max_attempts=1))
+    assert snapshot is not None
+    assert snapshot.failure is not None
+    text = snapshot.failure.text
+    assert text.startswith("Traceback (most recent call last):"), snapshot
+    assert "a note of its own" in text, snapshot
+    assert "RuntimeError('second')" in text, snapshot
+
+
+def raises_kaboom():
+    raise ValueError("kaboom")
 
 
 def test_a_failed_tasks_text_carries_the_notes_beside_its_error(engine):
@@ -285,8 +406,12 @@ def test_a_closed_engine_opens_nothing(engine):
         closed.parked()
 
 
+def test_an_error_that_is_not_an_exception_is_recorded_by_its_message_as_the_sdk_records_it():
+    assert failure_record(SystemExit("halt")) == {"message": "halt"}
+
+
 def test_a_failure_the_engine_wrote_itself_names_no_type():
-    failure = sdk_failure({"name": "$ClaimTimeout", "message": "the lease ran out"})
+    failure = read_failure({"name": "$ClaimTimeout", "message": "the lease ran out"})
     assert failure is not None
     assert failure.kind is None
 
@@ -434,3 +559,36 @@ def test_cancelling_a_finished_task_leaves_it_as_it_ended(engine):
 def test_cancelling_an_unknown_task_raises(engine):
     with pytest.raises(LookupError):
         engine.cancel(uuid4())
+
+
+def test_a_claim_holds_its_task_for_120_seconds_on_either_engine(engine):
+    """A dead worker's task is reclaimed after as long on either engine, a step with no
+    checkpoint keeps its claim as long, and a checkpoint renews it to as long: read from inside a
+    claimed body, before and after a step."""
+    from effective.engines.absurd import queue_table, sdk_claim
+
+    def remaining(ctx: Any) -> float:
+        if isinstance(engine, SqliteApp):
+            (expires,) = ctx.conn.execute(
+                "SELECT claim_expires_at FROM tasks WHERE task_id=?", (str(ctx.task_id),)
+            ).fetchone()
+            return expires - engine.clock()
+        claim = sdk_claim(ctx)
+        runs = queue_table("r", claim.queue)
+        ((left,),) = claim.conn.execute(
+            t"SELECT extract(epoch FROM claim_expires_at - absurd.current_time())::float "
+            t"FROM absurd.{runs:i} WHERE run_id = {claim.run_id}"
+        ).fetchall()
+        return left
+
+    def before_and_after_a_step(params: Any, ctx: Any) -> list[float]:
+        before = remaining(ctx)
+        _adapt_ctx(ctx).step(Key.parse("renews"), lambda: None)
+        return [before, remaining(ctx)]
+
+    name = f"lease-{uuid4().hex[:8]}"
+    engine.register_task(name)(before_and_after_a_step)
+    snapshot = engine.run_until_result(engine.spawn(name, {}))
+
+    assert snapshot is not None
+    assert all(110 < left <= 120 for left in snapshot.result), snapshot

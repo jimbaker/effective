@@ -316,9 +316,8 @@ def test_the_gate_state_is_not_carried_in_a_factory_closure():
     surfaces as run B composing `occurrence=1` where run A composed `occurrence=0`. Nothing is
     emitted and no engine is involved, which is the point.
 
-    Two SQLite tasks sharing one `RUN` would be the wrong instrument: their isolation comes from
-    the ADDRESSED `events(task_id, name)` table rather than from the name, a property the deployed
-    broadcast engine does not have (on real Absurd, B proceeds on A's approval).
+    Two tasks sharing one `RUN` would be a slower instrument for the same fact: events are keyed
+    by name on both engines, so B proceeds on A's approval exactly when the names collide.
 
     The equality is the assertion, so the sibling below supplies the positive control: a counter
     that never incremented at all would satisfy this one alone.

@@ -10,9 +10,9 @@ Write a leaf op's journey as three functions of the value the domain returned.
 
 | map | what it is | where |
 |---|---|---|
-| `encode` | `to_jsonable_python(value)`, the checkpoint form | `handlers/absurd._dump` |
-| `keep` | what the engine holds of that: `jsonb` on Absurd, JSON text on SQLite | the engine |
-| `load` | the op's declared type put back on, `TypeAdapter(schema).validate_python` | `handlers/absurd._load` |
+| `encode` | `to_jsonable_python(value)`, the checkpoint form | `handlers/durable._dump` |
+| `keep` | what the engine hands back of that: `jsonb` on Absurd, and on SQLite JSON text read back as `jsonb` keeps it (`engines.sqlite.read_json`) | the engine |
+| `load` | the op's declared type put back on, `TypeAdapter(schema).validate_python` | `handlers/durable._load` |
 
 A branch is handed `load(encode(v))` on the attempt that ran the op, since a step returns through
 `load` whether it ran the thunk or served a checkpoint. It is handed `load(keep(encode(v)))` on the
@@ -41,12 +41,11 @@ leave it implicit: every class is declared, and a class nobody declared fails th
 | class | merged | kept apart by |
 |---|---|---|
 | a number's width | `1`, `1.0`, an `IntEnum` member, an `int` subclass | both engines |
-| a zero's sign | `0`, `0.0`, `-0.0` | SQLite; Absurd drops the sign itself |
-| a mapping's writing order | the same members written in two orders | SQLite; Absurd sorts keys itself |
 
-Each row is a place the shared quotient is coarser than the finer engine, which is the price of
-one digest serving two stores. A number used as a mapping key escapes the first two rows, since the
-encoding turns the key into its text and `"1"` and `"1.0"` are different keys.
+The row is a place the quotient is coarser than the store. A number used as a mapping key escapes
+it, since the encoding turns the key into its text and `"1"` and `"1.0"` are different keys. A
+zero's sign and a mapping's writing order need no row: both engines hand back `-0.0` as `0.0` and
+an object's members in one order, so the store merges them itself.
 
 ## What has no witness at all
 

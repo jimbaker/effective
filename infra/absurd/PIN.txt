@@ -2,17 +2,18 @@
 # Sibling precedent, and the fuller one: infra/formal/PIN.txt.
 
 earendil-works/absurd
-tag: 0.5.0
-commit: 550d3b9e6f9382d96178de6ab8c90c7f8edf2227
+tag: 0.5.1
+commit: 201a1ef4b5a05f98219e4c784df93ad0320a7fde
 file: sql/absurd.sql
-matched-sdk: absurd-sdk==0.5.0
+matched-sdk: absurd-sdk==0.5.1
 license: Apache-2.0, LICENSE fetched from the pinned commit
 LICENSE.sha256                       a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
 
-absurd.sql.sha256                    d34309370c539f3a51f2b36b69b1f77551f8e4a14480a1c8def8bb8f40fd9aab
+absurd.sql.sha256                    9119e6ae8cee54e3aca5d98bb3279bded79e44cc82d02fdff83bbc95d6c7d0dc
 migrations/0.4.0-0.5.0.sql.sha256    edfaab897364a02dd752cb0c740525c9dcf471bbcbe06c1db53c50a617c69ce3
+migrations/0.5.0-0.5.1.sql.sha256    421c3e4fd949bed4bcb082f641452c6fcc0620b3bd569c14013fd37d5cdf179e
 
-# `sha256sum infra/absurd/absurd.sql infra/absurd/migrations/*.sql`, recorded 2026-08-09.
+# `sha256sum infra/absurd/absurd.sql infra/absurd/migrations/*.sql`, recorded 2026-11-21.
 # Re-record with the tag and the commit on every re-vendor — they move together or the record
 # is worse than none.
 #
@@ -24,12 +25,18 @@ migrations/0.4.0-0.5.0.sql.sha256    edfaab897364a02dd752cb0c740525c9dcf471bbcbe
 # One machine: the file is vendored, so it arrives through our own history rather than a
 # fetch. Contrast infra/formal, where Apalache is fetched at runtime and wants two.
 #
-# The 0.4.0 record this replaces, kept because it is what corroborated the fetch path used to
+# The 0.5.0 record 0.5.1 replaces: tag 0.5.0, commit 550d3b9e6f9382d96178de6ab8c90c7f8edf2227,
+# sha256 d34309370c539f3a51f2b36b69b1f77551f8e4a14480a1c8def8bb8f40fd9aab. Re-fetching that commit
+# reproduced the vendored file exactly before it was replaced (2026-11-21). 0.5.1 changes the
+# schema in two places only, beside its version: an index on tasks with a cancellation policy, and
+# the claim-time cancellation sweep narrowed to them (upstream #140). Its SDK change is typing.
+#
+# The 0.4.0 record 0.5.0 replaced, kept because it is what corroborated the fetch path used to
 # vendor 0.5.0: tag 0.4.0, commit 05282a40c8dddc378acdc6933adc4c221583808a, sha256
 # c2ed3a301aa2a4782257843e514e8057c3049de5998ea8dc632a1a159464b51c. Re-fetching that commit
 # from upstream reproduced that hash exactly, and it matched the file already in the tree — so
 # the same fetch path is what produced the 0.5.0 hash above.
 #
-# 0.5.0 creates no extension: `absurd.portable_uuidv7` probes for a native `pg_catalog.uuidv7()`
+# Since 0.5.0 absurd creates no extension: `absurd.portable_uuidv7` probes for a native `pg_catalog.uuidv7()`
 # with `to_regprocedure` and falls back to `pg_catalog.gen_random_uuid()`, both built in, so the
 # bootstrap needs no superuser step.

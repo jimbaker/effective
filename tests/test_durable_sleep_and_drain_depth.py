@@ -1,8 +1,9 @@
 """A top-level durable sleep and a drain loop's queue depth, on the real engine.
 
-1. **`SdkCtx.sleep_until` forwards two arguments** (`engines/absurd.py`). The Absurd SDK's ctx
-   takes `sleep_until(step_name, wake_at)`, and `SdkCtx`, which `_adapt_ctx` wraps around every
-   raw SDK ctx and so around every deployed `DurableHandler`, must pass the step name first. A
+1. **`ConcurrentAbsurdCtx.sleep_until` forwards two arguments** (`engines/absurd.py`). The Absurd
+   SDK's ctx takes `sleep_until(step_name, wake_at)`, and `ConcurrentAbsurdCtx`, which `_adapt_ctx`
+   wraps around every raw SDK ctx and so around every deployed `DurableHandler`, must pass the
+   step name first. A
    one-argument forward raises `TypeError`, and the task retries to death. The conformance
    workflow `_conformance.make_gather_sleep_wf` cannot see this: it sleeps *inside a gather*,
    which routes to `_branch_sleep`, a compare against the ctx's clock that calls no sleep.
@@ -121,7 +122,7 @@ def test_top_level_durable_sleep_completes_on_absurd():
     assert states, "no run row for the napping task"
     assert states[0][0] == "sleeping", (
         f"expected the run to be sleeping, got {states!r} — if this says 'failed', "
-        "SdkCtx.sleep_until is not forwarding the SDK's two-arg form"
+        "ConcurrentAbsurdCtx.sleep_until is not forwarding the SDK's two-arg form"
     )
 
     with HeldClock(wake_at + dt.timedelta(seconds=1)).on_absurd(app):

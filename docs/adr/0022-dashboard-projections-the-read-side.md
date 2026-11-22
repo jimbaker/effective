@@ -447,8 +447,8 @@ per base run and stable across forks. `api.await_event`'s docstring states the r
 its argument stays forkable. A fresh base run must still park rather than inherit a stale answer,
 because on Absurd an answer is permanent; [`tests/test_fork_sweep_absurd.py`](../../tests/test_fork_sweep_absurd.py) pins that.
 
-No lint or conformance case gates await scoping, and SQLite, which does not make an answer
-permanent, cannot catch a violation.
+No lint or conformance case gates await scoping. Both engines keep an answer by name, first
+write wins, so a fork test on either engine catches a violation.
 
 `agent_loop_wf` and `fan_wf` in [`tests/test_graphview.py`](../../tests/test_graphview.py) contain no await, so they have no fork
 point, and `run_fork` refuses them whatever they name their rows.

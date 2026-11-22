@@ -95,8 +95,8 @@ unless an entry says otherwise.
   through after parking runs, the gate waits on that event with the deadline `ops.ON_RECORD`, once
   for each park it was answered at, and refuses an op whose approval is revoked as
   `govern.Revoked`, with the revoker's reason. The wait is the engine's own bounded wait, so it is
-  recorded. A gather branch answers it at once; outside a gather Absurd answers it on the next
-  claim, so a revocation must be on record by then. The first emit stands, so a revocation cannot
+  recorded. A gather branch answers it at once; outside a gather the engine answers it on the
+  next claim, so a revocation must be on record by then. The first emit stands, so a revocation cannot
   be undone: to approve again, ask again. New runs record this as `Feature.REVOCATION`;
   `govern(revocable=True)` turns it on, which `Governance.layer` does.
 - **A fork's tail answers a wait whose deadline is `ops.ON_RECORD`.** That wait asks only what is
@@ -138,6 +138,54 @@ unless an entry says otherwise.
   holds them. The handler reads a run's features and its spawner's pin from them. A ctx you wrote
   adds the method: an engine's reads its task's stored params, a wrapper delegates, and an
   in-process one answers `cost.marked({})`.
+
+### Engines
+
+- **Absurd 0.5.1.** The vendored schema and `absurd-sdk` move to 0.5.1, whose claim no longer
+  scans every historical task for cancellation policies. Migrate a database on the Absurd engine
+  with `scripts/setup_absurd.sh`, which now applies the vendored migrations one release at a time,
+  so a database on 0.4.0 reaches 0.5.1 too.
+- **The SQLite engine reads a stored JSON value back as Absurd's `jsonb` keeps it**: a
+  checkpoint, an event payload, a task's params, its result and a ledger row come back with an
+  object's keys in jsonb's order (shorter first, then by their UTF-8 bytes), the zero's sign
+  dropped, and a number with no fraction digits (`1e+16`, `1.5e+3`) an integer, so a replay hands
+  a workflow the same value on either engine. Within the claim that wrote it, a step's value, a
+  settled value after its first read and a ledger append come back as they were handed, as the
+  SDK's cache and the Postgres ledger return them. `engines.sqlite.read_json` is the reader. A
+  run a SQLite store holds from an earlier release can replay a value it was handed in another
+  form, so finish such a run under the release that spawned it.
+- **The Absurd park reader leaves out a wait whose deadline has passed**, as the SQLite reader
+  does: its next claim answers `Expired` whatever is emitted, so `parked()` stops offering it to
+  answer before that claim runs.
+- **A failed SQLite task's text is the traceback that raised it**, as Absurd's is: the engine
+  keeps the SDK's record of a failed run (`name`, `message`, `traceback`) as JSON in
+  `tasks.failure`, and its claim sweep writes Absurd's `$ClaimTimeout` record. A row an earlier
+  release wrote, holding the error's `repr`, reads as before. `engines.read_failure` reads the
+  record on either engine; it replaces `absurd.sdk_failure`.
+- **A sleep through a SQLite task context wakes at the time its first call named**, as the SDK's
+  `sleep_until` does: the wake time is recorded under the sleep's name as ISO text, an aware time
+  with its offset as the SDK writes it and a naive one resolved in local time, and a replay sleeps
+  to it, so a wake time computed afresh on each replay no longer moves. A gather
+  branch compares the time it is handed with the clock, and its barrier records the wake it parks
+  on, on either engine. Viewing a run reads the recorded wake and writes nothing.
+- **A SQLite ctx built outside a claim writes no checkpoint into a task that failed or was
+  cancelled**, as Absurd's checkpoint write refuses both. It raises `sqlite.ClaimLost`, which now
+  carries `task_id`, `attempt` (`None` for a write from outside a claim) and `name`.
+- **A SQLite claim holds its task for 120 seconds, as an Absurd claim does** (30 before), so a
+  long step with no checkpoint is not reclaimed sooner on SQLite. Both engines read
+  `engines.CLAIM_TIMEOUT_SECONDS`, Absurd's name: `sqlite.CLAIM_LEASE_SECONDS` is now
+  `sqlite.CLAIM_TIMEOUT_SECONDS`, and an override sets that name. A task whose claim expires on
+  its last attempt fails with Absurd's text, `worker did not finish task within claim interval`.
+- **A bounded wait whose deadline has passed parks on SQLite, as on Absurd.** It answers
+  `Expired` on the next claim instead of the one that asked, so an event emitted in between finds
+  it expired and wakes nobody; a revocation emitted after the gate's check is too late on both.
+- **A deployed Absurd worker runs gather branches concurrently.** The handler adapts a raw SDK
+  ctx to `ConcurrentAbsurdCtx`, as it adapted one to `SdkCtx` before, so a branch may await an
+  event, a race's branches overlap and a hedge's second attempt starts, as on SQLite. A task body
+  that wrapped the ctx in `ConcurrentAbsurdCtx` itself may stop; one that wants branches in index
+  order wraps it in `SdkCtx`, which is now `ConcurrentAbsurdCtx` declining concurrency, so a
+  branch under it may wait on an event too. Every adapter over one claim writes under that
+  claim's lock, and `ConcurrentAbsurdCtx(ctx, write_lock=)` refuses any other lock.
 
 ### Examples
 

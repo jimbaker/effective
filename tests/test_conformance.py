@@ -73,6 +73,7 @@ from _conformance import (
     two_step_wf,
     wake_race_collision_wf,
 )
+from _jsonb import AS_JSONB, AWKWARD
 from _steps import called_step, placed_step
 from pydantic import BaseModel
 
@@ -88,6 +89,7 @@ from effective.api import (
     sleep_until,
 )
 from effective.budget import Grant, budget_grant_name, depth_grant_name
+from effective.checkpoints import is_engine_internal
 from effective.code import _action_key
 from effective.cost import FEATURES_PARAM, FORMAT_PARAM, NEWEST_FORMAT, Usage, serve
 from effective.domain import CallTool, DomainOp
@@ -114,7 +116,7 @@ from effective.ops import (
 )
 from effective.parked import answer, pending_key
 from effective.permission import Allow, Deny, Escalate, as_policy, cascade, human, rules
-from effective.viewing import OutranTheTape, ViewingCtx
+from effective.viewing import OutranTheTape, ReachedThePark, ViewingCtx
 
 # The cross-engine `backend` fixture now lives in `conftest.py` — two modules need it
 # (this one and `test_carrier_audit.py`), and pytest finds it by ordinary lookup.
@@ -1079,11 +1081,8 @@ def test_a_top_level_durable_sleep_wakes_and_completes(held_backend):
     A sleep inside a gather branch routes to `_branch_sleep`, a clock compare that calls no
     ctx's sleep, so the top-level path needs a cross-engine cell of its own.
 
-    **Scope.** This does NOT pin `SdkCtx.sleep_until`'s two-argument forward to the SDK:
-    `AbsurdBackend` wraps `ConcurrentAbsurdCtx` rather than `SdkCtx` (which `_adapt_ctx`
-    installs on a raw SDK ctx, the deployed worker's path), so breaking that forward leaves this
-    test GREEN. `tests/test_durable_sleep_and_drain_depth.py` pins it. What this adds is
-    top-level durable sleep interpreted identically on SQLite and Absurd.
+    `AbsurdBackend` adapts the raw SDK ctx through `_adapt_ctx`, the deployed worker's path, so
+    this also pins `ConcurrentAbsurdCtx.sleep_until`'s two-argument forward to the SDK.
 
     Both steps must commit, one either side of the sleep, so the sleep is proved to be
     traversed rather than skipped."""
@@ -1150,8 +1149,7 @@ def test_an_absolute_await_inside_a_gather_branch_is_refused_on_both_engines(bac
 
     assert snap is not None
     assert snap.state == "failed", snap
-    # Absurd stores `{"name", "message"}`, SQLite a bare string — normalize rather than pick
-    # one shape and silently pass on the other engine for the wrong reason.
+    # Both engines read back a `Failure`; its text is what the case compares.
     failure = str(snap.failure)
     assert "is an ABSOLUTE event name" in failure, failure
     # The refusal must name the FIX — an author told only "refused" reaches for a smaller
@@ -1845,9 +1843,9 @@ def test_a_seeded_prefix_value_survives_this_ENGINE_s_own_store(backend):
         """The child awaits a RENAMED event, which `run_fork` does for real via
         `fork_event_name`. Not cosmetic: Absurd delivers events by NAME across the queue, so a
         child sharing the base's await name receives the base's answer and silently replays the
-        decision the counterfactual exists to replace. SQLite addresses events by `(task_id,
-        name)` and hides that entirely — the sharpest little instance of why this case is
-        parametrized. The prefix op key (`tool:a`) is unaffected, so the seed still matches."""
+        decision the counterfactual exists to replace. SQLite keys events by name as well, so
+        both engines show it. The prefix op key (`tool:a`) is unaffected, so the seed still
+        matches."""
 
         def seeded_wf(_rid: str):
             recorded = yield from call_tool("a", {}, dict)
@@ -3786,3 +3784,121 @@ def test_a_viewer_refuses_to_outrun_the_tape_and_the_unguarded_drive_writes(back
     # And the run now carries a checkpoint with no ledger row behind it — the shape that makes
     # the real worker skip the append when it resumes.
     assert backend.ledger_kinds(run_id) == kinds
+
+
+def test_every_reader_of_a_stored_value_hands_it_back_as_jsonb_keeps_it(backend):
+    """A task's params, a checkpoint, a park's params and the result, read from the store by the
+    engine and by each reader, come back in the form Postgres's `jsonb` keeps."""
+    run_id = f"r-{uuid4().hex[:8]}"
+    name, event = f"jsonb-{run_id}", compose_key(t"ev:{Run(run_id)}")
+    recorded = Key.parse("v")
+
+    def body(params: dict[str, Any], ctx: Any) -> Any:
+        ctx.step(recorded, lambda: AWKWARD)
+        ctx.await_event(event)
+        return {
+            "params": repr(params["awkward"]),
+            "recorded_params": repr(ctx.recorded_params()["awkward"]),
+            "awkward": AWKWARD,
+        }
+
+    backend.register_body(name, body)
+    task_id = backend.spawn(name, run_id, params={"awkward": AWKWARD})
+    assert backend.run_until_result(task_id).state == "waiting"
+    (park,) = backend.parked(task_id)
+    read = {
+        "spawn params": backend.params(task_id)["awkward"],
+        "park params": park.params["awkward"],
+        "checkpoint": backend.checkpoint_states(task_id)[recorded],
+    }
+    backend.engine.emit_event(event, {})
+    snapshot = backend.run_until_result(task_id)
+    assert snapshot.state == "completed", snapshot
+    read["result"] = snapshot.result["awkward"]
+    assert {k: repr(v) for k, v in read.items()} == dict.fromkeys(read, AS_JSONB)
+    assert snapshot.result["params"] == snapshot.result["recorded_params"] == AS_JSONB
+
+
+def test_a_viewer_of_a_sleeping_run_parks_at_the_sleep_and_writes_nothing(backend):
+    """The viewer reads the wake time the run recorded and parks while it is ahead, whatever
+    wake the workflow names now. Handing the
+    sleep to the engine's ctx instead writes a wake on SQLite and asks Absurd to schedule a run
+    the viewer does not hold."""
+    wake = datetime.now().astimezone() + timedelta(hours=1)
+    run_id = f"r-{uuid4().hex[:8]}"
+    name = f"view-sleep-{run_id}"
+
+    def sleeps(_run_id: str, until: datetime = wake) -> Any:
+        yield from sleep_until(until)
+        return "awake"
+
+    backend.register(name, sleeps, CountingDomain(), Fault(None), ())
+    task_id = backend.spawn(name, run_id)
+    assert backend.run_until_result(task_id).state == "sleeping"
+    recorded = backend.checkpoint_states(task_id)
+
+    # A workflow naming a wake already due still parks on the one recorded, with a tape of every
+    # row and with the seed's projection, which leaves the wake out.
+    seeded = {k for k in recorded if not is_engine_internal(k.stored())}
+    for tape in (set(recorded), seeded):
+        for named in (wake, wake - timedelta(hours=2)):
+            viewer = ViewingCtx(backend.unclaimed_ctx(task_id), tape)
+            with pytest.raises(ReachedThePark):
+                DurableHandler(viewer, CountingDomain(), ledger=None).run(
+                    lambda named=named: sleeps(run_id, named)
+                )
+    assert backend.checkpoint_states(task_id) == recorded
+
+
+@pytest.mark.parametrize("ending", ["failed", "cancelled"])
+def test_a_write_from_outside_any_claim_into_a_failed_or_cancelled_task_is_refused(
+    backend, ending
+):
+    """A ctx built outside a claim writes no checkpoint into a task that failed or was
+    cancelled, as Absurd's `set_task_checkpoint_state` refuses both, and still serves what the
+    task recorded; a completed task still takes the write, as
+    `test_a_viewer_refuses_to_outrun_the_tape_and_the_unguarded_drive_writes` shows."""
+    from absurd_sdk import CancelledTask, FailedTask
+
+    from effective.engines.absurd import _adapt_ctx
+    from effective.engines.sqlite import ClaimLost
+
+    name = f"ended-{uuid4().hex[:8]}"
+    kept, late, settled = (
+        Key.parse("step;tool:kept"),
+        Key.parse("step;tool:late"),
+        Key.parse("step;tool:settled"),
+    )
+
+    def body(params: Any, ctx: Any) -> Any:
+        _adapt_ctx(ctx).step(kept, lambda: {"kept": True})
+        if ending == "failed":
+            raise RuntimeError("the body ends here")
+        return ctx.await_event(compose_key(t"never:{Segment(name)}"))
+
+    backend.register_body(name, body)
+    task_id = backend.spawn(name, str(uuid4()), max_attempts=1)
+    backend.run_until_result(task_id)
+    if ending == "cancelled":
+        backend.engine.cancel(task_id)
+    assert backend.engine.fetch_task_result(task_id).state == ending
+
+    refused = {
+        "sqlite": ClaimLost,
+        "postgres": FailedTask if ending == "failed" else CancelledTask,
+    }[backend.name]
+    raw = backend.unclaimed_ctx(task_id)
+    try:
+        ctx = _adapt_ctx(raw)
+        assert ctx.settle(kept, {"kept": False}) == {"kept": True}
+        with pytest.raises(refused) as raised:
+            ctx.step(late, lambda: 1)
+        with pytest.raises(refused):
+            ctx.settle(settled, 1)
+    finally:
+        if backend.name == "postgres":
+            raw._conn.close()
+    if isinstance(raised.value, ClaimLost):
+        lost = raised.value
+        assert (lost.task_id, lost.attempt, lost.name) == (task_id, None, late)
+    assert not {late.stored(), settled.stored()} & set(backend.checkpoint_keys(task_id))

@@ -73,7 +73,7 @@ done
 [ "${ready}" = 1 ] || { echo; echo "${NAME} never became ready in 30s" >&2; exit 1; }
 
 # The container is fresh every time, so absurd.sql applies from scratch — no migration
-# path is needed here, unlike setup_absurd.sh. 0.5.0 needs no uuid-ossp extension.
+# path is needed here, unlike setup_absurd.sh. Absurd has needed no uuid-ossp extension since 0.5.0.
 echo "==> vendored absurd.sql (pinned — see infra/absurd/PIN.txt) + queue 'default'"
 podman exec -i "${NAME}" psql -U effective -d effective -v ON_ERROR_STOP=1 -q -f - < "${ROOT}/infra/absurd/absurd.sql"
 podman exec "${NAME}" psql -U effective -d effective -v ON_ERROR_STOP=1 -tAc "SELECT absurd.create_queue('default');" >/dev/null

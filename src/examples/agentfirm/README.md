@@ -134,7 +134,7 @@ id and abbreviates the digest for reading. `calls:` counts the run's calls to ea
 <!-- output: examples/configured_firm.py#command -->
 ```text
 $ python -m examples.agentfirm sla-cap
-asked:     1. [approve-sla-credit] approve this service credit? {'invoice': 'INV-BOB-2026-09', 'period': 'sep-2026', 'amount': '1200000', 'recipient': 'acct:bob-operating', 'revision': '1', 'decided': '1200000', 'cites': 'MSA-BOB', 'dated': '2026-09-28', 'plan': 'sha256-…', 'proposer': 'ar-clerk'}
+asked:     1. [approve-sla-credit] approve this service credit? {'plan': 'sha256-…', 'cites': 'MSA-BOB', 'dated': '2026-09-28', 'amount': '1200000', 'period': 'sep-2026', 'decided': '1200000', 'invoice': 'INV-BOB-2026-09', 'proposer': 'ar-clerk', 'revision': '1', 'recipient': 'acct:bob-operating'}
 approved:  govern:firm,with-critic;ledger;credit:bob,api,sep-2026,rev=1 sha256-… by controller
 result:    settled credited 12000.00 owed 18000.00 held by accounts-receivable
 entry:     invoice 100000.00

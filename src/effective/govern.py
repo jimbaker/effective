@@ -364,8 +364,8 @@ def _unrevoked(
     """Wait, with the deadline `ON_RECORD`, on the revocation of each approval `op` was let
     through on, and refuse a revoked one, in a run with `Feature.REVOCATION`. The wait is the
     engine's own bounded wait, so it is recorded: a gather branch answers it at once, and outside
-    a gather Absurd answers it on the next claim, so a revocation emitted after it was answered
-    changes nothing, even one emitted before the op runs."""
+    a gather either engine answers it on the next claim, so a revocation emitted after it was
+    answered changes nothing, even one emitted before the op runs."""
     if not revocable or not has(held(), Feature.REVOCATION):
         return
     for parked, asked in settled:

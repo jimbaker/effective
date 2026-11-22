@@ -25,6 +25,7 @@ from _steps import placed_step
 from effective.api import call_tool
 from effective.cost import MeteredInterpreter, Usage
 from effective.domain import SPAWN_TOOL, SpawnResult
+from effective.engines import Failure, read_failure
 from effective.handlers.durable import DurableHandler, spawn_done_name
 from effective.interpreters.tools import make_tool_runner, spawn_tool
 from effective.keys import Key
@@ -117,7 +118,7 @@ WORKER = textwrap.dedent(
         os.kill(os.getpid(), signal.SIGKILL)
     if engine == "sqlite":
         import effective.engines.sqlite as sqlite
-        sqlite.CLAIM_LEASE_SECONDS = 0.0  # the lease is spent the moment it is taken
+        sqlite.CLAIM_TIMEOUT_SECONDS = 0  # the lease is spent the moment it is taken
         app = sqlite.SqliteApp(where)
         app.register_task(task)(body)
         app.work_batch()
@@ -132,10 +133,12 @@ WORKER = textwrap.dedent(
 
 @dataclass(frozen=True)
 class Died:
-    """How a task whose worker was killed ended, and every event its queue holds."""
+    """How a task whose worker was killed ended, its failure's text, and every event its queue
+    holds."""
 
     ended: tuple[str, int]
     answers: dict[str, Any]
+    failure: Failure | None
 
 
 def die_in(engine: str, task: str, where: str, tmp_path) -> None:
@@ -164,7 +167,11 @@ def sqlite_death(tmp_path, limit: int, params: dict[str, Any] | None = None) -> 
             "SELECT state, attempt FROM tasks WHERE task_id=?", (task_id,)
         ).fetchone()
         answers = app.conn.execute("SELECT name, payload FROM events").fetchall()
-        return Died(tuple(ended), {name: json.loads(payload) for name, payload in answers})
+        snapshot = app.fetch_task_result(task_id)
+        failure = snapshot.failure if snapshot else None
+        return Died(
+            tuple(ended), {name: json.loads(payload) for name, payload in answers}, failure
+        )
     finally:
         app.close()
 
@@ -201,7 +208,9 @@ def absurd_death(tmp_path, limit: int, params: dict[str, Any] | None = None) -> 
                 t"SELECT event_name, payload FROM absurd.{events:i} WHERE payload IS NOT NULL"
             ).fetchall()
         assert row is not None
-        return Died(tuple(row), dict(answers))
+        record = app.fetch_task_result(spawned["task_id"]).failure
+        failure = None if record is None else read_failure(record)
+        return Died(tuple(row), dict(answers), failure)
     finally:
         app.close()
         with psycopg.connect(DSN, autocommit=True) as conn:
@@ -224,6 +233,14 @@ def test_a_worker_death_counts_the_execution_it_killed(tmp_path, death, limit, e
     """Reddens if a killed execution goes uncounted: after one death a task with a limit of 2 runs
     once more and ends on attempt 2, and a task with a limit of 1 fails on attempt 1."""
     assert death(tmp_path, limit).ended == ended
+
+
+@pytest.mark.parametrize("death", ENGINES)
+def test_a_worker_death_on_the_last_attempt_fails_with_the_reference_engines_text(tmp_path, death):
+    """The text an operator reads for a task whose lease ran out on its last attempt is Absurd's
+    on both engines."""
+    expected = Failure(None, "worker did not finish task within claim interval")
+    assert death(tmp_path, 1).failure == expected
 
 
 @pytest.mark.xfail(

@@ -35,6 +35,7 @@ from effective.cost import refuse_an_unread_format
 from effective.engines.absurd import read_absurd_params
 from effective.fork import Bridged
 from effective.keys import FramePosition, Key
+from effective.parked import read_absurd_parked
 from effective.ruling import answer_of
 
 # Queries use PEP 750 t-strings (psycopg ≥ 3.3): `{table:i}` is a safely-quoted identifier,
@@ -169,12 +170,14 @@ def read_absurd_task(
       lists them reversed, and nothing in the row can tell.
     - **status.** Only `committed` rows are the durable record; a `pending` row is a step in
       flight. SQLite writes only committed rows, so the filter has no SQLite counterpart.
-    - **state.** `jsonb`, so `psycopg` hands back a Python value already — no `json.loads`, where
-      SQLite's TEXT column needs one. Same `Checkpoint.state` contract from both.
+    - **state.** `jsonb`, so `psycopg` hands back a Python value already, where SQLite's TEXT
+      column is read as jsonb keeps it (`engines.sqlite.read_json`). Same `Checkpoint.state`
+      contract from both.
     - **engine bookkeeping.** Absurd persists `$awaitEvent:` freezes and `sleep_until` wake times
-      as checkpoints; SQLite has no such rows. `ENGINE_INTERNAL` excludes them on both sides, which
-      is what makes the two key sequences comparable at all. `exclude` names which projection you
-      want: the SEED's by default, `exclude=()` for a VIEW that must show the pending await.
+      as checkpoints; SQLite persists the wake times alone. `ENGINE_INTERNAL` excludes them on
+      both sides, which is what makes the two key sequences comparable at all. `exclude` names
+      which projection you want: the SEED's by default, `exclude=()` for a VIEW that must show
+      the pending await.
     """
     c_tbl = f"c_{queue}"
     rows = _committed(conn, task_id, queue)
@@ -207,12 +210,9 @@ def park_name(
     """The pending measured park's event name — the current run's `wake_event` (`r_{queue}`),
     the Absurd analog of SQLite's `tasks.waiting_event`. `None` if the task is not parked.
 
-    The single-task read; `effective.parked.read_absurd_parked` is the same join across the whole
-    queue."""
-    r_tbl, t_tbl = f"r_{queue}", f"t_{queue}"
-    row = conn.execute(
-        t"SELECT r.wake_event FROM absurd.{r_tbl:i} r "
-        t"JOIN absurd.{t_tbl:i} t ON t.last_attempt_run = r.run_id "
-        t"WHERE t.task_id = {task_id}::uuid"
-    ).fetchone()
-    return row[0] if row is not None else None
+    Asked of one task where `effective.parked.read_absurd_parked` asks it of all, so it projects
+    that relation, as `bridge_sqlite.park_name` projects SQLite's: a wait whose deadline has passed
+    is no park to key a grant on."""
+    return next(
+        (p.wake_event for p in read_absurd_parked(conn, queue=queue) if p.task_id == task_id), None
+    )

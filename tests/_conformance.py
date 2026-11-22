@@ -570,10 +570,10 @@ def make_top_level_sleep_wf(wake_at):
 
     A top-level `sleep_until` reaches `ctx.sleep_until`, while a sleep inside a gather branch
     routes to `DurableHandler._branch_sleep`, a clock compare that calls no ctx's sleep. So a
-    defect in `SdkCtx.sleep_until` (forwarding one argument where the SDK wants two) makes every
-    top-level durable sleep on Absurd raise `TypeError` and retry to death while every
-    branch-sleep test stays green. `sleep ∘ gather` and `sleep` alone are separate rows of the
-    composition table."""
+    defect in the adapter's `sleep_until` (forwarding one argument where the SDK wants two)
+    makes every top-level durable sleep on Absurd raise `TypeError` and retry to death while
+    every branch-sleep test stays green. `sleep ∘ gather` and `sleep` alone are separate rows of
+    the composition table."""
 
     def top_level_sleep_wf(run_id: str):
         from effective.api import sleep_until
@@ -1790,9 +1790,8 @@ class SqliteBackend:
         assert the wrapper refuses what the bare ctx would have written."""
         return self.app.context(task_id)
 
-    def register_body(self, name: str, body, *, deployed: bool = False) -> None:
-        """A task whose body is `(params, ctx)`, over this engine's own ctx, which is also the
-        ctx the engine ships, so `deployed` changes nothing here."""
+    def register_body(self, name: str, body) -> None:
+        """A task whose body is `(params, ctx)`, over this engine's own ctx."""
         self.app.register_task(name, default_max_attempts=3)(body)
 
     def register_child(
@@ -1881,18 +1880,18 @@ class AbsurdBackend:
         hypothetical: bool = False,
         governance: Governance | None = None,
     ) -> None:
-        from effective.engines.absurd import ConcurrentAbsurdCtx
+        from effective.engines.absurd import _adapt_ctx
         from effective.ledger import PostgresLedger
 
         @self.engine.register_task(name, default_max_attempts=3)
         def task(params, ctx):
             rid = params["run_id"]
-            # Opt into concurrent gather: parallel tools, serialized writes via the SDK
-            # begin/complete split. PostgresLedger pools, so its appends are already
+            # The ctx a deployed worker's handler runs on: parallel tools, serialized writes via
+            # the SDK begin/complete split. PostgresLedger pools, so its appends are already
             # concurrent; only the single SDK checkpoint connection needs the lock. `wrap`
             # (e.g. RaceOnFirstPeek) sits INSIDE FaultCtx so faults still see every op.
             ledger = PostgresLedger(PG_DSN, workflow_run_id=rid, hypothetical=hypothetical)
-            inner = ConcurrentAbsurdCtx(ctx)
+            inner = _adapt_ctx(ctx)
             if wrap is not None:
                 inner = wrap(inner)
             budget = (
@@ -2134,14 +2133,13 @@ class AbsurdBackend:
         with psycopg.connect(PG_DSN, autocommit=True) as conn:
             conn.execute(t"DELETE FROM ledger WHERE event_id={event_id}")
 
-    def register_body(self, name: str, body, *, deployed: bool = False) -> None:
-        """A task whose body is `(params, ctx)`, over the concurrent-gather ctx `register` uses,
-        or with `deployed` over the adapted SDK ctx a production worker hands its handler."""
-        from effective.engines.absurd import ConcurrentAbsurdCtx, _adapt_ctx
+    def register_body(self, name: str, body) -> None:
+        """A task whose body is `(params, ctx)`, over the adapted SDK ctx a production worker's
+        handler runs on."""
+        from effective.engines.absurd import _adapt_ctx
 
-        wrap = _adapt_ctx if deployed else ConcurrentAbsurdCtx
         self.app.register_task(name, default_max_attempts=3)(
-            lambda params, ctx: body(params, wrap(ctx))
+            lambda params, ctx: body(params, _adapt_ctx(ctx))
         )
 
     def register_child(
@@ -2157,12 +2155,12 @@ class AbsurdBackend:
         """A spawned task answering its parent through `run_child`: `factory(params)` runs under a
         handler holding the task's own params, writing the ledger of `run_id`. `fault_for(params,
         ctx)`, when given, chooses each task's fault in place of `fault`."""
-        from effective.engines.absurd import ConcurrentAbsurdCtx
+        from effective.engines.absurd import _adapt_ctx
         from effective.ledger import PostgresLedger
 
         @self.app.register_task(name, default_max_attempts=3)
         def task(params, ctx):
-            inner = ConcurrentAbsurdCtx(ctx)
+            inner = _adapt_ctx(ctx)
             chosen = fault if fault_for is None else fault_for(params, inner)
             faulted = FaultCtx(inner, chosen)
             ledger = PostgresLedger(PG_DSN, workflow_run_id=run_id)
@@ -2216,7 +2214,7 @@ def pg_ready() -> bool:
 
         with psycopg.connect(PG_DSN, connect_timeout=2) as conn:
             conn.execute("SELECT 1 FROM ledger LIMIT 0")
-            conn.execute("SELECT 1 FROM pg_namespace WHERE nspname='absurd'")
+            conn.execute("SELECT 'absurd'::regnamespace")  # raises when the schema is absent
         return True
     except Exception:
         return False

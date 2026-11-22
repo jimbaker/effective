@@ -17,7 +17,6 @@ Two reads:
 grant must key.
 """
 
-import json
 import sqlite3
 from collections.abc import Callable
 from uuid import UUID
@@ -25,7 +24,7 @@ from uuid import UUID
 from effective.budget import BUDGET_GRANT_LIKE, Grant, names_a_budget_grant
 from effective.checkpoints import dense_key, is_step_checkpoint
 from effective.cost import refuse_an_unread_format
-from effective.engines.sqlite import read_sqlite_params
+from effective.engines.sqlite import read_json, read_sqlite_params
 from effective.fork import Bridged
 from effective.keys import FramePosition, Key
 from effective.parked import read_sqlite_parked_conn
@@ -51,7 +50,7 @@ def export_measured_prefix(
     for name, state in rows:
         if not is_step_checkpoint(name):
             continue  # not a Step checkpoint
-        raw = json.loads(state) if state is not None else None  # deserialize storage; don't decode
+        raw = read_json(state) if state is not None else None  # deserialize storage; don't decode
         # `Key.parse` is the READ boundary: the name arrives as raw text out of a store and
         # re-enters the typed world here, through the one named door for that (a cast accepted
         # until the writer side closes; see `Key.parse`).
@@ -82,7 +81,7 @@ def export_measured_prefix(
         if not names_a_budget_grant(key := Key.parse(name), run_id):
             continue
         grants[key] = Grant.model_validate(
-            answer_of(name, json.loads(payload)) if payload is not None else {}
+            answer_of(name, read_json(payload)) if payload is not None else {}
         )
     return entries, grants
 
