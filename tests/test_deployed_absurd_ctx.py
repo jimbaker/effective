@@ -5,7 +5,8 @@ from contextlib import closing
 from typing import Any
 from uuid import uuid4
 
-from _durable import absurd
+import pytest
+from _durable import absurd, pg_ready
 
 from effective.api import await_event, call_tool, gather, gather_frame
 from effective.engines import TaskState
@@ -65,6 +66,7 @@ def test_a_branch_that_changes_an_awaited_payload_changes_nothing_a_later_await_
     assert (snap.state, snap.result) == (TaskState.COMPLETED, [{"nested": [1]}]), snap
 
 
+@pytest.mark.skipif(not pg_ready(), reason="needs Postgres/Absurd (just pgt-up)")
 def test_a_body_over_sdk_ctx_checkpoints_and_waits_with_its_branches_in_index_order():
     """`SdkCtx`, the adapter a body chooses for branches in index order, runs a step, a top-level
     wait and a branch's wait."""
