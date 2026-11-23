@@ -165,6 +165,7 @@ sequenceDiagram
   participant b2 as gather:0,1
   participant b3 as gather:0,2
   participant world
+  run->>world: governed
   run->>world: step#59;tool:runbook
   b1->>world: step#59;tool:deploys
   b2->>world: step#59;tool:traces
@@ -188,22 +189,24 @@ on the workflow's line. The approval sits between the last drill level and the r
 <!-- projected:incident:graph -->
 ```mermaid
 graph LR
-  n0["step;tool:runbook"]
-  n1["gather:*,*;step;tool:deploys"]
-  n2["gather:*,*;step;tool:traces"]
-  n3["gather:*,*;step;tool:errors"]
-  n4["step;judge:cause"]
-  n5["d:*;step;llm:narrow x2"]
-  n6{{"event;remedy:inc-0412,rollback"}}
-  n7["step;tool:remediate"]
+  n0["governed"]
+  n1["step;tool:runbook"]
+  n2["gather:*,*;step;tool:deploys"]
+  n3["gather:*,*;step;tool:traces"]
+  n4["gather:*,*;step;tool:errors"]
+  n5["step;judge:cause"]
+  n6["d:*;step;llm:narrow x2"]
+  n7{{"event;remedy:inc-0412,rollback"}}
+  n8["step;tool:remediate"]
   n0 --> n1
   n1 --> n2
   n2 --> n3
   n3 --> n4
   n4 --> n5
-  n5 --> n5
   n5 --> n6
+  n6 --> n6
   n6 --> n7
+  n7 --> n8
 ```
 <!-- /projected -->
 
@@ -223,10 +226,11 @@ sequenceDiagram
   participant b3 as gather:0,2
   participant b4 as gather:0,3
   participant world
+  run->>world: governed
   b1->>world: step#59;tool:security
-  b3->>world: step#59;tool:docs
   b2->>world: step#59;tool:performance
   b4->>world: step#59;tool:flags
+  b3->>world: step#59;tool:docs
   run->>world: step#59;judge:readiness
   Note over run: awaits event#59;owner:rc3,performance
   world-->>run: event#59;owner:rc3,performance
@@ -249,17 +253,18 @@ sequenceDiagram
   participant b5 as gather:2,1
   participant b6 as gather:2,2
   participant world
+  run->>world: governed
   run->>world: step#59;tool:tickets
   b1->>world: rec:0#59;step#59;llm:observe
-  b3->>world: rec:2#59;step#59;llm:observe
   b2->>world: rec:1#59;step#59;llm:observe
+  b3->>world: rec:2#59;step#59;llm:observe
   run->>world: d:0#59;step#59;llm:consolidate
   run->>world: d:1#59;step#59;llm:consolidate
   b4->>world: step#59;judge:kind
   b4->>world: step#59;tool:file
-  b6->>world: step#59;judge:kind
   b5->>world: step#59;judge:kind
   b5->>world: step#59;tool:file
+  b6->>world: step#59;judge:kind
   b6->>world: step#59;tool:file
 ```
 <!-- /projected -->
@@ -275,20 +280,20 @@ commit order between concurrent branches, folded onto one node.
 <!-- projected:voice:graph -->
 ```mermaid
 graph LR
-  n0["step;tool:tickets"]
-  n1["gather:*,*;rec:*;step;llm:observe x3"]
-  n2["d:*;step;llm:consolidate x2"]
-  n3["gather:*,*;step;judge:kind x3"]
-  n4["gather:*,*;step;tool:file x3"]
+  n0["governed"]
+  n1["step;tool:tickets"]
+  n2["gather:*,*;rec:*;step;llm:observe x3"]
+  n3["d:*;step;llm:consolidate x2"]
+  n4["gather:*,*;step;judge:kind x3"]
+  n5["gather:*,*;step;tool:file x3"]
   n0 --> n1
-  n1 -->|"x2"| n1
   n1 --> n2
-  n2 --> n2
+  n2 -->|"x2"| n2
   n2 --> n3
-  n3 -->|"x2"| n4
-  n4 --> n3
   n3 --> n3
-  n4 --> n4
+  n3 --> n4
+  n4 -->|"x3"| n5
+  n5 -->|"x2"| n4
 ```
 <!-- /projected -->
 
@@ -298,15 +303,16 @@ branch and its `rec:` page index.
 <!-- projected:voice:tree -->
 ```text
 voice
+├─ governed
 ├─ step;tool:tickets
 ├─ gather:0,0
 │  └─ rec:0
 │     └─ step;llm:observe
-├─ gather:0,2
-│  └─ rec:2
-│     └─ step;llm:observe
 ├─ gather:0,1
 │  └─ rec:1
+│     └─ step;llm:observe
+├─ gather:0,2
+│  └─ rec:2
 │     └─ step;llm:observe
 ├─ d:0
 │  └─ step;llm:consolidate
@@ -315,10 +321,10 @@ voice
 ├─ gather:2,0
 │  ├─ step;judge:kind
 │  └─ step;tool:file
-├─ gather:2,2
+├─ gather:2,1
 │  ├─ step;judge:kind
 │  └─ step;tool:file
-└─ gather:2,1
+└─ gather:2,2
    ├─ step;judge:kind
    └─ step;tool:file
 ```

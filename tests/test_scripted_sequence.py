@@ -53,7 +53,8 @@ def test_the_durable_handler_numbers_the_repeat_and_replays_both_without_the_scr
     assert DurableHandler(ctx, domain).run(asked_twice) == ["bad", "good"]
     assert domain.answers == []
     assert [key.stored() for key in ctx.log] == [
-        placed_step(react_key("turn"), "llm", "sub:child;", n) for n in (1, 2)
+        "governed",
+        *(placed_step(react_key("turn"), "llm", "sub:child;", n) for n in (1, 2)),
     ]
     replayed = DurableHandler(ReplayCtx(ctx.log), Scripted([])).run(asked_twice)
     assert replayed == ["bad", "good"]

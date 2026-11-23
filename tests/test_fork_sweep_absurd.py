@@ -424,9 +424,7 @@ def test_a_fork_of_a_base_whose_spawn_was_refused_replays_the_refusal_on_the_dep
         def base_task(params, ctx):
             ledger = PostgresLedger(DSN, workflow_run_id=rid)
             try:
-                handler = DurableHandler(
-                    ConcurrentAbsurdCtx(ctx), spawning(), ledger=ledger, params=params
-                )
+                handler = DurableHandler(ConcurrentAbsurdCtx(ctx), spawning(), ledger=ledger)
                 return handler.run(base_wf)
             finally:
                 ledger.close()

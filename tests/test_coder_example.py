@@ -238,8 +238,9 @@ FIXING = {
     "artifact_id": "application/json,sha256-1a7bfc790eefa1e2",
 }
 
-FIXING_OPS = {FaultPosition.BEFORE_OP: 16, FaultPosition.AFTER_THUNK: 16}
-"""Six turns, five of them acting, then the judge's suite and the postamble's four ops."""
+FIXING_OPS = {FaultPosition.BEFORE_OP: 17, FaultPosition.AFTER_THUNK: 17}
+"""The governance record, six turns, five of them acting, then the judge's suite and the
+postamble's four ops."""
 
 
 def run_fixing(backend, fault: Fault):

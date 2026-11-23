@@ -87,8 +87,9 @@ def test_crash_at_every_op_replays_to_identical_outcome():
         assert snap.result["status"] == "committed"
         assert domain.calls == ["fetch_request", "assess_request"]
         n_ops = fault.count
-        # the 5 ops: fetch_request, artifact, assess, ledger:assessed, ledger:committed
-        assert n_ops == 5, n_ops
+        # the 6 ops: the governance record, fetch_request, artifact, assess, ledger:assessed,
+        # ledger:committed
+        assert n_ops == 6, n_ops
         ref_ledger = ledger_kinds(base_mid)
         assert ref_ledger == ["assessment", "commitment"]
 
@@ -154,7 +155,7 @@ def test_retry_op_layer_in_stack_survives_crash_at_every_op():
         assert snap is not None
         assert snap.state == "completed"
         n_ops = fault.count
-        assert n_ops == 5, n_ops  # retry not triggered -> same 5 boundaries as the bare run
+        assert n_ops == 6, n_ops  # retry not triggered -> same 6 boundaries as the bare run
         ref_ledger = ledger_kinds(base_mid)
         assert ref_ledger == ["assessment", "commitment"]
 

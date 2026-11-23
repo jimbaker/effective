@@ -103,7 +103,7 @@ def test_improve_replays_to_identical_frontier_across_crash_at_every_op():
         assert [p["candidate"] for p in ref] == [3]  # the climbed argmax
         assert ref[0]["measures"]["val"] == 3.0
         n_ops = fault.count
-        assert n_ops == 7, n_ops  # seed/score + 3 x (propose, score)
+        assert n_ops == 8, n_ops  # governance record, seed/score + 3 x (propose, score)
 
         # Crash before every op boundary; each must re-derive the identical frontier.
         for k in range(1, n_ops + 1):

@@ -21,7 +21,7 @@ from effective.cost import FORMAT_PARAM, NEWEST_FORMAT, MeteredInterpreter, Usag
 from effective.domain import SPAWN_TOOL, SpawnArgs, Spawned, SpawnResult
 from effective.fork import spawn_fork
 from effective.govern import Refused
-from effective.handlers.durable import DurableHandler, idempotency_key_for, respawn_name
+from effective.handlers.durable import GOVERNED, DurableHandler, idempotency_key_for, respawn_name
 from effective.interpreters.tools import make_tool_runner, spawn_tool
 from effective.keys import Key, compose_key
 from effective.ops import Respawn, Writer
@@ -128,7 +128,7 @@ def test_a_respawn_that_lands_before_its_checkpoint_enqueues_one_successor(backe
         chain = Chain(
             task=chain_task, state=carried.state, run_id=run, generation=carried.generation
         )
-        return DurableHandler(FaultCtx(ctx, fault), spawning(backend, spawner), params=params).run(
+        return DurableHandler(FaultCtx(ctx, fault), spawning(backend, spawner)).run(
             lambda: respawn(step, chain)
         )
 
@@ -318,9 +318,7 @@ def test_a_viewer_replays_a_generation_that_respawned(backend):
         chain = Chain(
             task=chain_task, state=carried.state, run_id=run, generation=carried.generation
         )
-        return DurableHandler(ctx, spawning(backend), params=params).run(
-            lambda: respawn(step, chain)
-        )
+        return DurableHandler(ctx, spawning(backend)).run(lambda: respawn(step, chain))
 
     backend.register_body(chain_task, body)
     first = backend.spawn(chain_task, "r-chain")
@@ -355,7 +353,7 @@ def test_a_viewer_replays_a_generation_that_respawned(backend):
 
 def test_a_viewer_replays_a_refused_spawn_from_its_record(backend):
     """Reddens if a refused spawn is decided again on replay: the tape must hold the refusal, so a
-    viewer with depth to spare is served it and enqueues nothing."""
+    viewer whose params give it depth to spare is served it and enqueues nothing."""
     parent = private("parent")
 
     def refused_spawn():
@@ -369,12 +367,11 @@ def test_a_viewer_replays_a_refused_spawn_from_its_record(backend):
             return refused.reason
         return "spawned"
 
-    def body(params, ctx):
-        spent = {**params, BUDGET_DEPTH_PARAM: 0}
-        return DurableHandler(ctx, spawning(backend), params=spent).run(refused_spawn)
+    def body(_params, ctx):
+        return DurableHandler(ctx, spawning(backend)).run(refused_spawn)
 
     backend.register_body(parent, body)
-    first = backend.spawn(parent, "r-refused")
+    first = backend.spawn(parent, "r-refused", params={BUDGET_DEPTH_PARAM: 0})
     recorded = backend.run_until_result(first)
     assert recorded is not None
     assert str(recorded.result).startswith("spawn depth exhausted"), recorded
@@ -391,8 +388,19 @@ def test_a_viewer_replays_a_refused_spawn_from_its_record(backend):
         calls.append(idempotency_key)
         return str(uuid.uuid4())
 
+    class _DepthToSpare:
+        def __init__(self, ctx: Any) -> None:
+            self._ctx = ctx
+
+        def recorded_params(self) -> dict[str, Any]:
+            return {**self._ctx.recorded_params(), BUDGET_DEPTH_PARAM: 5}
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._ctx, attr)
+
     viewer = ViewingCtx(backend.unclaimed_ctx(first), set(backend.checkpoint_states(first)))
-    replayed = DurableHandler(viewer, spawning(backend, spawner), ledger=None).run(refused_spawn)
+    spare: Any = _DepthToSpare(viewer)
+    replayed = DurableHandler(spare, spawning(backend, spawner), ledger=None).run(refused_spawn)
 
     assert replayed == recorded.result
     assert calls == []
@@ -425,7 +433,7 @@ def test_a_parent_catches_a_failed_child_and_recovers(backend):
     backend.register_body(child_task, failing)
     backend.register_body(
         parent,
-        lambda params, ctx: DurableHandler(ctx, spawning(backend), params=params).run(supervises),
+        lambda params, ctx: DurableHandler(ctx, spawning(backend)).run(supervises),
     )
     parent_id = backend.spawn(parent, str(uuid4()))
     backend.run_until_result(parent_id)
@@ -573,7 +581,7 @@ def test_a_child_that_respawns_answers_its_parent_once_it_finishes(backend):
             generation=carried.generation,
             params=carried.params,
         )
-        handler = DurableHandler(ctx, spawning(backend), params=params)
+        handler = DurableHandler(ctx, spawning(backend))
         return run_child(ctx, params, handler, lambda: respawn(step, chain))
 
     backend.register_body(chain_task, body)
@@ -594,7 +602,8 @@ def test_a_child_that_respawns_answers_its_parent_once_it_finishes(backend):
 
 
 class Recorded(LocalCtx):
-    """A ctx whose every step is served from a record, as a replayed spawn's is."""
+    """A ctx whose every step is served from a record, as a replayed spawn's is; the record of the
+    run's governance is the `None` of a run admitted ungoverned."""
 
     task_id = uuid.uuid4()
 
@@ -603,7 +612,7 @@ class Recorded(LocalCtx):
         self.value = value
 
     def step(self, name, thunk):
-        return self.value
+        return None if name == GOVERNED else self.value
 
 
 def test_a_spawn_recorded_without_a_done_event_is_refused_by_name():

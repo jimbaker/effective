@@ -65,9 +65,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from effective.api import Effect, claim_ledger, read_ledger, scoped, step
 from effective.combinators import Converged, Unconverged, fixpoint
 from effective.domain import CallTool
-from effective.govern import Policy, Refusal, Refused, Unbound
+from effective.govern import Refusal, Refused, Unbound
 from effective.keys import Index, Key, Name, Subject, compose_key
 from effective.ops import Arrived, Expired, LedgerRow, Named, WaitOutcome
+from effective.permission import MandateConfig
 
 from ..ar import ERP, key_of, performed, statement
 from ..erp.port import (
@@ -83,7 +84,6 @@ from ..erp.port import (
     Unapply,
 )
 from ..erp.port import Refused as Declined
-from ..mandate import mandate
 from ..saga import Landed, Outcome, Rejected
 from ..sla.contract import Cents, amount
 from . import notices
@@ -207,19 +207,16 @@ class FractionalCents(ValueError):
         return f"the statement of {self.invoice} owes {self.owed}, not a whole number of cents"
 
 
-def write_off_mandate(rulers: dict[str, Cents]) -> Policy:
+def write_off_mandate(rulers: dict[str, Cents]) -> MandateConfig:
     """Every write-off is asked of a ruler other than the office proposing it whose limit, in
     cents, covers what it forgives."""
-    return mandate(
-        WRITE_OFF,
-        WRITE_OFF_KIND,
+    return MandateConfig(
+        policy=WRITE_OFF,
+        row=WRITE_OFF_KIND,
         prompt="approve this write-off?",
-        measure=lambda row: int(str(row["amount"])),
+        measure="amount",
         rulers=rulers,
-        unasked=0,
-        terms=lambda row: {
-            k: str(row[k]) for k in ("obligation", "invoice", "amount", "revision")
-        },
+        terms=("obligation", "invoice", "amount", "revision"),
     )
 
 

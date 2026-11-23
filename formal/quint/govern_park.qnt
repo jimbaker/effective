@@ -5,9 +5,9 @@
 // the protocol around it. This model is that protocol, the reachability half that belongs to
 // Quint.
 //
-// ONE model covers BOTH gates: budget's grant and permission's approval differ only in what the
-// answer MEANS, and the answer's meaning is the policy's business (`Resolution.answers[policy]`).
-// What is modeled here is the control shape they share.
+// ONE model covers every gate's policies: an accumulator's answer and permission's approval
+// differ only in what the answer MEANS, and the answer's meaning is the policy's business
+// (`Resolution.answers[policy]`). What is modeled here is the control shape they share.
 //
 // The mechanism under test: a park is a suspension resolved by replay, never a captured
 // continuation. The worker suspends, and on resume the computation is RE-RUN, re-deriving the

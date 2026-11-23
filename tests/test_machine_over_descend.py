@@ -209,9 +209,10 @@ def answer_depth_grants(backend, task_id, run_id: str, grants: list[dict[str, An
     return backend.run_until_result(task_id)
 
 
-GRANT_CYCLE_OPS = {FaultPosition.BEFORE_OP: 14, FaultPosition.AFTER_THUNK: 6}
+GRANT_CYCLE_OPS = {FaultPosition.BEFORE_OP: 17, FaultPosition.AFTER_THUNK: 7}
 """Where a crash can land in a park, grant, park and stop run: before each of its ops, or after
-each step's thunk, which the awaits and scope frames do not run."""
+each step's thunk, which the awaits and scope frames do not run. Each of the three incarnations
+touches the governance record first."""
 
 
 def run_granted(backend, fault: Fault):

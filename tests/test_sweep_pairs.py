@@ -67,14 +67,15 @@ SEQUENCE = Shape({"seq": in_sequence}, Echo, answer=lambda: ["z", "a", "m"])
 
 
 def test_every_pair_in_sequence_crashes_in_two_attempts(backend):
-    assert sweep_pairs(backend, SEQUENCE, "seq") == 3
+    # the three calls and the run's governance record: four checkpoints, six pairs
+    assert sweep_pairs(backend, SEQUENCE, "seq") == 6
 
 
 def test_a_listing_out_of_commit_order_loses_no_pair(backend, monkeypatch):
     """A store whose listing is not commit order, as a clock stepping back makes Absurd's."""
     listed = backend.checkpoint_keys
     monkeypatch.setattr(backend, "checkpoint_keys", lambda task: listed(task)[::-1])
-    assert sweep_pairs(backend, SEQUENCE, "seq") == 3
+    assert sweep_pairs(backend, SEQUENCE, "seq") == 6
 
 
 def test_a_sibling_in_the_crashed_attempt_cannot_take_the_second_aim(backend):
@@ -98,7 +99,8 @@ def test_siblings_committed_in_one_attempt_are_no_pair(backend, monkeypatch):
 
     monkeypatch.setattr(backend, "register", register)
     shape = Shape({"gather": siblings}, Echo, answer=lambda: ["a", "b"])
-    assert sweep_pairs(backend, shape, "gather") == 0
+    # the governance record pairs with each sibling; the siblings do not pair with each other
+    assert sweep_pairs(backend, shape, "gather") == 2
 
 
 def test_the_base_run_is_held_to_the_rows_count(backend):

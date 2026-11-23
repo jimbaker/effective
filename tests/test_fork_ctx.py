@@ -13,9 +13,11 @@ actually driven.
 """
 
 import time
+from collections.abc import Mapping
 from datetime import datetime
+from typing import Any
 
-from effective.cost import NEWEST_FORMAT, RecordedFormat
+from effective.cost import NEWEST_FORMAT, RecordedFormat, admitted
 from effective.handlers.durable import RenamedAwaitCtx, _supports_peek
 from effective.keys import Key
 
@@ -25,6 +27,9 @@ class _BaseCtx:
 
     def recorded_format(self) -> RecordedFormat:
         return NEWEST_FORMAT
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return admitted({}, root=None)
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, object]] = []
@@ -104,6 +109,9 @@ def test_event_rename_composes_the_whole_chain_not_one_wrapper():
     class _Base:
         def recorded_format(self) -> RecordedFormat:
             return NEWEST_FORMAT
+
+        def recorded_params(self) -> Mapping[str, Any]:
+            return admitted({}, root=None)
 
         def __init__(self) -> None:
             self.awaited: list[str] = []

@@ -22,10 +22,19 @@ from pydantic import BaseModel
 
 from effective.api import ask_llm, await_event
 from effective.checkpoints import read_sqlite_task
-from effective.cost import FORMAT_PARAM, NEWEST_FORMAT, MeteredInterpreter, RecordedFormat, Usage
+from effective.cost import (
+    FEATURES_PARAM,
+    FORMAT_PARAM,
+    NEWEST_FORMAT,
+    Feature,
+    MeteredInterpreter,
+    RecordedFormat,
+    Usage,
+    has,
+)
 from effective.engines.sqlite import SqliteApp
 from effective.handlers.durable import DurableHandler
-from effective.ops import UnreadFormat
+from effective.ops import UnreadFeatures, UnreadFormat
 from examples.agentfirm import critic
 from examples.agentfirm.engage import CritiqueWire
 from examples.agentfirm.world import World
@@ -96,8 +105,11 @@ def test_a_startup_run_parked_by_another_body_resumes_with_its_usage_recorded(tm
         "second": {"answer": "ok"},
     }
     assert {
-        key: "usage" in state for key, state in recorded.items() if not key.startswith("event;")
+        key: state is not None and "usage" in state
+        for key, state in recorded.items()
+        if not key.startswith("event;")
     } == {
+        "governed": False,  # the run's record of its governance, a step with no model call
         FIRST: True,
         SECOND: True,
     }
@@ -141,7 +153,9 @@ def test_a_harness_childs_model_call_records_its_usage(backend):
     backend.register_child(name, name, program, domain, Fault())
     task_id = backend.spawn(name, name)
     assert backend.run_until_result(task_id).state == "completed"
-    (recorded,) = (state for key, state in backend.checkpoint_states(task_id).items())
+    states = {key.stored(): state for key, state in backend.checkpoint_states(task_id).items()}
+    assert states["governed"] is None
+    (recorded,) = (state for key, state in states.items() if key != "governed")
     assert "usage" in json.loads(json.dumps(recorded))
 
 
@@ -157,6 +171,49 @@ def test_an_engine_marks_a_run_whose_params_carry_a_mark(backend):
     backend.engine.spawn(name, {"run_id": "r-carried", FORMAT_PARAM: "v0"})
     ((_task_id, params),) = backend.enqueued(name)
     assert params[FORMAT_PARAM] == NEWEST_FORMAT.value
+
+
+def test_this_release_records_these_features():
+    """A feature changes how a run behaves inside its format, and a run spawned without it replays
+    as it was written. Adding one is additive; dropping one makes a run that records it unread, so
+    it waits until no run that lacks it can still be resumed."""
+    assert set(Feature) == {
+        Feature.BUDGET_SHARES,
+        Feature.ROUTED_ANSWERS,
+        Feature.RECORDED_GOVERNANCE,
+        Feature.ROOT_SCOPE,
+        Feature.PENDING_ASKS,
+        Feature.REVOCATION,
+    }
+
+
+@pytest.mark.parametrize(
+    ("marks", "read"),
+    [({}, set()), ({FEATURES_PARAM: {"budget.shares": True}}, {Feature.BUDGET_SHARES})],
+    ids=["spawned before features", "budget shares"],
+)
+def test_a_run_reads_the_features_its_params_mark(marks, read):
+    assert {feature for feature in Feature if has(Feature.from_params(marks), feature)} == read
+
+
+@pytest.mark.parametrize(
+    ("bound", "named"),
+    [
+        ({"budget.shares": True, "later.feature": True}, "later.feature"),
+        ({"budget.shares": "yes"}, "budget.shares"),
+        (["budget.shares"], "budget.shares"),
+        ({42: True}, "42"),
+    ],
+    ids=[
+        "a name this release does not declare",
+        "a value that is not a flag",
+        "not a record",
+        "a name that is not text",
+    ],
+)
+def test_features_this_release_cannot_read_are_unread(bound, named):
+    with pytest.raises(UnreadFeatures, match=named):
+        Feature.from_params({FEATURES_PARAM: bound})
 
 
 def test_this_release_records_one_format():

@@ -120,10 +120,10 @@ def test_each_visit_is_its_own_level_and_a_projection_folds_them(machine_store):
             await pilot.press("p")
             for _ in range(100):
                 labels = _labels(app.query_one("#tree", Tree).root)
-                if labels[0] == "d":
+                if labels[:2] == ["governed", "d"]:
                     break
                 await pilot.pause(0.05)
-            assert labels[0] == "d"
+            assert labels[:2] == ["governed", "d"]
             assert [label for label in labels if label.startswith("  state:")] == [
                 "  state:test",
                 "  state:draft",
@@ -173,6 +173,7 @@ def test_the_tree_draws_the_run_the_way_it_ran(store):
         async with app.run_test() as pilot:
             await _mounted(app, pilot)
             assert _labels(app.query_one("#tree", Tree).root) == [
+                "governed",
                 "d:0",
                 "  state:work",
                 "    d:0",
@@ -233,6 +234,7 @@ def test_a_single_key_binding_is_not_swallowed_by_the_command_line(store):
                     break
                 await pilot.pause(0.05)
             assert labels == [
+                "governed",
                 "d:0",
                 "  state:work",
                 "    d",
@@ -265,9 +267,9 @@ def test_the_status_line_reports_cost_as_UNMEASURED_rather_than_zero(store):
             status = str(app.query_one("#status", Static).render())
             assert "cost unmeasured" in status
             assert "$" not in status
-            # 16, derived rather than observed: six turns, five tool calls, the judge's suite, and
-            # the postamble's artifact, suite and two rows.
-            assert "16 ops" in status
+            # 17, derived rather than observed: the governance record, six turns, five tool calls,
+            # the judge's suite, and the postamble's artifact, suite and two rows.
+            assert "17 ops" in status
 
     asyncio.run(drive())
 

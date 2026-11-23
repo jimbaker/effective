@@ -283,7 +283,8 @@ def test_a_second_handler_run_over_one_claim_is_served_the_first(backend, adapte
 
     assert snapshot.state == "completed", snapshot
     assert snapshot.result == [1, 1]
-    assert backend.checkpoint_keys(task_id) == ["step;tool:a"]
+    # both walks claim the one governance record, unscoped, and place their call once
+    assert backend.checkpoint_keys(task_id) == ["governed", "step;tool:a"]
 
 
 def test_two_handler_runs_over_one_claim_are_kept_apart_by_their_scopes(backend):
@@ -305,4 +306,8 @@ def test_two_handler_runs_over_one_claim_are_kept_apart_by_their_scopes(backend)
 
     assert snapshot.state == "completed", snapshot
     assert snapshot.result == [1, 2]
-    assert sorted(backend.checkpoint_keys(task_id)) == ["run:0;step;tool:a", "run:1;step;tool:a"]
+    assert sorted(backend.checkpoint_keys(task_id)) == [
+        "governed",
+        "run:0;step;tool:a",
+        "run:1;step;tool:a",
+    ]

@@ -92,14 +92,24 @@ def record(
     did not complete: its task and settings; why it stopped, or `failed`; how many of its cells
     settled, or `None` when it failed, since a failed task keeps no report; the cost on its
     spans, every attempt's, against its `budget`; the seconds from its first op to its last; and
-    its spans tallied by op. A `claude -p` read that failed once it reported its usage counts,
+    its spans tallied by op; and which budget refused it, when one stopped it, or `None`. A
+    `claude -p` read that failed once it reported its usage counts,
     since its error span carries the bill."""
     match ended:
         case str() as reason:
-            outcome: dict[str, Any] = {"stopped": "failed", "failure": reason, "settled": None}
+            outcome: dict[str, Any] = {
+                "stopped": "failed",
+                "failure": reason,
+                "settled": None,
+                "refused": None,
+            }
         case Mapping() as report:
             settled = sum(bool(found) for found in report["cells"].values())
-            outcome = {"stopped": report["stopped"], "settled": settled}
+            outcome = {
+                "stopped": report["stopped"],
+                "settled": settled,
+                "refused": report.get("refused"),
+            }
         case unreachable:
             assert_never(unreachable)
     by_op = tallies(spans)

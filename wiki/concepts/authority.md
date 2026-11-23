@@ -56,7 +56,8 @@ nothing and is read as before.
 | a refusal names its policy and its ruler | the ruler is a name the answering surface asserts; authenticating it is the host's |
 
 Binding is matching. It is necessary for an approval and short of authenticated authority: it
-does not say the ruler was entitled to rule, and it implements no expiry or revocation. Entitlement
+does not say the ruler was entitled to rule, and it implements no expiry. An approval can be
+revoked before its op runs (`parked.revoke`; the gate checks it, `govern._unrevoked`). Entitlement
 is the policy's: the agent firm's approval counts a ruling only from a ruler the host's approver
 set holds. In the
 agent firm the bound effect is the settlement's terms row, which carries the digest of its plan, so

@@ -17,7 +17,7 @@ from effective.govern import Refused, govern
 from effective.handlers.durable import DurableHandler
 from effective.keys import Subject, compose_key
 from effective.ops import Addressing
-from examples.agentfirm.resolve import announced, ruled
+from effective.permission import announced, ruled
 from examples.agentfirm.sla.authority import positive
 from examples.agentfirm.sla.claim import (
     CREDIT,

@@ -180,8 +180,9 @@ def test_a_minted_key_survives_a_crash_at_every_op(backend, shape, position):
         assert snapshot.state == "completed", f"k={k}: {snapshot}"
         assert seen == expected, f"k={k}"
         assert _placements(seen) == placements, f"k={k}"
-        # a crash after the thunk repeats one call, with a key the receiver already holds
-        extra = 1 if position is FaultPosition.AFTER_THUNK else 0
+        # a crash after the thunk repeats one call, with a key the receiver already holds; the
+        # first op is the run's governance record, which calls no tool
+        extra = 1 if position is FaultPosition.AFTER_THUNK and k > 1 else 0
         assert len(domain.keys) == calls + extra, f"k={k}: {domain.keys}"
         tools_per_key: dict[str, set[str]] = {}
         for tool, key in domain.keys:

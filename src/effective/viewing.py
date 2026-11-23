@@ -44,7 +44,7 @@ leave the engines untouched. `SteeringCtx` substitutes a value the run has not c
 this one refuses to let a value be computed at all.
 """
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime
 from typing import Any, Never
 
@@ -255,6 +255,10 @@ class ViewingCtx:
     def recorded_format(self) -> RecordedFormat:
         """The format the viewed run records under: a read, and the one a replay needs."""
         return self._ctx.recorded_format()
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        """The params the viewed run was spawned with, read as its format is."""
+        return self._ctx.recorded_params()
 
     def __getattr__(self, item: str) -> Any:
         """Delegate the reads in `DELEGATED`; refuse everything else by name.

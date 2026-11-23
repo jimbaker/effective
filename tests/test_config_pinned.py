@@ -354,6 +354,7 @@ def test_each_read_is_keyed_by_its_subject():
     ctx = RecordingCtx()
     handler(ctx, {}).run(twice)
     assert [key.stored() for key in ctx.log] == [
+        "governed",
         "step;tool;config:firm.env",
         "step;tool;config:firm.other",
     ]

@@ -21,6 +21,7 @@ from effective.handlers.durable import DurableHandler
 from effective.keys import Segment
 from effective.ledgerread import sqlite_payloads
 from effective.parked import answer
+from effective.permission import bindings
 from examples.agentfirm.ar import Round
 from examples.agentfirm.assembly import Policies, operations, register
 from examples.agentfirm.cases import SLA_CAP, Case
@@ -40,7 +41,6 @@ from examples.agentfirm.knowledge import NO_RULES, Pinned
 from examples.agentfirm.manifest import Manifest
 from examples.agentfirm.qtc.collect import Supervision
 from examples.agentfirm.qtc.events import Remittance
-from examples.agentfirm.resolve import bindings
 from examples.agentfirm.settle import (
     Billed,
     Decided,

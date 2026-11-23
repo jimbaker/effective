@@ -12,14 +12,14 @@ These tests pin those semantics.
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import pytest
 from test_race_shapes import until
 
 from effective.api import append_ledger, await_event, call_tool, gather
-from effective.cost import NEWEST_FORMAT, RecordedFormat
+from effective.cost import NEWEST_FORMAT, RecordedFormat, admitted
 from effective.handlers.durable import DurableHandler
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.handlers.replay import ReplayHandler
@@ -35,6 +35,9 @@ class _SeqCtx:
 
     def recorded_format(self) -> RecordedFormat:
         return NEWEST_FORMAT
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return admitted({}, root=None)
 
     def step(self, name: Key, thunk: Callable[[], Any]) -> Any:
         return thunk()

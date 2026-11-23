@@ -37,7 +37,7 @@ from effective.config.combinator import (
     Schema,
     UnboundName,
     Undeclared,
-    as_json,
+    bindings,
     from_json,
     given,
     over,
@@ -101,7 +101,7 @@ def profile(config: Config) -> dict[str, Any]:
     name it only declares is `UnboundName`: declare it in the base."""
     if unbound := set(config.schemas) - set(config.values):
         raise UnboundName(tuple(unbound))
-    return {".".join(at): as_json(value) for at, value in sorted(config.values.items())}
+    return bindings(config)
 
 
 class UnknownProfile(CompositionRefused):

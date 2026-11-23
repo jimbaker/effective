@@ -12,13 +12,18 @@ where `SeedingCtx` wraps a real engine ctx.
 """
 
 import time
+from collections.abc import Mapping
+from typing import Any
 
 import pytest
 
-from effective.cost import NEWEST_FORMAT, RecordedFormat
+from effective.budget import BUDGET_DEPTH_PARAM
+from effective.cost import NEWEST_FORMAT, RecordedFormat, admitted
 from effective.counterfactual import ForkedPrefixAwait
+from effective.fork import ran_under
 from effective.handlers.durable import SeedBoundaryError, SeedingCtx
 from effective.keys import Key, Segment, compose_key
+from effective.ops import ACCRUAL_PARAM, FEATURES_PARAM, GOVERNANCE_PARAM, ROOT_PARAM
 
 
 class _SpyCtx:
@@ -27,6 +32,9 @@ class _SpyCtx:
 
     def recorded_format(self) -> RecordedFormat:
         return NEWEST_FORMAT
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return admitted({}, root=None)
 
     def __init__(self) -> None:
         self.committed: list[tuple[str, object]] = []
@@ -99,6 +107,41 @@ def test_unconsumed_flags_a_prefix_key_the_child_never_reached():
     assert ctx.unconsumed() == frozenset({Key.parse("b")})  # b never reached
     ctx.step(Key.parse("b"), lambda: "y")
     assert ctx.unconsumed() == frozenset()  # fully consumed at the boundary
+
+
+def test_a_fork_takes_its_bases_marks_and_carry_and_keeps_its_own_depth():
+    """The child's own params mark this release's features and the depth its spawner gave it; the
+    fork replays its base's record, so it runs under the base's features, pin and root, from the
+    spend the base's chain carried."""
+
+    class _Own(_SpyCtx):
+        def recorded_params(self) -> Mapping[str, Any]:
+            return {
+                **admitted({}, root=None),
+                BUDGET_DEPTH_PARAM: 1,
+                GOVERNANCE_PARAM: {"gate": "spawner"},
+            }
+
+    base = {
+        FEATURES_PARAM: {},
+        BUDGET_DEPTH_PARAM: 2,
+        ACCRUAL_PARAM: [0.5, 0.0, 0],
+        ROOT_PARAM: {"revision": 1},
+    }
+    ctx = SeedingCtx(_Own(), {}, fork_point=Key.parse("review:m1"), base_params=base)
+    held = {
+        k: ctx.recorded_params().get(k)
+        for k in (FEATURES_PARAM, BUDGET_DEPTH_PARAM, ACCRUAL_PARAM, ROOT_PARAM)
+    }
+    assert (held, GOVERNANCE_PARAM in ctx.recorded_params()) == (
+        {
+            FEATURES_PARAM: {},
+            BUDGET_DEPTH_PARAM: 1,
+            ACCRUAL_PARAM: [0.5, 0.0, 0],
+            ROOT_PARAM: {"revision": 1},
+        },
+        False,
+    )
 
 
 def test_await_and_attributes_delegate_unchanged():
@@ -219,7 +262,7 @@ def test_an_event_name_is_a_fact_not_a_queue_so_awaits_are_name_keyed(sqlite_app
 
         @app.register_task("w")
         def task(params, ctx):
-            return DurableHandler(ctx, Dom(), params=params).run(twice)
+            return DurableHandler(ctx, Dom()).run(twice)
 
         tid = _uuid.UUID(str(app.spawn("w", {"run_id": "r1"})))
         for _ in range(6):
@@ -232,3 +275,23 @@ def test_an_event_name_is_a_fact_not_a_queue_so_awaits_are_name_keyed(sqlite_app
         assert snap is not None
         assert snap.state == "completed", snap
         assert snap.result == [{"n": 1}, {"n": 1}], "one emit answered both awaits"
+
+
+def test_a_fork_of_a_fork_runs_under_the_run_at_the_root_of_its_chain():
+    """A fork task's own params mark this release's features, which it never ran under; a fork
+    of it reads what it ran under: its own depth, over its base's features, pin and carry."""
+    stored = {
+        "root": {FEATURES_PARAM: {}, ACCRUAL_PARAM: [0.5, 0.0, 0]},
+        "fork": {
+            "base_task_id": "root",
+            FEATURES_PARAM: admitted({}, root=None)[FEATURES_PARAM],
+            GOVERNANCE_PARAM: {"gate": "spawner"},
+            BUDGET_DEPTH_PARAM: 1,
+        },
+    }
+    assert ran_under(stored.__getitem__, "fork") == {
+        "base_task_id": "root",
+        FEATURES_PARAM: {},
+        ACCRUAL_PARAM: [0.5, 0.0, 0],
+        BUDGET_DEPTH_PARAM: 1,
+    }

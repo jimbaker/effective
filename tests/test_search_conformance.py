@@ -21,8 +21,7 @@ from _conformance import Fault, FaultPosition
 from _shapes import Shape, agree, governing, run, run_shape, sweep
 
 from effective.api import Effect, ask_llm, call_tool, gather, scoped
-from effective.budget import Grant, MeasuredBudget, round_grant_name
-from effective.budget import as_policy as budget_policy
+from effective.budget import Grant, round_grant_name
 from effective.combinators import Answered, Branch, Decision, Deeper, Level, fix, unfold
 from effective.cost import MeteredInterpreter, Usage
 from effective.domain import CallTool, DomainOp
@@ -227,7 +226,7 @@ def beam_by_hand(score_of: Callable[[str], float], levels: int = DEPTH) -> list[
     return [list(pair) for pair in frontier]
 
 
-# --- beam under a gate ---------------------------------------------------------------------
+# --- beam under a ceiling or a gate ----------------------------------------------------------
 
 COST = 0.001
 """What scoring one node costs. Children come from a free tool, so a level spends one ask per
@@ -270,19 +269,17 @@ SPENDING: dict[str, Callable[[str], Effect[Any]]] = {
 type PolicyFor = Callable[[str], Policy]
 
 
-def ceiling(asks: int) -> PolicyFor:
-    """A gate that refuses once the run has spent `asks` scores."""
-    return lambda run_id: budget_policy(
-        MeasuredBudget(overall=asks * COST, run_id=run_id, on_exhaust="fail")
-    )
+def ceiling(asks: int) -> Shape:
+    """Beam on a handler whose measured budget refuses once the run has spent `asks` scores."""
+    return Shape(spellings=SPENDING, domain=spending, budget=asks * COST)
 
 
 def refuses(step: str | Key) -> PolicyFor:
     """A gate that refuses one named op, wherever the scheduler runs it.
 
-    A ceiling cannot aim at one branch of a level: the meter folds at the gather barrier, so a
-    level reads one value and is refused whole. This is how a level comes to score some of its
-    candidates and not others."""
+    A ceiling cannot aim at one branch of a level: each branch spends an equal share of what the
+    run has left. This is how a named candidate of a level goes unscored while the others are
+    scored."""
 
     def policy(op: WorkflowOp, state: GateState) -> Verdict:
         match op:
@@ -319,8 +316,8 @@ def denies(step: str | Key) -> PolicyFor:
 
 CEILINGS = {"before the second level": (3, 1), "before the third": (5, 2)}
 """A ceiling in scores, and the levels the search keeps: the root costs one score, then a level
-costs one per candidate it expands. A level is refused whole, because the meter the gate reads
-folds at the gather barrier."""
+costs one per candidate it expands. A level whose branches cannot all pay from their equal
+shares of what is left is refused."""
 
 REFUSALS = {
     "one candidate of a level": (scoring("ab"), 1),
@@ -383,7 +380,7 @@ def test_a_level_that_cannot_pay_answers_with_the_frontier_before_it(
     """A level refused before it scores anything leaves the search with the frontier it was
     handed, and both spellings answer the same. The two ceilings answer different frontiers, so
     the row is about where the stop landed rather than that it happened."""
-    snap = run_shape(backend, gated(ceiling(asks)), spelling).snap
+    snap = run_shape(backend, ceiling(asks), spelling).snap
 
     assert snap.state == "completed", snap
     assert snap.result == beam_by_hand(score_of, levels=levels)
@@ -401,7 +398,7 @@ def test_a_refusal_inside_a_level_answers_with_the_frontier_before_it(backend, s
     agree(backend, gated(refuses(step), partial(beam_by_hand, score_of, levels=levels)))
 
 
-def test_a_frontier_with_no_children_answers_before_the_depth_runs_out(backend):
+def test_a_frontier_with_no_children_answers_while_depth_remains(backend):
     """The other way a level ends: `DEPTH + 2` levels are granted, and the tree runs out first."""
 
     def deeper(_run_id: str) -> Effect[list[Any]]:
@@ -421,7 +418,7 @@ def test_a_frontier_with_no_children_answers_before_the_depth_runs_out(backend):
 def test_a_refusal_scoring_the_roots_is_raised_on(backend, spelling):
     """There is no frontier yet, so there is nothing to answer with: scoring the roots sits
     outside the stop, and the refusal ends the run."""
-    snap = run_shape(backend, gated(ceiling(0)), spelling).snap
+    snap = run_shape(backend, ceiling(0), spelling).snap
 
     assert snap.state == "failed", snap
     assert backend.failure_kind(snap) == "BudgetRefused"
@@ -438,27 +435,27 @@ def test_a_refusal_that_is_not_the_budgets_is_raised_on(backend, spelling):
 
 
 @pytest.mark.parametrize("spelling", list(SPENDING))
-def test_a_gate_that_refuses_nothing_changes_nothing(backend, spelling):
+def test_a_ceiling_nothing_reaches_changes_nothing(backend, spelling):
     """Anti-vacuity for the rows above: the same programs under a ceiling nothing reaches answer
     what the unmetered beam answers, so the stop is what those rows measure."""
-    snap = run_shape(backend, gated(ceiling(100)), spelling).snap
+    snap = run_shape(backend, ceiling(100), spelling).snap
 
     assert snap.state == "completed", snap
     assert snap.result == beam_by_hand(score_of)
 
 
-GATES = {"a named op": refuses(scoring("ab")), "a ceiling": ceiling(5)}
-"""The two gates a crash has to survive. The ceiling is the one that reads the meter, so it is
+REFUSED = {"a named op": gated(refuses(scoring("ab"))), "a ceiling": ceiling(5)}
+"""The two refusals a crash has to survive. The ceiling is the one that reads the meter, so it is
 also the row that says a replay re-derives the spend rather than carrying it."""
 
 
 @pytest.mark.parametrize("spelling", list(SPENDING))
-@pytest.mark.parametrize("gate", list(GATES.values()), ids=list(GATES))
+@pytest.mark.parametrize("refused", list(REFUSED.values()), ids=list(REFUSED))
 @pytest.mark.parametrize("position", [FaultPosition.BEFORE_OP, FaultPosition.AFTER_THUNK])
-def test_a_crash_at_every_step_of_a_refused_beam_converges(backend, position, gate, spelling):
+def test_a_crash_at_every_step_of_a_refused_beam_converges(backend, position, refused, spelling):
     """The durable half: a replay re-derives the frontier the refused level was handed, rather
-    than reading it off a store, and the gate re-fires over replayed ops without moving it."""
-    sweep(backend, gated(gate), spelling, position)
+    than reading it off a store, and the refusal re-fires over replayed ops without moving it."""
+    sweep(backend, refused, spelling, position)
 
 
 def test_mcts_counts_every_rollout_at_the_root(backend):

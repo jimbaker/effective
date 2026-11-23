@@ -2408,3 +2408,32 @@ def test_a_tag_minted_in_two_modules_of_its_package_is_owned():
     minted = 'compose_key(t"own:{Name(x)}")\n'
     _, problems = registry_of({"src/effective/a.py": minted, "src/effective/b/c.py": minted})
     assert problems == []
+
+
+@pytest.mark.parametrize(
+    ("source", "declares"),
+    [
+        ("@op_layer\ndef gate(op):\n    return (yield op)\n", True),
+        ("@layers.domain_layer\ndef cache(op, nxt):\n    return nxt(op)\n", True),
+        (
+            "class H:\n    @op_layers.setter\n    def op_layers(self, layers):\n        pass\n",
+            False,
+        ),
+        ('@mark("op_layer")\ndef f(op):\n    return (yield op)\n', False),
+    ],
+    ids=["op layer", "domain layer by attribute", "a property named op_layers", "a mention"],
+)
+def test_a_layer_is_declared_by_its_decorators_whole_name(source, declares):
+    from effective.lint import declares_layer
+
+    assert declares_layer(source) is declares
+
+
+def test_a_property_named_op_layers_is_held_to_no_layer_rule():
+    from effective.lint import _layer_violations
+
+    source = (
+        "class H:\n    @op_layers.setter\n    def op_layers(self, layers):\n"
+        "        try:\n            pass\n        except Exception:\n            pass\n"
+    )
+    assert list(_layer_violations(source, "h.py")) == []

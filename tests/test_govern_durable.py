@@ -1,4 +1,4 @@
-"""`govern`'s merged park on the REAL durable engine: the Quint model's claims, executed.
+"""`govern`'s fused park on the REAL durable engine: the Quint model's claims, executed.
 
 `govern_park.qnt` model-checks the protocol (fail-closed under crash, exactly-once absorption,
 one-park-one-name, liveness). This file runs the same protocol against Absurd + Postgres, because
@@ -6,7 +6,7 @@ the house rule is that a park is verified on the real engine, not by design or b
 handler. The recording core cannot even park mid-layer (`RecordingHandler._interpret` says so in
 as many words), so the in-memory tests exercise the ruling, never the suspend.
 
-The central case is the one merged-park exists for: TWO heterogeneous policies (a dollars
+The central case is the one a fused park exists for: TWO heterogeneous policies (a run-scoped
 accumulator and an approval classifier) blocking the same op, parking ONCE, and both being
 settled by ONE resolution delivered to ONE event name, across a worker death. Two sequential
 parks would ask a human twice for one decision; this proves the gate asks once.
@@ -31,13 +31,11 @@ from _durable import (
     ledger_kinds,
     pg_ready,
 )
-from _gate import at_spend
+from _gate import grants_once_for_the_run
 from _steps import placed_step
 
 from effective import permission
-from effective.budget import Grant, MeasuredBudget
-from effective.budget import as_policy as budget_policy
-from effective.govern import GateState, Resolution, govern
+from effective.govern import GateState, Proceed, Resolution, govern, refuse
 from effective.handlers.durable import DurableHandler
 from effective.keys import Key
 from effective.ledger import PostgresLedger
@@ -47,8 +45,8 @@ from effective.permission import Allow, Escalate
 pytestmark = pytest.mark.skipif(not pg_ready(), reason="no Podman test Postgres (just pgt-up)")
 
 GATE = "spend"
-LIMIT = 0.005
-OVER = 0.010  # a meter reading over the ceiling, so the budget policy parks
+GRANT = {"add_dollars": 0.010}
+"""The accumulator's answer: the payload is opaque to it, which reads only that one arrived."""
 
 
 def _park_name(
@@ -66,7 +64,6 @@ def _gated(op: WorkflowOp, before: str = "assess_request") -> bool:
 
 def _only_before(policy, before: str = "assess_request"):
     """Apply `policy` to the gated op only; every other op proceeds untouched."""
-    from effective.govern import Proceed
 
     def scoped(op, state):
         return policy(op, state) if _gated(op, before) else Proceed()
@@ -89,22 +86,21 @@ def _register(app, name: str, run_id: str, domain, policies, *, max_attempts: in
     return task
 
 
-def _policies(run_id: str, *, spent: float = OVER, tier=None):
-    """The two real policies, scoped to the gated op."""
-    budget = MeasuredBudget(overall=LIMIT, run_id=run_id, on_exhaust="park")
+def _policies(*, tier=None):
+    """An accumulator and an approval classifier, scoped to the gated op."""
     return [
-        _only_before(at_spend(spent, budget_policy(budget))),
+        _only_before(grants_once_for_the_run),
         _only_before(permission.as_policy([tier or (lambda op: Escalate())])),
     ]
 
 
 def test_two_policies_park_ONCE_and_one_resolution_settles_both():
-    """Merged-park on the durable path: one `AwaitEvent`, one answer, both policies cleared."""
+    """A fused park on the durable path: one `AwaitEvent`, one answer, both policies cleared."""
     app = absurd()
     try:
         mid = f"gov-{uuid4().hex[:8]}"
         domain = CannedDomain(amount="42.00")
-        _register(app, f"t-{mid}", mid, domain, _policies(mid))
+        _register(app, f"t-{mid}", mid, domain, _policies())
 
         spawned = app.spawn(f"t-{mid}", {"request_id": mid})
         app.work_batch()  # runs to the gate and suspends
@@ -115,13 +111,13 @@ def test_two_policies_park_ONCE_and_one_resolution_settles_both():
         assert domain.calls == ["fetch_request"], domain.calls  # the gated op did NOT run
         assert ledger_kinds(mid) == []
 
-        # ONE event name, carrying BOTH answers — the whole point of merged-park.
+        # ONE event name, carrying BOTH answers — the whole point of a fused park.
         app.emit_event(
             _park_name(mid),
             ruled(
                 Resolution(
                     answers={
-                        "budget": Grant(add_dollars=0.010).model_dump(),
+                        "budget": GRANT,
                         "permission": {"decision": "approve"},
                     }
                 ).model_dump()
@@ -137,7 +133,7 @@ def test_two_policies_park_ONCE_and_one_resolution_settles_both():
         app.close()
 
 
-def test_a_merged_park_survives_worker_death_and_resumes_on_a_fresh_worker():
+def test_a_fused_park_survives_worker_death_and_resumes_on_a_fresh_worker():
     """`failClosed` + `awaitingMatchesPass`, executed: worker 1 parks and dies; worker 2 — a new
     process, registry, and domain — replays, re-derives the SAME park name from durable state,
     and binds the delivered resolution by name. The op runs exactly once, on worker 2."""
@@ -146,7 +142,7 @@ def test_a_merged_park_survives_worker_death_and_resumes_on_a_fresh_worker():
 
     app1 = absurd()
     domain1 = CannedDomain(amount="42.00")
-    _register(app1, name, mid, domain1, _policies(mid))
+    _register(app1, name, mid, domain1, _policies())
     spawned = app1.spawn(name, {"request_id": mid})
     task_id = spawned
     app1.work_batch()  # parks at the merged gate
@@ -155,13 +151,13 @@ def test_a_merged_park_survives_worker_death_and_resumes_on_a_fresh_worker():
 
     app2 = absurd()
     domain2 = CannedDomain(amount="42.00")
-    _register(app2, name, mid, domain2, _policies(mid))
+    _register(app2, name, mid, domain2, _policies())
     app2.emit_event(
         _park_name(mid),
         ruled(
             Resolution(
                 answers={
-                    "budget": Grant(add_dollars=0.010).model_dump(),
+                    "budget": GRANT,
                     "permission": {"decision": "approve"},
                 }
             ).model_dump()
@@ -180,15 +176,14 @@ def test_a_merged_park_survives_worker_death_and_resumes_on_a_fresh_worker():
 
 
 def test_a_refusing_policy_blocks_even_though_the_other_would_have_parked():
-    """`refuse_dominates` on the durable path: an unattended (fail-mode) budget refuses, and the
-    human is never asked — no park, no event, nothing past the gate."""
+    """`refuse_dominates` on the durable path: one policy refuses, and the human the other would
+    ask is never asked — no park, no event, nothing past the gate."""
     app = absurd()
     try:
         mid = f"govref-{uuid4().hex[:8]}"
         domain = CannedDomain(amount="42.00")
-        budget = MeasuredBudget(overall=LIMIT, run_id=mid, on_exhaust="fail")
         policies = [
-            _only_before(at_spend(OVER, budget_policy(budget))),
+            _only_before(lambda op, state: refuse("over the ceiling", policy="budget")),
             _only_before(permission.as_policy([lambda op: Escalate()])),
         ]
         _register(app, f"t-{mid}", mid, domain, policies, max_attempts=1)
@@ -211,9 +206,8 @@ def test_an_unobjecting_gate_is_transparent():
     try:
         mid = f"govok-{uuid4().hex[:8]}"
         domain = CannedDomain(amount="42.00")
-        budget = MeasuredBudget(overall=LIMIT, run_id=mid, on_exhaust="park")
         policies = [
-            _only_before(at_spend(0.0, budget_policy(budget))),  # well under the ceiling
+            _only_before(lambda op, state: Proceed()),
             _only_before(permission.as_policy([lambda op: Allow()])),
         ]
         _register(app, f"t-{mid}", mid, domain, policies)

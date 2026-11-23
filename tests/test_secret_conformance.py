@@ -206,7 +206,8 @@ def returned(v: Any) -> Effect[Any]:
 def checkpointed(v: Any) -> tuple[Any, str]:
     ctx = RecordingCtx()
     DurableHandler(ctx, Answering(v)).run(lambda: returned(v))
-    [kept] = ctx.log.values()
+    [governed, kept] = ctx.log.values()
+    assert governed is None  # the run's governance record: none
     return atoms(kept), repr(ctx.log)
 
 
@@ -216,7 +217,8 @@ def ledgered(v: Any) -> tuple[Any, str]:
 
     ctx = RecordingCtx()
     DurableHandler(ctx, Answering()).run(ledger)
-    [row] = ctx.log.values()
+    [governed, row] = ctx.log.values()
+    assert governed is None  # the run's governance record: none
     return atoms(row["v"]), repr(ctx.log)
 
 

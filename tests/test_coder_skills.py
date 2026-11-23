@@ -30,9 +30,9 @@ pytestmark = pytest.mark.journey
 SEED = {"mod.py": "def add(a, b):\n    return a - b\n"}
 SKILLS = ("style",)
 MARKER = re.compile(r"USE V\d")
-SWEEP_OPS = 19
-"""What one unarmed pass of the depth-2 recursion yields: the recursion's 18 and one activation.
-A figure, recomputed by `Fault(position=…).count`."""
+SWEEP_OPS = 20
+"""What one unarmed pass of the depth-2 recursion yields: the recursion's 18, one activation and
+the governance record. A figure, recomputed by `Fault(position=…).count`."""
 
 
 def pack(body: str) -> SkillRegistry:
@@ -122,7 +122,8 @@ def test_every_level_renders_the_recorded_pin_across_a_crash_at_every_op(backend
         snap, domain = run_skilled(backend, fault, depth=2)
         assert fault.armed is False, k
         assert snap.state == "completed", (k, snap)
-        disclosed_twice = position is FaultPosition.AFTER_THUNK and k == 1
+        # the first op is the governance record, so the disclosure is the second
+        disclosed_twice = position is FaultPosition.AFTER_THUNK and k == 2
         assert domain.disclosed == 1 + disclosed_twice, k
         rendered = "USE V2" if disclosed_twice else "USE V1"
         assert snap.result["summary"] == " ".join([rendered] * 3), k

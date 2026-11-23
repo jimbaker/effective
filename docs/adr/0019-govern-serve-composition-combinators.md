@@ -66,17 +66,22 @@ Per op, the gate folds the verdicts with `combine` and realizes the ruling:
 | `Park` | yields `announce(park, state)` if given, then one `AwaitEvent` on `state.park_name`, absorbs the `Resolution`, and asks again |
 
 - **Policies are peers.** `combine` is conjunctive: any `Refuse` refuses, else any `Park` parks,
-  else `Proceed`. The ruling is order-free; the fused asks keep argument order so a merged prompt
+  else `Proceed`. The ruling is order-free; the fused asks keep argument order so a fused prompt
   reads in assembly order. Tiered escalation inside one policy, such as permission's rules then
   human, is that policy's business (`permission.as_policy`), and `govern` adds no escalation axis.
-- **One park, merged.** Several parking policies fuse their `Ask`s into one `Park`, so the gate
+- **One park, fused.** Several parking policies fuse their `Ask`s into one `Park`, so the gate
   yields one `AwaitEvent` and one `Resolution` carries every answer, keyed by policy name. A human
   answers once for one decision, and value-of-information prices the whole gate's counterfactual
   at one point.
+- **An answer reaches only a policy that asked.** The gate files a ruling's answers under the
+  policies whose asks are in the park and drops any other key, so an operator's payload cannot
+  grant, stop or approve for a policy that asked nothing. A run whose
+  `governance.routed_answers` flag (`cost.Feature`) is unset, as in one spawned before it, files
+  every answer under the name it carries, as it was written.
 - **The park name is op-scoped.** It carries the op's placed key and its per-run occurrence, so one
   settlement cannot authorize a later op.
-- **Permission and budget are both policies.** `permission.as_policy` and `budget.as_policy` put
-  them on one transition, which one Quint model covers (§7).
+- **Permission is a policy; budget is the handler's.** `permission.as_policy` puts permission on
+  the gate's transition, which one Quint model covers (§7). Budget is not a gate policy (§6).
 
 ### 3. `serve(*services)`: the call transforms, an ordered queue, never a park
 
@@ -127,10 +132,11 @@ since it exposes its state.
 
 ### 6. Budget is a composite
 
-Budget is a meter on the domain seam ([`src/effective/cost.py`](../../src/effective/cost.py), folding usage) feeding a budget
-policy on the op seam ([`src/effective/budget.py`](../../src/effective/budget.py), tripping and parking on the accrued value). A
-governed resource is a domain meter plus an op policy that reads it, so budget lives in two files
-by decomposition.
+Budget is a meter on the domain seam ([`src/effective/cost.py`](../../src/effective/cost.py), folding usage) feeding the
+measured trip ([`src/effective/budget.py`](../../src/effective/budget.py)), which the durable handler drives before each metered
+model `Step` reaches dispatch, after every op layer. A `govern` gate does not drive it: a gate sees
+only the ops above it, so a model step a tool's layer injects below the gate would pass, and a
+gate's answers start empty in a `respawn` successor. One driver keeps one grant book.
 
 ### 7. The refusal family, and the formal checks
 
@@ -152,9 +158,9 @@ hard cap). A factor that offers recourse is a policy.
 | [`formal/lean/Effective/Govern.lean`](../../formal/lean/Effective/Govern.lean) | `combine` as one total function: refuse dominates park, no silent proceed, asks fuse in argument order, an empty refusal still refuses, and `combine_kind_perm_invariant` (the ruling is permutation-invariant, the polarity row of §4) |
 | [`formal/lean/Effective/Decide.lean`](../../formal/lean/Effective/Decide.lean) | permission's cascade: fail-closed, and `suffix_absorbed`, which licenses the driver's short-circuit |
 | [`formal/lean/Effective/EnforceMeasured.lean`](../../formal/lean/Effective/EnforceMeasured.lean) | the run-level overshoot bound `spend ≤ limit + Σgrants + c_max`, with a tightness witness |
-| [`formal/quint/govern_park.qnt`](../../formal/quint/govern_park.qnt) | park, deliver, resume and worker death, one model covering both gates |
+| [`formal/quint/govern_park.qnt`](../../formal/quint/govern_park.qnt) | park, deliver, resume and worker death, for any gate's policies |
 | [`tests/test_govern_conformance.py`](../../tests/test_govern_conformance.py) | the Python `combine` over the Lean model's rows |
-| [`tests/test_govern_durable.py`](../../tests/test_govern_durable.py) | the merged park on Absurd and Postgres, including worker death |
+| [`tests/test_govern_durable.py`](../../tests/test_govern_durable.py) | the fused park on Absurd and Postgres, including worker death |
 
 `max_passes` bounds a gate that never settles: it refuses after that many resolutions instead of
 parking forever, which also gives the Quint model a finite reachability question.

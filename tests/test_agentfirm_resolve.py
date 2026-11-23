@@ -32,16 +32,18 @@ from _firm import (
     PROPOSER,
     REVIEWER,
     Run,
+    approval,
     manifest,
     replayed,
     resolved,
     ruling,
+    terms_of,
 )
 from _odoo import ERPS, books, crashed, durable_sweeps, fresh_round
 from _turns import gather_branches, schedules
 
 from effective.api import gather
-from effective.cost import FORMAT_PARAM, Usage
+from effective.cost import FEATURES_PARAM, FORMAT_PARAM, Usage
 from effective.domain import OpKind
 from effective.govern import (
     DEFAULT_MAX_PASSES,
@@ -60,8 +62,18 @@ from effective.graph.lineage import canonical, compare
 from effective.handlers.base import step_key
 from effective.keys import Index, Key, Name, Segment, Tag, compose_key
 from effective.keys.frame import past_frames
-from effective.ops import AppendLedgerRow, LedgerRow, Step, WorkflowOp
+from effective.ops import ROOT_PARAM, AppendLedgerRow, LedgerRow, Step, WorkflowOp
 from effective.parked import answer
+from effective.permission import (
+    ASKED,
+    BEYOND_THE_RULERS,
+    NOT_APPROVED,
+    PROPOSERS_RULING,
+    RULED,
+    announced,
+    bindings,
+    ruled,
+)
 from examples.agentfirm.ar import (
     REMIND,
     TERMS,
@@ -75,19 +87,7 @@ from examples.agentfirm.engage import REPAIRS, WITHIN, CritiqueWire
 from examples.agentfirm.erp.port import Erp, Kind
 from examples.agentfirm.manifest import MANIFEST, Manifest
 from examples.agentfirm.paper import AS_CLAIMED
-from examples.agentfirm.resolve import (
-    APPROVAL,
-    ASKED,
-    RULED,
-    Denied,
-    Stopped,
-    announced,
-    approval,
-    bindings,
-    resolve,
-    ruled,
-    terms_of,
-)
+from examples.agentfirm.resolve import APPROVAL, Denied, Stopped, resolve
 from examples.agentfirm.saga import RETRIES, Completed
 from examples.agentfirm.world import World, scripted
 
@@ -141,8 +141,14 @@ def _resolved(
 
 
 def _terms(case: Case, amount: str, deducted: str) -> dict[str, str]:
-    """The ask's detail for a credit of `amount` on `case`'s deduction of `deducted`."""
-    return {"invoice": case.invoice.id, "amount": amount, "deducted": deducted}
+    """The ask's detail for a credit of `amount` on `case`'s deduction of `deducted`, proposed by
+    the clerk."""
+    return {
+        "invoice": case.invoice.id,
+        "amount": amount,
+        "deducted": deducted,
+        "proposer": PROPOSER,
+    }
 
 
 def _rulers(backend, run_id: str) -> list[str]:
@@ -170,8 +176,12 @@ def test_each_ruling_pairs_with_its_ask_across_a_re_park(backend):
 @pytest.mark.parametrize(
     ("rulers", "named"),
     [
-        pytest.param((PROPOSER, CONTROLLER), {"proposer": PROPOSER}, id="the-proposer"),
-        pytest.param((REVIEWER, CONTROLLER), {"ruler": REVIEWER}, id="a-reviewer"),
+        pytest.param((PROPOSER, CONTROLLER), {"because": PROPOSERS_RULING}, id="the-proposer"),
+        pytest.param(
+            (REVIEWER, CONTROLLER),
+            {"because": BEYOND_THE_RULERS, "ruler": REVIEWER},
+            id="a-reviewer",
+        ),
     ],
 )
 def test_the_ledger_names_the_terms_and_whose_ruling_did_not_count(backend, rulers, named):
@@ -268,7 +278,7 @@ def test_a_case_resolved_twice_settles_once_and_the_second_asks_nobody(backend, 
 def test_a_denied_credit_leaves_its_round_to_a_corrected_resolution(backend, critique, critic):
     firm = _firm(critique)
     denied = _resolved(backend, firm, critic=critic, decision="deny")
-    assert Denied.model_validate(denied.result).reason == "the settlement was not approved"
+    assert Denied.model_validate(denied.result).reason == NOT_APPROVED
     firm.world.critic = lambda op: (CritiqueWire.model_validate(CAPPED), Usage())
     corrected = _resolved(backend, firm)
     assert "notify" in Completed.model_validate(corrected.result).landed
@@ -565,14 +575,8 @@ def test_an_outsider_ruling_on_every_park_fails_the_run_at_the_gates_pass_bound(
     firm = _firm()
     run = _resolved(backend, firm, rulers=(REVIEWER,) * (DEFAULT_MAX_PASSES + 2))
     assert _memos(firm) == []
-    assert run.parks == DEFAULT_MAX_PASSES + 1
+    assert run.parks == DEFAULT_MAX_PASSES
     assert run.snapshot.state == "failed"
-
-
-def test_an_approver_set_is_a_set_and_a_name_is_refused():
-    name: Any = str(CONTROLLER)
-    with pytest.raises(TypeError):
-        approval(PROPOSER, name)
 
 
 @dataclass(frozen=True)
@@ -670,7 +674,7 @@ def test_another_customers_payment_in_full_is_approved_before_it_settles(backend
 def test_a_denied_settlement_is_the_resolutions_answer_and_posts_nothing(backend):
     firm = _firm()
     run = _resolved(backend, firm, decision="deny")
-    assert Denied.model_validate(run.result).reason == "the settlement was not approved"
+    assert Denied.model_validate(run.result).reason == NOT_APPROVED
     assert _entries(firm) == []
 
 
@@ -690,7 +694,7 @@ def test_a_resolution_posts_once_whatever_a_crash_interrupts(backend, position, 
         assert firm.world.erp.residual(SLA_CAP.payment.id) == 0, k
         assert _rulers(backend, run.run_id) == [CONTROLLER], k
         crashes += 1
-    swept = {FaultPosition.BEFORE_OP: 22, FaultPosition.AFTER_THUNK: 14}[position]
+    swept = {FaultPosition.BEFORE_OP: 24, FaultPosition.AFTER_THUNK: 15}[position]
     assert crashes == {"scripted": swept, "odoo": 0}[arm]
 
 
@@ -877,7 +881,7 @@ def test_a_run_reads_the_case_its_manifest_admitted(backend):
     firm = _firm()
     run = _resolved(backend, firm, case)
     assert Manifest.admitted(run.params).case == case
-    assert run.params.keys() == {"run_id", MANIFEST, FORMAT_PARAM}
+    assert run.params.keys() == {"run_id", MANIFEST, FORMAT_PARAM, FEATURES_PARAM, ROOT_PARAM}
     (brief,) = firm.briefs
     assert ("$20,000 is the fee" in brief, "$40,000 is the fee" in brief) == (True, False)
 

@@ -22,11 +22,11 @@ from pydantic import BaseModel
 from effective.graph.view import bare_name
 from effective.handlers.base import step_key
 from effective.keys import Key
+from effective.permission import ASKED, RULED
 
 from .ar import Round
 from .knowledge import Pinned
 from .manifest import Manifest
-from .resolve import ASKED, RULED
 
 MODEL_STEPS = frozenset(step_key(name, "llm").stored() for name in ("explain", "engage"))
 """The steps at which the firm asks a model: its proposer, and its critic."""

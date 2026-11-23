@@ -24,6 +24,7 @@ current rows all clear/park by a strict margin).
 
 import json
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,7 @@ import pytest
 from _authority import ruled
 
 from effective.budget import Grant, MeasuredBudget
-from effective.cost import NEWEST_FORMAT, RecordedFormat, Usage
+from effective.cost import NEWEST_FORMAT, RecordedFormat, Usage, admitted
 from effective.domain import AskLLM, DomainOp
 from effective.fork import Cleared, Exceeded, Parked, enforce_measured
 from effective.govern import BudgetRefused
@@ -98,6 +99,9 @@ class _GrantCtx:
 
     def recorded_format(self) -> RecordedFormat:
         return NEWEST_FORMAT
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return admitted({}, root=None)
 
     def __init__(self, delivered: dict[str, Any]) -> None:
         self._delivered = delivered

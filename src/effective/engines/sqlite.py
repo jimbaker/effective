@@ -37,15 +37,16 @@ import sqlite3
 import threading
 import time
 import traceback
-from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, assert_never
 from uuid import UUID, uuid7
 
 from pydantic_core import to_jsonable_python
 
-from effective.cost import RecordedFormat, marked
+from effective.cost import RecordedFormat, admitted
 from effective.engines import (
     REPARK_MARGIN,
     Failure,
@@ -70,6 +71,7 @@ from effective.ops import (
     refuse_placed_writer_collision,
     settled_wait,
 )
+from effective.permission import Governance, RootScope, refuse_an_unregistered_ruler
 from effective.ruling import wire_payload
 from effective.spawning import cancelled_payload, failure_answer
 from effective.sql import bind
@@ -357,6 +359,22 @@ CREATE TRIGGER IF NOT EXISTS ledger_no_update BEFORE UPDATE ON ledger
   BEGIN SELECT RAISE(ABORT, 'ledger is append-only (UPDATE blocked)'); END;
 CREATE TRIGGER IF NOT EXISTS ledger_no_delete BEFORE DELETE ON ledger
   BEGIN SELECT RAISE(ABORT, 'ledger is append-only (DELETE blocked)'); END;
+-- The governance this store holds over every run it admits, and its history: the newest revision
+-- is in force, and each task inserted carries the one in force at its insert (`ROOT_PARAM`).
+CREATE TABLE IF NOT EXISTS root_scope (
+  revision INTEGER PRIMARY KEY,
+  governance TEXT NOT NULL,
+  set_by TEXT NOT NULL,
+  set_at REAL NOT NULL
+);
+-- Each revision is the next: `INSERT OR REPLACE` of a revision held would otherwise rewrite it.
+CREATE TRIGGER IF NOT EXISTS root_scope_next_revision BEFORE INSERT ON root_scope
+  WHEN NEW.revision <> (SELECT coalesce(max(revision), 0) + 1 FROM root_scope)
+  BEGIN SELECT RAISE(ABORT, 'root_scope is append-only (a revision follows the last)'); END;
+CREATE TRIGGER IF NOT EXISTS root_scope_no_update BEFORE UPDATE ON root_scope
+  BEGIN SELECT RAISE(ABORT, 'root_scope is append-only (UPDATE blocked)'); END;
+CREATE TRIGGER IF NOT EXISTS root_scope_no_delete BEFORE DELETE ON root_scope
+  BEGIN SELECT RAISE(ABORT, 'root_scope is append-only (DELETE blocked)'); END;
 """
 
 
@@ -399,7 +417,20 @@ def read_sqlite_params(conn: sqlite3.Connection, task_id: UUID) -> dict[str, Any
     return json.loads(row[0])
 
 
-def _deliver(conn: sqlite3.Connection, name: str, payload: Any, now: float) -> None:
+def _root_in(conn: sqlite3.Connection) -> RootScope | None:
+    """The newest revision of the root `conn`'s store holds, `None` when it holds none."""
+    newest = conn.execute(
+        "SELECT revision, governance FROM root_scope ORDER BY revision DESC LIMIT 1"
+    ).fetchone()
+    if newest is None:
+        return None
+    revision, stored = newest
+    return RootScope(revision=revision, governance=Governance.model_validate_json(stored))
+
+
+def _deliver(
+    conn: sqlite3.Connection, name: str, payload: Any, now: float, *, registered: bool = False
+) -> None:
     """Write an event and wake EVERY task parked on it at `now`: the one place delivery is spelled.
 
     Shared by the driver (`SqliteApp.emit_event`, an outside-in delivery) and the ctx
@@ -424,8 +455,9 @@ def _deliver(conn: sqlite3.Connection, name: str, payload: Any, now: float) -> N
     the 5s busy timeout. Postgres commits both inside `emit_event`, which is what this conforms
     to."""
     payload_json = json.dumps(to_jsonable_python(wire_payload(name, payload)))
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with immediate(conn):
+        if registered:
+            refuse_an_unregistered_ruler(_root_in(conn), payload)
         conn.execute(
             *bind(
                 t"INSERT INTO events (name, payload) VALUES ({name}, {payload_json}) "
@@ -442,13 +474,23 @@ def _deliver(conn: sqlite3.Connection, name: str, payload: Any, now: float) -> N
                 t"  AND (available_at = 0 OR available_at > {now})"
             )
         )
+
+
+@contextmanager
+def immediate(conn: sqlite3.Connection) -> Iterator[None]:
+    """One write transaction on `conn`, its write lock taken up front, so another connection on
+    the file waits its turn on the busy timeout rather than writing between its statements.
+
+    `COMMIT` is inside the try because a transaction fails at both ends, and a commit that raises
+    would otherwise leave the connection inside it for good: later transactions refuse to begin
+    one, and later autocommit writes join it instead of committing. `in_transaction` because a
+    statement error aborts the transaction itself, and a bare ROLLBACK then raises over the top of
+    the error that caused it."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
         conn.execute("COMMIT")
     except BaseException:
-        # `COMMIT` is inside the try because a transaction fails at both ends, and a commit that
-        # raises would otherwise leave the connection inside it for good: later emits refuse to
-        # begin one, and later autocommit writes join it instead of committing. `in_transaction`
-        # because a statement error aborts the transaction itself, and a bare ROLLBACK then
-        # raises over the top of the error that caused it.
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
@@ -522,7 +564,7 @@ class SqliteTaskContext:
         # Wakes this execution has already spent, in memory and per claim: a wake belongs to the
         # attempt it woke, and the claim is what ends one. See `_clock_woke_us`.
         self._spent_wakes: set[str] = set()
-        self._recorded_format: RecordedFormat | None = None
+        self._spawned: Mapping[str, Any] | None = None
 
     @property
     def attempt(self) -> Attempt:
@@ -555,13 +597,16 @@ class SqliteTaskContext:
         return self._conn
 
     def recorded_format(self) -> RecordedFormat:
-        """The format this task was spawned under, read from the store once: spawn params are
+        """The format this task was spawned under, read from its stored params."""
+        return RecordedFormat.from_params(self.recorded_params())
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        """The params this task was spawned with, read from the store once: spawn params are
         immutable, so every handler over this ctx, a gather branch's included, reads the same."""
-        if self._recorded_format is None:
+        if self._spawned is None:
             with self._guard:
-                params = read_sqlite_params(self.conn, self.task_id)
-            self._recorded_format = RecordedFormat.from_params(params)
-        return self._recorded_format
+                self._spawned = MappingProxyType(read_sqlite_params(self.conn, self.task_id))
+        return self._spawned
 
     def step(self, name: Key, thunk: Callable[[], Any], /) -> Any:
         with self._guard:
@@ -774,6 +819,19 @@ class SqliteTaskContext:
         while its own gather branches commit stays serialized."""
         with self._guard:
             _deliver(self.conn, emitted_name(name).stored(), payload, self._clock())
+
+    def deadline_woke(self) -> str | None:
+        """The stored name of the event whose wait's deadline woke this claim, or `None`:
+        `waiting_event`, which a deadline's claim keeps and an emit clears (`_clock_woke_us`),
+        unless this claim has spent it already. Text, as Absurd's answer is."""
+        task_id = self.task_id
+        with self._guard:
+            row = self.conn.execute(
+                *bind(t"SELECT waiting_event FROM tasks WHERE task_id={task_id}")
+            ).fetchone()
+            if row is None or row[0] is None or row[0] in self._spent_wakes:
+                return None
+        return row[0]
 
     def repark(self, name: str, /) -> None:
         """Park the task `REPARK_MARGIN` past its clock, spending no attempt. `name` is
@@ -1053,7 +1111,6 @@ class SqliteApp:
                 "but it cannot be spawned into: the two shapes cannot be migrated between (see "
                 "`_is_pre_uuid7_store`). Spawn into a fresh file."
             )
-        params_json = json.dumps(to_jsonable_python(marked(params)))
         task_id = uuid7()
         limit = (
             self._max_attempts.get(name, self.default_max_attempts)
@@ -1070,7 +1127,7 @@ class SqliteApp:
         # A read outside the insert's critical section would let two spawns of one key both
         # insert.
         spawned_at = self.clock()
-        with self.write_lock:
+        with self.write_lock, immediate(self.conn):
             if idempotency_key is not None and (
                 existing := self.conn.execute(
                     *bind(
@@ -1080,6 +1137,9 @@ class SqliteApp:
                 ).fetchone()
             ):
                 return existing[0]
+            # The root in force, read in the insert's transaction, so no revision lands between
+            # them, from this app or another on the file.
+            params_json = json.dumps(to_jsonable_python(admitted(params, root=self._root())))
             inserted = self.conn.execute(
                 *bind(
                     t"INSERT INTO tasks "
@@ -1091,6 +1151,31 @@ class SqliteApp:
                 )
             ).fetchone()
         return inserted[0]
+
+    def set_root(self, governance: Governance, *, by: str) -> RootScope:
+        """Put `governance` in force over every run this store admits from now on, as the next
+        revision of its root, set by `by`. A run already inserted keeps the root it carries."""
+        with self.write_lock, immediate(self.conn):
+            (revision,) = self.conn.execute(
+                "SELECT coalesce(max(revision), 0) + 1 FROM root_scope"
+            ).fetchone()
+            root = RootScope(revision=revision, governance=governance)
+            stored = governance.model_dump_json()
+            self.conn.execute(
+                *bind(
+                    t"INSERT INTO root_scope (revision, governance, set_by, set_at) "
+                    t"VALUES ({revision}, {stored}, {by}, {self.clock()})"
+                )
+            )
+        return root
+
+    def root(self) -> RootScope | None:
+        """The root in force over the runs this store admits, `None` when it holds none."""
+        with self.write_lock:
+            return self._root()
+
+    def _root(self) -> RootScope | None:
+        return _root_in(self.conn)
 
     def emit_event(self, name: str | Key, payload: Any) -> None:
         """Deliver an event and wake EVERY task parked on it (the resume side of await).
@@ -1107,9 +1192,14 @@ class SqliteApp:
         Guarded like every other touch of this connection. This is the OUTSIDE-IN delivery path,
         so the racing thread is the caller's (a HITL approve arriving on a web thread while a
         gather runs), and `_deliver` is two statements (the insert and the wake) that a reader
-        must not see half of."""
+        must not see half of.
+
+        A ruling by someone the root in force does not register is `Unregistered`, read in the
+        transaction that would write it."""
         with self.write_lock:
-            _deliver(self.conn, emitted_name(name).stored(), payload, self.clock())
+            _deliver(
+                self.conn, emitted_name(name).stored(), payload, self.clock(), registered=True
+            )
 
     def cancel(self, task_id: UUID) -> None:
         """Cancel a task that has not finished, and deliver `Cancelled` to the parent that spawned

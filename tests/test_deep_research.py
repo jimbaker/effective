@@ -18,7 +18,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -29,11 +29,13 @@ from _shapes import Shape, run, sweep
 from pydantic import ValidationError
 
 from effective import config as cfg
-from effective.api import Effect
+from effective.api import Effect, ask_llm
 from effective.cache import Answerable, Cache, FileStore
-from effective.cost import MeteredInterpreter, Usage
+from effective.cost import FORMAT_PARAM, NEWEST_FORMAT, MeteredInterpreter, Usage
 from effective.domain import AskLLM, CallTool, DomainOp, Judge
+from effective.engines import sqlite as sqlite_engine
 from effective.engines.sqlite import SqliteApp
+from effective.govern import BudgetRefused
 from effective.handlers.base import step_key
 from effective.interpreters.web import (
     Fetched,
@@ -77,6 +79,7 @@ from examples.deep_research.report import (
     STOPS,
     kept,
     kept_record,
+    record,
     recorded,
     summary,
 )
@@ -85,6 +88,7 @@ from examples.deep_research.research import (
     Cited,
     Claim,
     Evidence,
+    Finding,
     Lead,
     Read,
     act,
@@ -450,7 +454,7 @@ def test_a_report_says_why_its_run_stopped_and_keeps_what_it_found(
     tmp_path, settings, stop, settled
 ):
     """At no dollars the first step's reads are refused. At two answers' worth its four reads
-    finish, since they are checked against the spend before them, and the scores after them are
+    finish, each admitted while its share of the two is unspent, and the scores after them are
     refused: the operator cell the reads settled stays settled. That step is also the last, so
     the steps ran out as well, and the report names the refusal."""
     report = runner.investigate(
@@ -458,6 +462,21 @@ def test_a_report_says_why_its_run_stopped_and_keeps_what_it_found(
     )
     assert report["stopped"] == stop
     assert {cell for cell, found in report["cells"].items() if found} == settled
+
+
+def test_a_judgment_its_share_refuses_leaves_its_claim_kept_and_unjudged(tmp_path):
+    """At two answers' worth each of the first step's four reads has half an answer to spend: its
+    read is admitted, and the judgments that split what the read left are refused. The reads'
+    claims stay, unjudged, and the run stops for the budget."""
+    world = Reconciling()
+    answer = interpreter(world, PRICE)
+    report = runner.investigate(
+        tmp_path / "runs.db", asked(budget=2 * PRICE, reconcile="gpt-6-luna"), lambda *_: answer
+    )
+    assert report["stopped"] == "budget"
+    assert report["claims"]
+    assert all(claim["support"] is None for claim in report["claims"])
+    assert world.judged == []
 
 
 def capping(world: World, service: str, allowed: int) -> MeteredInterpreter:
@@ -506,6 +525,54 @@ def test_a_service_whose_cap_runs_out_stops_the_run_with_what_it_found(
     assert {cell: value for cell, value in report["cells"].items() if value} == found
 
 
+@pytest.mark.parametrize("service", ["search", "read", "judge"])
+def test_a_record_names_the_cap_that_refused_its_run(tmp_path, service):
+    answer = capping(World(), service, 0)
+    runner.investigate(tmp_path / "runs.db", ASKED, lambda *_: answer, "r")
+    refused = TokenBudgetExhausted(0, 0, Path(service))
+    assert kept_record(tmp_path, "r")["refused"] == str(refused)
+
+
+@pytest.mark.parametrize(("budget", "refused"), [(0.0, "budget"), (1.0, None)])
+def test_a_record_names_the_dollar_budget_when_it_refused_the_run(tmp_path, budget, refused):
+    runner.investigate(
+        tmp_path / "runs.db",
+        asked(budget=budget),
+        lambda *_: interpreter(Reconciling(), PRICE),
+        "r",
+    )
+    assert kept_record(tmp_path, "r")["refused"] == refused
+
+
+def test_a_record_names_the_budget_whose_refusal_stopped_the_run(tmp_path):
+    """A cap refuses the first read and the workflow goes on; the second read spends past the
+    dollar budget, which refuses the third, and that refusal stops the run."""
+    ledger = Path("read")
+
+    def answer(op: Any) -> tuple[Any, Usage]:
+        if op.messages == "first":
+            raise TokenBudgetExhausted(0, 0, ledger)
+        return "read", Usage(cost=0.25)
+
+    def workflow() -> Effect[dict[str, Any]]:
+        for asked_for in ("first", "second", "third"):
+            with suppress(BudgetRefused):
+                yield from ask_llm(asked_for, asked_for, str)
+        return {"cells": {}, "stopped": "budget"}
+
+    recording = partial(record, "r", "probe", {"cells": {}, "budget": 0.20})
+    with closing(SqliteApp(str(tmp_path / "runs.db"))) as app:
+
+        @app.register_task("probe")
+        def task(_params: Any, ctx: Any) -> Any:
+            domain = MeteredInterpreter(llm=answer, tools=answer, judge=answer)
+            return runner.governed(ctx, tmp_path, "r", 0.20, lambda: domain, workflow, recording)
+
+        ended = app.run_until_result(app.spawn("probe", {}, max_attempts=1))
+    assert getattr(ended, "state", None) == "completed"
+    assert kept_record(tmp_path, "r")["refused"] == "budget"
+
+
 def test_a_run_refused_its_scores_keeps_all_its_reads_found(tmp_path):
     """A one-step run refused its scores reports the cells and claims a one-step run reports
     under a budget that admits every score."""
@@ -516,7 +583,7 @@ def test_a_run_refused_its_scores_keeps_all_its_reads_found(tmp_path):
 
     refused, free = reported("refused.db", budget=2 * PRICE), reported("free.db")
     assert (refused["stopped"], free["stopped"]) == ("budget", "steps")
-    assert refused | {"stopped": "steps"} == free
+    assert refused | {"stopped": "steps", "refused": None} == free
 
 
 @pytest.mark.parametrize("budget", ["-1", "nan", "inf"])
@@ -757,6 +824,21 @@ def test_a_failed_run_whose_record_write_fails_once_keeps_its_record(monkeypatch
     assert kept_record(tmp_path, "down")["stopped"] == "failed"
 
 
+def test_a_task_that_fails_after_keeping_its_record_is_recorded_failed(monkeypatch, tmp_path):
+    """A worker that dies once its task kept a record and before the store commits the task
+    leaves the task failed, and the record says so."""
+    governed = runner.governed
+
+    def dying(*args: Any, **kwargs: Any) -> Any:
+        governed(*args, **kwargs)
+        raise ConnectionError("the worker died")
+
+    monkeypatch.setattr(runner, "governed", dying)
+    with pytest.raises(RuntimeError, match="did not complete"):
+        runner.investigate(tmp_path / "runs.db", ASKED, lambda *_: answering(World()), "r")
+    assert kept_record(tmp_path, "r")["stopped"] == "failed"
+
+
 def test_a_record_that_does_not_read_back_is_written_again(monkeypatch, tmp_path):
     def truncated(root: Path, run: dict[str, Any]) -> Path:
         (path := root / RECORDS / run["run"] / "record.json").parent.mkdir(parents=True)
@@ -768,8 +850,28 @@ def test_a_record_that_does_not_read_back_is_written_again(monkeypatch, tmp_path
     assert "No record" in recorded(tmp_path, "r")
     monkeypatch.undo()
     ended = {"cells": ANSWER, "stopped": "settled"}
-    runner.once_more(tmp_path, "r", partial(runner.researched_record, "r", ASKED, ended))
+    recording = partial(runner.researched_record, "r", ASKED, ended)
+    runner.once_more(tmp_path, "r", recording, failed=False)
     assert kept_record(tmp_path, "r")["stopped"] == "settled"
+
+
+@pytest.mark.parametrize(
+    ("left", "failed", "rewritten"),
+    [
+        ({"stopped": "budget"}, True, True),
+        ({"stopped": "failed"}, False, True),
+        ({}, False, True),
+        ({"stopped": "failed"}, True, False),
+        ({"stopped": "budget"}, False, False),
+    ],
+    ids=["failed after", "completed after", "no outcome", "agrees failed", "agrees completed"],
+)
+def test_the_command_rewrites_a_record_that_disagrees_with_the_store(
+    tmp_path, left, failed, rewritten
+):
+    kept(tmp_path, {"run": "r", **left})
+    runner.once_more(tmp_path, "r", lambda _spans: {"run": "r", "stopped": "store"}, failed=failed)
+    assert (kept_record(tmp_path, "r")["stopped"] == "store") == rewritten
 
 
 def test_a_failure_names_each_cause_it_groups_once():
@@ -790,10 +892,10 @@ def test_records_of_runs_whose_ids_differ_after_a_dot_are_kept_apart(tmp_path):
 @pytest.mark.parametrize(
     ("ended", "outcome"),
     [
-        ("lost", {"stopped": "failed", "failure": "lost", "settled": None}),
+        ("lost", {"stopped": "failed", "failure": "lost", "settled": None, "refused": None}),
         (
             {"cells": {"launch": None, "operator": ANSWER["operator"]}, "stopped": "steps"},
-            {"stopped": "steps", "settled": 1},
+            {"stopped": "steps", "settled": 1, "refused": None},
         ),
     ],
 )
@@ -893,6 +995,33 @@ def test_a_quote_the_reconciler_judges_unstated_is_cited_for_no_cell(backend):
         return [[claim.cell, claim.value] for claim in finding.claims]
 
     assert run(backend, blog, Reconciling()).snap.result == []
+
+
+def read_blog(_run_id: str) -> Effect[Finding]:
+    return (yield from read(QUESTION, CELLS, LEAD, html_page(BLOG, PAGES[BLOG]), reconcile=True))
+
+
+def act_on_seed(_run_id: str) -> Effect[Finding]:
+    return (yield from act(QUESTION, CELLS, LEAD, reconcile=True))
+
+
+LEAD = Lead("launch", LAUNCH_SEED)
+
+
+@pytest.mark.parametrize("program", [read_blog, act_on_seed], ids=["a read", "a lead acted on"])
+def test_a_finding_whose_judgments_a_budget_refused_says_so_and_keeps_its_claims(backend, program):
+    """Under one answer's worth, a read spends it all, so every judgment after it is refused."""
+    finding = run(backend, program, interpreter(Reconciling(), PRICE), budget=PRICE).snap.result
+    assert finding["refused"]
+    assert finding["proposed"]
+    assert all(proposed["support"] is None for proposed in finding["proposed"])
+
+
+def test_a_step_whose_judgments_a_budget_refused_ends_the_search_for_the_budget():
+    found = Finding((), (), refused=True)
+    step = into_evidence(Round(value=evidence(), rest=[], expanded=[(LEAD, found)], scored=[]))
+    assert step.done
+    assert step.value.refused
 
 
 @pytest.mark.usefixtures("keys")
@@ -1015,6 +1144,79 @@ def test_a_task_queued_by_another_command_runs_as_its_own_run(tmp_path):
     assert {run: r["settled"] for run, r in runs.items()} == {"theirs": 1, "mine": 2}
     for r in runs.values():
         assert r["cost"] == r["ops"][READ]["asked"] * READ_PRICE
+
+
+def test_a_research_task_queued_with_attempts_to_spare_runs_once(tmp_path):
+    """A service's cap keeps no checkpoint, so a retry would ask it again and could find room the
+    first attempt was refused. A task queued with a hundred attempts asks what a task queued with
+    one asks, fails for good, and keeps its first attempt's reason."""
+    asks: dict[str, int] = {}
+
+    def offline(given: Research, run: str) -> MeteredInterpreter:
+        def down(op: Any) -> Any:
+            asks[run] = asks.get(run, 0) + 1
+            raise ConnectionError("the search is down")
+
+        return MeteredInterpreter(llm=down, tools=down, judge=down)
+
+    for name, attempts in (("once", 1), ("many", 100)):
+        store = tmp_path / name / "runs.db"
+        store.parent.mkdir()
+        queued = SqliteApp(str(store))
+        params = {**ASKED.model_dump(), runner.RUN: name}
+        task = queued.spawn(
+            runner.task_name(ASKED), params, idempotency_key=name, max_attempts=attempts
+        )
+        queued.close()
+        with pytest.raises(RuntimeError, match="did not complete"):
+            runner.investigate(store, ASKED, offline, name)
+        with closing(SqliteApp(str(store))) as ended:
+            assert getattr(ended.fetch_task_result(task), "state", None) == "failed"
+    assert asks["many"] == asks["once"]
+    runs = [kept_record(tmp_path / name, name) for name in ("once", "many")]
+    assert [run["failure"].count("the search is down") > 0 for run in runs] == [True, True]
+
+
+def test_a_research_task_queued_before_budget_shares_asks_nothing(tmp_path, monkeypatch):
+    """A task queued by a release before branch shares was budgeted by a gate this release does
+    not have, so it would run its gathers past its budget. It fails for good before it asks
+    anything, and its record says to queue it again."""
+    asks: list[Any] = []
+
+    def counted(given: Research, run: str) -> MeteredInterpreter:
+        def asked(op: Any) -> Any:
+            asks.append(op)
+            raise AssertionError(f"asked {op!r}")
+
+        return MeteredInterpreter(llm=asked, tools=asked, judge=asked)
+
+    store = tmp_path / "runs.db"
+    params = {**ASKED.model_dump(), runner.RUN: "old"}
+    with monkeypatch.context() as before:
+        before.setattr(
+            sqlite_engine, "admitted", lambda p, root: {**p, FORMAT_PARAM: NEWEST_FORMAT.value}
+        )
+        with closing(SqliteApp(str(store))) as queued:
+            queued.spawn(runner.task_name(ASKED), params, idempotency_key="old", max_attempts=1)
+    runner.investigate(store, ASKED, lambda *_: answering(World()), "new")
+    assert "queue it again" in kept_record(tmp_path, "old")["failure"]
+    with pytest.raises(RuntimeError, match="did not complete"):
+        runner.investigate(store, ASKED, counted, "old")
+    assert asks == []
+
+
+def test_a_run_another_worker_holds_keeps_no_record_from_this_command(tmp_path):
+    """The command waits on a task another worker has claimed and stops before it ends. The
+    task may still finish, so the command writes it no record."""
+    store = tmp_path / "runs.db"
+    with closing(SqliteApp(str(store))) as owner:
+        params = {**ASKED.model_dump(), runner.RUN: "r"}
+        owner.spawn(runner.task_name(ASKED), params, idempotency_key="r", max_attempts=1)
+        owner.register_task(runner.task_name(ASKED))(lambda *_: None)
+        assert owner._claim() is not None
+        with pytest.raises(RuntimeError, match="did not complete"):
+            runner.investigate(store, ASKED, lambda *_: answering(World()), "r")
+    assert not (tmp_path / RECORDS / "r").exists()
 
 
 def test_a_command_leaves_queued_a_task_that_asks_for_other_answering_settings(tmp_path):

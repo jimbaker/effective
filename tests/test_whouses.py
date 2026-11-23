@@ -23,7 +23,7 @@ from types import ModuleType
 
 import pytest
 
-from effective.budget import as_policy
+from effective.parked import answer
 
 _ROOT = Path(__file__).parent.parent
 if str(_ROOT) not in sys.path:
@@ -365,21 +365,20 @@ def test_the_attribute_rule_is_what_finds_a_plain_read(tmp_path: Path) -> None:
 def test_a_renamed_import_is_swept_under_its_local_name() -> None:
     """The single-symbol path never learned the rule the export sweep learned, and said so.
 
-    `budget.as_policy` reported `USES (0)` directly beneath three `IMPORTED` lines, because every
-    call site spells `budget_policy`. The export sweep answered 3 consumers for the same name in
-    the same run — the tool contradicting itself, which is the tell that a rule landed in one place
-    and not the other. `kind_of` was the same: 4 uses, with a fifth in `effective.graph.view`
-    spelled `atom_kind`. 41 names under `src` and `tests` are imported under a different local
-    name."""
-    assert wh._aliases_of("as_policy", ["src", "tests"]) == {"budget_policy"}
+    The budget's `as_policy` reported `USES (0)` directly beneath three `IMPORTED` lines, because
+    every call site spelled `budget_policy`. The export sweep answered 3 consumers for the same
+    name in the same run — the tool contradicting itself, which is the tell that a rule landed in
+    one place and not the other. `parked.answer` is that shape today: `effective.dashboard` calls
+    it `answer_park`."""
+    assert wh._aliases_of("answer", ["src", "tests"]) == {"answer_park"}
 
-    reads, _keywords = wh.member_sites("as_policy", ["src", "tests"], member=False)
+    reads, _keywords = wh.member_sites("answer", ["src", "tests"], member=False)
     at = {(str(path), line + 1) for path, line, _col, _text in reads}
-    govern = "tests/test_govern.py"
-    call = (govern, _line_of(govern, "at_spend(0.010, budget_policy(budget)),"))
+    dashboard = "src/effective/dashboard.py"
+    call = (dashboard, _line_of(dashboard, "answer_park(engine, park, payload, by=DASHBOARD)"))
     assert call in at, "a call spelled under the local name"
-    budget = "src/effective/budget.py"
-    assert (budget, inspect.getsourcelines(as_policy)[1]) in at, (
+    parked = "src/effective/parked.py"
+    assert (parked, inspect.getsourcelines(answer)[1]) in at, (
         "and the definition, which the report drops"
     )
 

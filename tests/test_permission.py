@@ -7,7 +7,9 @@ forwards, Deny raises `Refused`, Escalate defers to the next tier, all-Escalate
 fails closed via the default, and first-decisive-wins short-circuits.
 """
 
+import json
 from dataclasses import dataclass
+from typing import Any
 
 import pytest
 from _steps import called_step
@@ -16,11 +18,29 @@ from pydantic_core import to_jsonable_python
 
 from effective import RecordingHandler, call_tool
 from effective.api import await_event
-from effective.handlers.durable import DurableHandler
-from effective.keys import RECORDED, Key, Subject, compose_key
+from effective.govern import GateState, Proceed, Refuse
+from effective.govern import Park as GatePark
+from effective.handlers.durable import DurableHandler, fork_event_name
+from effective.keys import RECORDED, Key, Name, Segment, Subject, compose_key
+from effective.keys.grammar import KeySyntaxError
 from effective.layers import drive_through
 from effective.ops import AppendLedgerRow, LedgerRow, Step
-from effective.permission import Allow, Deny, Escalate, Refused, cascade, human, rules
+from effective.permission import (
+    ASKED,
+    Allow,
+    Deny,
+    Escalate,
+    Governance,
+    MandateConfig,
+    NotARulerTable,
+    PositiveConfig,
+    Refused,
+    bindings,
+    cascade,
+    human,
+    mandate,
+    rules,
+)
 
 OP = AppendLedgerRow(row=LedgerRow(event_id=Key.parse("e1"), kind="commitment"))
 
@@ -321,3 +341,114 @@ def test_an_allow_entry_permits_only_the_keys_it_covers(entry, key, covered):
 def test_an_allow_entry_outside_the_key_grammar_is_refused():
     with pytest.raises(ValidationError, match="no coordinates"):
         PermitPolicy.model_validate_json('{"allow": ["tool:"]}')
+
+
+def test_a_mandates_rulers_are_a_table_and_a_name_is_refused():
+    """One name in place of the table would admit any ruler whose name it contains."""
+    name: Any = "controller"
+    with pytest.raises(NotARulerTable):
+        mandate("approve", "credit", prompt="?", measure=len, rulers=name, unasked=0, terms=dict)
+
+
+# --- governance as data ----------------------------------------------------------------
+
+CREDIT_MANDATE = MandateConfig(
+    policy="approve-credit",
+    row="credit",
+    prompt="approve this credit?",
+    measure="amount",
+    rulers={"controller": 1000, "clerk": 100},
+    terms=("amount",),
+    evidence=("cites",),
+)
+
+
+def _credit(amount: int, **more: str) -> AppendLedgerRow:
+    row = LedgerRow(
+        event_id=compose_key(t"governed-row:{Name('c')}"),
+        kind="credit",
+        amount=amount,
+        proposed_by="clerk",
+        **more,
+    )
+    return AppendLedgerRow(row=row)
+
+
+def _ruled(answer: str | None, by: str | None) -> GateState:
+    held = {} if answer is None else {"approve-credit": ({"decision": answer},)}
+    rulers = {} if answer is None else {"approve-credit": (None if by is None else Segment(by),)}
+    return GateState(run_id="r", gate="firm", op_key="credit", answers=held, rulers=rulers)
+
+
+@pytest.mark.parametrize(
+    ("amount", "answer", "by", "verdict"),
+    [
+        (500, None, None, GatePark),
+        (500, "approve", "controller", Proceed),
+        (500, "approve", "clerk", GatePark),
+        (5000, None, None, Refuse),
+    ],
+    ids=["asked", "a ruler whose limit covers it", "its proposer", "beyond every limit"],
+)
+def test_a_mandate_as_data_gates_as_the_mandate_it_describes(amount, answer, by, verdict):
+    assert type(CREDIT_MANDATE(_credit(amount), _ruled(answer, by))) is verdict
+
+
+def test_a_mandate_as_data_shows_its_terms_and_the_evidence_a_row_holds():
+    match CREDIT_MANDATE(_credit(500, cites="MSA-5.1"), _ruled(None, None)):
+        case GatePark(asks=(ask,)):
+            assert ask.detail == {"amount": "500", "cites": "MSA-5.1", "proposer": "clerk"}
+        case verdict:
+            pytest.fail(f"expected a park, got {verdict!r}")
+
+
+def test_a_fixed_proposer_is_who_proposed_every_row():
+    fixed = CREDIT_MANDATE.model_copy(update={"proposer": "controller"})
+    assert type(fixed(_credit(500), _ruled("approve", "controller"))) is GatePark
+
+
+@pytest.mark.parametrize(("amount", "verdict"), [(0, Refuse), (1, Proceed)])
+def test_a_positive_policy_refuses_a_row_that_moves_no_money(amount, verdict):
+    positive = PositiveConfig(policy="positive", rows=frozenset({"credit"}), reason="no money")
+    assert type(positive(_credit(amount), _ruled(None, None))) is verdict
+
+
+def test_governance_reads_back_from_the_params_it_is_pinned_in():
+    governance = Governance(
+        gate="firm",
+        policies=(CREDIT_MANDATE, PositiveConfig(policy="p", rows=frozenset({"x"}), reason="r")),
+    )
+    pinned = json.loads(json.dumps(governance.model_dump(mode="json")))
+    assert Governance.model_validate(pinned) == governance
+
+
+PARK = "govern:office,r1;ledger;write-off-row:w0"
+
+
+def _ask(binds: str) -> dict[str, object]:
+    return {"kind": ASKED, "park": PARK, "frames": [], "binds": {"approve-write-off": binds}}
+
+
+@pytest.mark.parametrize(
+    "wake_event",
+    [PARK, fork_event_name("fork-1", Key.parse(PARK)).stored()],
+    ids=["the park as asked", "a fork's rename of it"],
+)
+def test_a_park_is_bound_by_the_latest_ask_that_names_it(wake_event):
+    rows = [_ask("sha256-base"), _ask("sha256-fork")]
+    assert bindings(rows, wake_event) == {"approve-write-off": "sha256-fork"}
+
+
+def test_a_name_no_ask_holds_binds_nothing_however_it_is_spelled():
+    """A name that is no key is looked for among the asks as it is, and found in none."""
+    with pytest.raises(ValueError, match="unpack") as raised:
+        bindings([_ask("sha256-base")], "not a key at all")
+    assert not isinstance(raised.value, KeySyntaxError)
+
+
+def test_a_policy_gates_each_row_kind_it_names():
+    config = PositiveConfig(
+        policy="positive", rows=frozenset({"write-off", "refund"}), reason="moves money"
+    )
+    gates = Governance(gate="g", policies=(config,)).gates()
+    assert gates == {("positive", "write-off"), ("positive", "refund")}

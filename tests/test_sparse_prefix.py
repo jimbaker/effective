@@ -52,7 +52,7 @@ def test_a_prefix_missing_a_refused_ask_is_refused_on_export(backend):
     task_id = backend.spawn(run_id, run_id)
     snapshot = backend.run_until_result(task_id)
     assert snapshot.state == "completed", snapshot
-    assert backend.checkpoint_keys(task_id) == ["step;tool:a#2"]
+    assert backend.checkpoint_keys(task_id) == ["governed", "step;tool:a#2"]
 
     with pytest.raises(SparsePrefix, match="occurrence 2"):
         _export(backend, task_id, run_id)

@@ -224,7 +224,7 @@ def test_a_settlement_posts_once_whatever_a_crash_interrupts(backend, position, 
     assert (
         _swept(backend, position, lambda: _world(erp_of()), check, arm)
         == {
-            "scripted": 9,
+            "scripted": 10,
             "odoo": 0,
         }[arm]
     )
@@ -250,7 +250,7 @@ def test_a_rejected_notice_unapplies_the_memo_and_the_payment_then_reverses_the_
     assert (
         _swept(backend, position, lambda: _world(erp_of(), _bounced), check, arm)
         == {
-            "scripted": 11,
+            "scripted": 12,
             "odoo": 0,
         }[arm]
     )
@@ -279,7 +279,7 @@ def test_a_rejected_leg_undoes_only_the_legs_that_landed(backend, position):
         ), k
         assert erp.residual(INVOICE) == 100000, k
 
-    assert _swept(backend, position, _spent, check) == 7
+    assert _swept(backend, position, _spent, check) == 8
 
 
 @pytest.mark.adversarial
@@ -359,7 +359,7 @@ def test_the_customer_hears_once_whatever_a_crash_interrupts(backend, position):
     def check(result, erp: Erp, k):
         assert heard == {"notify": 1, REMIND: 1}, k
 
-    assert _swept(backend, position, world, check) == 9
+    assert _swept(backend, position, world, check) == 10
 
 
 def test_a_reversal_after_its_period_locked_posts_in_the_open_period(backend):

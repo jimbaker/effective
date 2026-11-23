@@ -70,10 +70,13 @@ def test_only_the_ops_that_reach_the_domain_are_measured(backend):
     with_duration = [node for node in graph.nodes if node.duration_ns is not None]
     without = [node for node in graph.nodes if node.duration_ns is None]
 
-    # THE INVARIANT, structurally: measurable iff it reached the domain, i.e. iff it is a step.
+    # THE INVARIANT, structurally: measurable iff it reached the domain, i.e. iff it is a step —
+    # but the run's governance record, the one step answered inside `DurableHandler` and so never
+    # reaching the domain, which is why it is the one step without a duration.
     assert {node.kind for node in with_duration} == {"step"}
-    assert {node.kind for node in without} == {"ledger", "artifact"}
-    assert (len(with_duration), len(without)) == (7, 3)  # anti-vacuity: both halves are non-empty
+    assert {node.kind for node in without} == {"ledger", "artifact", "step"}
+    assert [node.key for node in without if node.kind == "step"] == ["governed"]
+    assert (len(with_duration), len(without)) == (7, 4)  # anti-vacuity: both halves are non-empty
 
     # A canned domain yields no `AskLLM`, so nothing carries a cost. `None` is the honest
     # answer for "nobody measured this", which is why `Node.cost` is not a `float`.

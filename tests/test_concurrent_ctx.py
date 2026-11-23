@@ -6,10 +6,11 @@ the backend's `concurrent_safe` capability one level down (so nested gather stay
 """
 
 import time
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from effective.cost import NEWEST_FORMAT, RecordedFormat
+from effective.cost import NEWEST_FORMAT, RecordedFormat, admitted
 from effective.engines.absurd import ConcurrentAbsurdCtx
 from effective.handlers.durable import _PrefixedCtx
 from effective.keys import Key
@@ -33,6 +34,9 @@ class _FakeConcurrentCtx:
 
     def recorded_format(self) -> RecordedFormat:
         return NEWEST_FORMAT
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return admitted({}, root=None)
 
     concurrent_safe = True
 
@@ -64,6 +68,9 @@ def test_prefixed_ctx_namespaces_step_keys():
     class _Recorder:
         def recorded_format(self) -> RecordedFormat:
             return NEWEST_FORMAT
+
+        def recorded_params(self) -> Mapping[str, Any]:
+            return admitted({}, root=None)
 
         def step(self, name, thunk, /):
             seen.append(name)

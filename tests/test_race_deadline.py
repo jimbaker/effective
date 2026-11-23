@@ -265,7 +265,7 @@ def test_a_refusal_still_makes_a_bounded_race_impossible(monkeypatch):
     assert answer == Impossible((Refusal(0, "no"),))
 
 
-def test_a_quorum_of_none_answers_before_it_reads_a_deadline(monkeypatch):
+def test_a_quorum_of_none_answers_without_reading_a_deadline(monkeypatch):
     """`want` of 0 yields no op, so its deadline never reaches a handler."""
 
     def program():

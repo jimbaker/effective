@@ -259,9 +259,9 @@ def test_a_typed_worker_survives_a_crash_at_every_op_on_both_engines(backend, po
         assert snap.result == VISITED, k
 
 
-VISITING_OPS = 20
-"""Each visit's note, search and append, each a decide and a call, then a refused answer and its
-repair; and the postamble's four ops. The judge yields none."""
+VISITING_OPS = 21
+"""The run's governance record; each visit's note, search and append, each a decide and a call,
+then a refused answer and its repair; and the postamble's four ops. The judge yields none."""
 
 
 def test_a_visit_that_exhausts_its_repairs_stops_the_run_refused_on_both_engines(backend):

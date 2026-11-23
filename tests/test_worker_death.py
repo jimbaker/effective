@@ -25,7 +25,7 @@ from _durable import DSN, pg_ready
 from _schedules import Turnstile, ledger_path
 
 from effective.checkpoints import keys, read_sqlite_conn
-from effective.cost import marked
+from effective.cost import admitted
 
 TESTS = Path(__file__).parent
 
@@ -126,7 +126,10 @@ def absurd_death(_tmp_path: Path, scenario: str) -> Death:
             return live.run(lambda: program(params["run_id"]))
 
         spawned = app.spawn(
-            task, marked({"run_id": run_id}), max_attempts=3, retry_strategy=IMMEDIATE_RETRY
+            task,
+            admitted({"run_id": run_id}, root=None),
+            max_attempts=3,
+            retry_strategy=IMMEDIATE_RETRY,
         )
         task_id = spawned["task_id"]
         die("postgres", queue, task, scenario)

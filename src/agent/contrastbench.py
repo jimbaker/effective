@@ -916,11 +916,10 @@ def replay_structured(
             )
         try:
             ctx = app.context(task_ids[0])
-            params = json.loads(stored[0][1])
             interp = MeteredInterpreter(llm=explode_llm, tools=explode_tool)
             traj = load_ending(
                 to_jsonable_python(
-                    DurableHandler(ctx, interp, params=params).run(
+                    DurableHandler(ctx, interp).run(
                         # The SAME wrap the record path used — replay re-derives the keys by
                         # re-execution, so a missing frame here reads as a replay failure.
                         lambda: scoped(
@@ -1183,9 +1182,8 @@ def replay_combinator(
             )
         try:
             ctx = app.context(task_ids[0])
-            params = json.loads(stored[0][1])
             interp = MeteredInterpreter(llm=explode_llm, tools=explode_tool)
-            answer = DurableHandler(ctx, interp, params=params).run(
+            answer = DurableHandler(ctx, interp).run(
                 lambda: scoped(
                     task_scope(task.task_id),
                     lambda: combinator_wf(task.question, rows),

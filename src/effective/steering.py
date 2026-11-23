@@ -127,6 +127,9 @@ class SteeringCtx:
     def recorded_format(self) -> RecordedFormat:
         return self._ctx.recorded_format()
 
+    def recorded_params(self) -> Mapping[str, Any]:
+        return self._ctx.recorded_params()
+
     def __getattr__(self, item: str) -> Any:
         """Delegate everything not steered — `await_event`, `sleep_until`, `concurrent_safe`,
         `peek_event`, `repark` — to the wrapped ctx, unchanged."""

@@ -35,6 +35,7 @@ from effective.domain import CallTool
 from effective.govern import GateState
 from effective.handlers.base import op_key, step_key
 from effective.handlers.durable import (
+    GOVERNED,
     fork_event_name,
     respawn_name,
     respawned_name,
@@ -101,6 +102,7 @@ ROWS: list[tuple[str, object, str]] = [
     ),
     ("respawn", lambda: respawn_name("r1", 2), "respawn:r1,2"),
     ("respawned", lambda: respawned_name("r1", 2), "respawned:r1,2"),
+    ("governed", lambda: GOVERNED, "governed"),
     # --- the authority families, and §1b's optional coordinates ----------------------------
     ("budget-grant", lambda: budget_grant_name("r1", 0), "budget-grant:r1,0"),
     ("chain-grant", lambda: chain_grant_name("r1", 0), "chain-grant:r1,0"),
@@ -252,6 +254,7 @@ def test_the_table_is_sized_to_the_REGISTRY_so_a_gap_is_visible() -> None:
         "hyp",
         "respawn",
         "respawned",
+        "governed",
         "budget-grant",
         "chain-grant",
         "depth-grant",

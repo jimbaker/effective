@@ -36,6 +36,7 @@ from effective.layers import op_layer
 from effective.ledgerread import sqlite_payloads
 from effective.ops import AppendLedgerRow, LedgerRow, Named, ReadLedgerRow, Step, WorkflowOp
 from effective.parked import answer
+from effective.permission import ASKED, bindings
 from examples.agentfirm import settle as settle_module
 from examples.agentfirm.ar import key_of
 from examples.agentfirm.assembly import register
@@ -58,7 +59,6 @@ from examples.agentfirm.qtc import disputes
 from examples.agentfirm.qtc.collect import DISPUTED, WRITE_OFF, collect
 from examples.agentfirm.qtc.events import Remittance, remit_event
 from examples.agentfirm.qtc.obligation import Obligation, State, opened, written
-from examples.agentfirm.resolve import ASKED, bindings
 from examples.agentfirm.settle import (
     SUPERVISED,
     SUPERVISOR,

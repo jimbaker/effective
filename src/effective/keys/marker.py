@@ -423,6 +423,7 @@ RESERVED_AUTHORITY_TAGS = (
     "depth-grant",
     "round-grant",
     "chain-grant",
+    "revoke",
     "fork",
     "hyp",
 )

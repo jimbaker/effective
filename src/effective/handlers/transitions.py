@@ -67,6 +67,12 @@ SUSPENDS = World("suspends")
 MONOTONE = World("monotone")
 WAKE_RACE = World("counted", "DurableHandler._join")
 RACE_CLOCK = World("settled", "DurableHandler._run_race")
+WAKE_ORDER = World("settled", "DurableHandler._join")
+BRANCH_DECIDES = World("settled", "DurableHandler._join")
+"""A gather branch's bounded wait decides only what it settles into its record before acting on
+it, and a branch that parks instead is counted at the barrier."""
+"""The engine's wake orders the barrier's re-arms, and each re-arm decides only what it settles
+into the record before the branch acts on it."""
 
 type Site = str
 type Source = str
@@ -97,6 +103,7 @@ def _wait(**answered: Label) -> dict[Outcome, Label]:
 
 # fmt: off
 _BY_CALL: dict[tuple[Site, Source], dict[Outcome, Label]] = {
+    ("DurableHandler._record_governance", "step"):    _checkpoint(RECORD),
     ("DurableHandler._respawn",       "step"):        _checkpoint(FRESH),
     ("DurableHandler._checkpointed",  "step"):        _checkpoint(FRESH),
     ("DurableHandler._race_leaf",     "peek_step"):   _peek(RECORD),
@@ -108,17 +115,31 @@ _BY_CALL: dict[tuple[Site, Source], dict[Outcome, Label]] = {
     ("DurableHandler._settle_endings", "peek_step"):  _peek(RECORD),
     ("DurableHandler._settle_endings", "settle"):     _peek(RECORD),
     ("DurableHandler._branch_await",  "peek_event"):  _peek(SUSPENDS),
+    ("DurableHandler._branch_await_until", "peek_step"): _peek(SUSPENDS),
+    ("DurableHandler._branch_await_until", "deadline_woke"): {Outcome.ANSWERED: BRANCH_DECIDES,
+                                                            Outcome.STORE_RAISED: STORE},
+    ("DurableHandler._branch_await_until", "peek_event"): _peek(BRANCH_DECIDES),
+    ("DurableHandler._branch_await_until", "settle"): _peek(RECORD),
+    ("DurableHandler._branch_await_until", "clock"): {Outcome.DUE: MONOTONE,
+                                                    Outcome.UNDUE: SUSPENDS},
     ("DurableHandler._await",         "await_event"): _wait(HIT=RECORD),
     ("DurableHandler._await_absolute", "await_event"): _wait(HIT=RECORD),
     ("DurableHandler._await_bounded", "await_until"): _wait(HIT=RECORD, DUE=MONOTONE),
     ("DurableHandler._handle",        "sleep_until"): _wait(DUE=MONOTONE),
-    ("DurableHandler._join",          "await_event"): _wait(HIT=WAKE_RACE),
-    ("DurableHandler._join",          "sleep_until"): _wait(DUE=WAKE_RACE),
+    ("DurableHandler._rearm",         "await_event"): _wait(HIT=WAKE_RACE),
+    ("DurableHandler._rearm",         "await_until"): _wait(HIT=WAKE_RACE, DUE=WAKE_RACE),
+    ("DurableHandler._rearm",         "deadline_woke"): {Outcome.ANSWERED: WAKE_ORDER,
+                                                       Outcome.STORE_RAISED: STORE},
+    ("DurableHandler._rearm",         "sleep_until"): _wait(DUE=WAKE_RACE),
     ("DurableHandler._join",          "repark"):      {Outcome.ANSWERED: WAKE_RACE,
                                                        Outcome.PARKED: SUSPENDS,
                                                        Outcome.STORE_RAISED: STORE},
     ("DurableHandler._record_ledger", "ledger_fence"): {Outcome.ANSWERED: World("fences")},
     ("DurableHandler.__init__",       "recorded_format"): {Outcome.ANSWERED: RECORD,
+                                                           Outcome.STORE_RAISED: STORE},
+    ("DurableHandler.__init__",       "recorded_params"): {Outcome.ANSWERED: RECORD,
+                                                           Outcome.STORE_RAISED: STORE},
+    ("DurableHandler._respawn",       "recorded_params"): {Outcome.ANSWERED: RECORD,
                                                            Outcome.STORE_RAISED: STORE},
     ("_attempt_of",                   "attempt"):     {Outcome.ANSWERED: World("elides"),
                                                        Outcome.STORE_RAISED: STORE},

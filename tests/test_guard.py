@@ -218,7 +218,7 @@ def converse(backend, domain: House, fault: Fault) -> Any:
 
     def body(params: dict[str, Any], ctx: Any) -> Any:
         chain = Chain.from_params(params, task=name, schema=Conversation, initial=Conversation())
-        handler = DurableHandler(FaultCtx(ctx, fault), domain, ledger=None, params=params)
+        handler = DurableHandler(FaultCtx(ctx, fault), domain, ledger=None)
         return handler.run(lambda: smol(chain, guard=smol_door.door))
 
     domain.spawn = spawn_tool(backend.spawner)

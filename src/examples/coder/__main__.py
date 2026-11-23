@@ -23,7 +23,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from effective import config as cfg
 from effective.budget import MeasuredBudget
-from effective.budget import as_policy as budget_policy
 from effective.checkpoints import read_sqlite_conn
 from effective.cli import command as configured_command
 from effective.coding.tier import tree_paths
@@ -31,7 +30,6 @@ from effective.combinators import hoisted
 from effective.command import Refusal, run
 from effective.cost import MeteredInterpreter
 from effective.engines.sqlite import SqliteApp, SqliteLedger, TaskSnapshot
-from effective.govern import govern
 from effective.handlers.durable import DurableHandler
 from effective.interpreters.openai import ResponsesTurnCaller, profile_for
 from effective.interpreters.tool_catalog import strict_function_tools
@@ -202,13 +200,7 @@ def run_in(
     def task(params: dict[str, Any], ctx: Any) -> Any:
         ledger = SqliteLedger(app.conn, params["run_id"], app.write_lock)
         spend = MeasuredBudget(run_id=params["run_id"], overall=asked.budget, on_exhaust="fail")
-        gate = govern(budget_policy(spend), gate="spend", run_id=params["run_id"])
-        handler = DurableHandler(
-            ctx,
-            interpreter,
-            ledger=ledger,
-            op_layers=(gate,),
-        )
+        handler = DurableHandler(ctx, interpreter, ledger=ledger, budget=spend)
         return handler.run(
             lambda: hoisted(
                 asked.skill,

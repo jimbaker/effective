@@ -46,6 +46,10 @@ class ForkedDeadline(RuntimeError):
     says what arrived and the deadline asks whether it arrived IN TIME — a question about the
     real elapsed time the counterfactual is not spending.
 
+    `ops.ON_RECORD`'s deadline is answered instead: it asks only what is on record now, so its
+    answer does not depend on when the fork runs (the gate's revocation check is its one caller).
+    Any other deadline is refused, whether or not the clock has passed it.
+
     Fork a region whose waits name no deadline, or answer the wait before the fork point and
     fork on what it returned."""
 

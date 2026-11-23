@@ -38,7 +38,7 @@ from dataclasses import dataclass, replace
 from fnmatch import fnmatch
 from functools import cache
 from pathlib import Path, PurePosixPath
-from typing import Any, TypeAliasType, assert_never, get_args, get_origin
+from typing import Any, Literal, TypeAliasType, assert_never, get_args, get_origin
 
 try:
     from ast_grep_py import SgRoot
@@ -436,11 +436,21 @@ def declares_layer(source: str) -> bool:
     decorated def — for the same reason `yields_effect_op` exists: a file the coding machine
     writes has no name in `LAYER_ROLE_SRCS`, so a name-keyed gate cannot reach it."""
     root = SgRoot(source, "python").root()
-    for dec in root.find_all(kind="decorated_definition"):
-        decorators = " ".join(d.text() for d in dec.find_all(kind="decorator"))
-        if "domain_layer" in decorators or "op_layer" in decorators:
-            return True
-    return False
+    return any(_layer_kind(dec) is not None for dec in root.find_all(kind="decorated_definition"))
+
+
+def _layer_kind(definition: Any) -> Literal["op_layer", "domain_layer"] | None:
+    """The layer a decorated definition declares: the decorator's callable, read as the last name
+    of its dotted path (`@op_layer`, `@layers.domain_layer`, `@op_layer(...)`). A decorator that
+    only mentions the name (`@op_layers.setter`, `@mark("op_layer")`) declares none."""
+    for decorator in definition.find_all(kind="decorator"):
+        callee = decorator.text().removeprefix("@").partition("(")[0].strip()
+        match callee.rpartition(".")[2]:
+            case "op_layer":
+                return "op_layer"
+            case "domain_layer":
+                return "domain_layer"
+    return None
 
 
 def _layer_violations(source: str, filename: str) -> Iterator[Violation]:
@@ -458,9 +468,9 @@ def _layer_violations(source: str, filename: str) -> Iterator[Violation]:
     """
     root = SgRoot(source, "python").root()
     for dec in root.find_all(kind="decorated_definition"):
-        decorators = " ".join(d.text() for d in dec.find_all(kind="decorator"))
-        is_domain = "domain_layer" in decorators
-        is_op = "op_layer" in decorators and not is_domain
+        kind = _layer_kind(dec)
+        is_domain = kind == "domain_layer"
+        is_op = kind == "op_layer"
         if not (is_domain or is_op):
             continue
         for node in dec.find_all(kind="yield"):

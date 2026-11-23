@@ -216,8 +216,9 @@ def test_replay_keeps_the_workers_tree(judge, reraising):
     assert recorder.ledger[0].get("files") == ["written.py"]
 
 
-SWEPT = {"bare": (refusing, 7), "grouped": (refusing_as_a_group, 7), "budget": (spending, 8)}
-"""Each judge, and the ops one pass yields. A figure, recomputed by `Fault(position=…).count`."""
+SWEPT = {"bare": (refusing, 8), "grouped": (refusing_as_a_group, 8), "budget": (spending, 9)}
+"""Each judge, and the ops one pass yields, the run's governance record first. A figure,
+recomputed by `Fault(position=…).count`."""
 
 
 def metered() -> MeteredInterpreter:

@@ -94,6 +94,7 @@ class Shape:
     | `schedules`       | the orders `interleave` forces, by name; derived when empty |
     | `observe`         | what else a run shows, from the backend and the run         |
     | `stopped`         | the branches a run cut short, from the backend and the run  |
+    | `budget`          | the measured ceiling in dollars a run's handler refuses at  |
     """
 
     spellings: Mapping[str, Program]
@@ -106,6 +107,7 @@ class Shape:
     schedules: Mapping[str, Schedule] = field(default_factory=dict)
     observe: Callable[[Any, Outcome], Any] | None = None
     stopped: Callable[[Any, Outcome], Collection[tuple[str, ...]]] | None = None
+    budget: float | None = None
 
 
 def run(
@@ -116,14 +118,17 @@ def run(
     fault: Fault | None = None,
     layers: Callable[[str], Sequence[OpLayer[Any]]] = no_layers,
     wrap: Callable[[Any], Any] | None = None,
+    budget: float | None = None,
     **spawn: Any,
 ) -> Outcome:
     """One run of `program` to where it stops, as its own task.
 
     `wrap` wraps the ctx, which is how a row watches the store from inside the run: a race's loser
-    is released by the choice landing, and nothing else in the run can say when that was."""
+    is released by the choice landing, and nothing else in the run can say when that was.
+    `budget` is a measured ceiling in dollars the handler refuses at."""
     name, run_id = private("shape"), str(uuid4())
-    backend.register(name, program, domain, fault or Fault(), layers(run_id), wrap)
+    measured = {} if budget is None else {"budget_limit": budget, "on_exhaust": "fail"}
+    backend.register(name, program, domain, fault or Fault(), layers(run_id), wrap, **measured)
     task = backend.spawn(name, run_id, **spawn)
     return Outcome(backend.run_until_result(task), task, run_id, domain)
 
@@ -135,6 +140,7 @@ def run_shape(backend, shape: Shape, spelling: str, fault: Fault | None = None) 
         shape.domain(),
         fault=fault,
         layers=shape.layers,
+        budget=shape.budget,
     )
 
 
@@ -360,6 +366,7 @@ def branch_schedules(backend, shape: Shape, spelling: str) -> dict[str, Schedule
         shape.spellings[spelling],
         shape.domain(),
         layers=lambda run_id: (spy, *shape.layers(run_id)),
+        budget=shape.budget,
         max_attempts=1,
     )
     # A refused step is in `reached`, since the spy records it before its admission.
@@ -449,6 +456,7 @@ def interleave(backend, shape: Shape) -> dict[tuple[str, str], Seen]:
                 shape.spellings[spelling],
                 shape.domain(),
                 layers=lambda run_id, t=turnstile: (t.layer(), *shape.layers(run_id)),
+                budget=shape.budget,
                 max_attempts=1,
             )
             assert outcome.snap.state in ("completed", "failed"), (spelling, name, outcome.snap)

@@ -42,6 +42,7 @@ def test_three_kinds_under_one_name_take_three_keys_on_the_engines(backend):
     task_id = backend.spawn(name, name)
     assert backend.run_until_result(task_id).result == ["asked", "judged", "called"]
     assert list(backend.checkpoint_keys(task_id)) == [
+        "governed",
         placed_step("x", "llm"),
         placed_step("x", "judge"),
         called_step("x"),

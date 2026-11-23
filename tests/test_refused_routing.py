@@ -7,14 +7,8 @@ trajectory, denied turn included, replays deterministically without re-running t
 cascade.
 """
 
-import pytest
-from _gate import at_spend
-
 from effective import Allow, Deny, RecordingHandler, ReplayHandler, cascade, rules
-from effective.budget import MeasuredBudget
-from effective.budget import as_policy as budget_policy
 from effective.domain import CallTool
-from effective.govern import BudgetRefused, Proceed, govern
 from effective.ops import Step
 from effective.react import (
     AssistantTurn,
@@ -83,26 +77,3 @@ def test_refused_trajectory_replays_deterministically():
 
     assert replayed == live
     assert replayed.steps[0].observation == "[denied] danger tool is not permitted"
-
-
-def test_a_budget_refusal_ends_the_loop_at_the_refused_tool():
-    """A spend ceiling refuses every later tool the same way, so the loop stops at the first one
-    and asks the model for no further turn."""
-    budget = MeasuredBudget(overall=0.005, run_id="r", on_exhaust="fail")
-    over = at_spend(0.010, budget_policy(budget))
-
-    def tools_only(op, state):
-        is_tool = isinstance(op, Step) and isinstance(op.op, CallTool)
-        return over(op, state) if is_tool else Proceed()
-
-    turns = []
-
-    def decide(request):
-        turns.append(request.level)
-        return (yield from scripted_decide()(request))
-
-    h = RecordingHandler({}, op_layers=[govern(tools_only, gate="spend", run_id="r")])
-    with pytest.raises(BudgetRefused):
-        h.run(lambda: run_agent("solve it", decide=decide))
-    assert len(turns) == 1
-    assert [e.key.stored() for e in h.trace] == ["d:0;step;tool:danger"]

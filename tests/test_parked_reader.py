@@ -40,7 +40,7 @@ from effective.api import (
 from effective.bridge_absurd import read_absurd_task
 from effective.budget import budget_grant_name
 from effective.checkpoints import keys
-from effective.cost import marked
+from effective.cost import admitted
 from effective.domain import CallTool, DomainOp
 from effective.engines.absurd import ConcurrentAbsurdCtx
 from effective.engines.sqlite import SqliteApp, SqliteLedger
@@ -128,7 +128,7 @@ def _sqlite_run(app: SqliteApp, name: str, factory, run_id: str) -> UUID:
         ledger = SqliteLedger(app.conn, rid, app.write_lock)
         return DurableHandler(ctx, _Tools(), ledger=ledger).run(factory(rid))
 
-    task_id = app.spawn(name, marked({"run_id": run_id}))
+    task_id = app.spawn(name, admitted({"run_id": run_id}, root=None))
     app.run_until_result(task_id)
     return task_id
 
@@ -144,7 +144,7 @@ def test_sqlite_reader_finds_the_park_and_reports_the_registration_verbatim():
         task_id=task_id,
         task_name="gated",
         wake_event="approve;ledger;processed:m1",
-        params=marked({"run_id": "r1"}),
+        params=admitted({"run_id": "r1"}, root=None),
         state=PARKED,  # normalized; this engine's own word is 'waiting'
         parked_since=None,  # ...and this engine records none at all
     )
@@ -283,7 +283,7 @@ def _absurd_run(app, conn, name: str, factory, run_id: str) -> UUID:
     # No `str(...)`: the SDK returns `row["task_id"]` off a `uuid` column, so psycopg has
     # already handed back a `UUID` — the annotation on its `SpawnResult` TypedDict says `str`
     # and validates nothing. Stringifying here was throwing away the type the driver produced.
-    task_id = app.spawn(name, marked({"run_id": run_id}))
+    task_id = app.spawn(name, admitted({"run_id": run_id}, root=None))
     _drain_until_sleeping(app, conn, task_id)
     return task_id
 
@@ -308,7 +308,7 @@ def test_absurd_reader_reports_a_park_timestamp_and_a_uuid_task_id(conn):
     assert isinstance(park.task_id, UUID)  # the column is a uuid, and the record keeps it one
     assert park.task_name == f"parked-{run_id}"
     assert park.wake_event == f"approve;{run_id}"
-    assert park.params == marked({"run_id": run_id})
+    assert park.params == admitted({"run_id": run_id}, root=None)
     assert park.state == PARKED  # normalized; the row below still says 'sleeping'
     assert conn.execute(
         t"SELECT r.state FROM absurd.r_default r "
@@ -372,13 +372,18 @@ def test_the_pending_node_on_a_real_absurd_park_and_what_resume_does(conn):
     )  # the same spelling the SQLite half composes
 
     recorded = list(keys(read_absurd_task(conn, task_id)))
-    assert recorded == ["step;tool:a"]  # the tool step; the await is in no bookkeeper
+    # the governance record and the tool step; the await is in no bookkeeper
+    assert recorded == ["governed", "step;tool:a"]
     graph = from_keys(run_id, recorded, pending=pending_key(park))
     assert [(n.key, n.kind, n.state) for n in graph.nodes] == [
+        ("governed", "step", "committed"),
         ("step;tool:a", "step", "committed"),
         (f"event;{name}", "await", PARKED),
     ]
-    assert [(e.src, e.dst) for e in graph.edges] == [("step;tool:a", f"event;{name}")]
+    assert [(e.src, e.dst) for e in graph.edges] == [
+        ("governed", "step;tool:a"),
+        ("step;tool:a", f"event;{name}"),
+    ]
     assert f'{{{{"event;{name}<br/>(parked)"}}}}' in to_mermaid(graph)  # the hexagon, labelled
     assert fold_cycles(graph, drop=(Index,)).nodes[-1].state == PARKED
 
@@ -391,8 +396,9 @@ def test_the_pending_node_on_a_real_absurd_park_and_what_resume_does(conn):
     assert [p for p in read_absurd_parked(conn) if p.task_id == task_id] == []
     view = list(keys(read_absurd_task(conn, task_id)))
     unfiltered = list(keys(read_absurd_task(conn, task_id, exclude=())))
-    assert view == ["step;tool:a"]  # the default view: the await left nothing behind
+    assert view == ["governed", "step;tool:a"]  # the default view: the await left nothing behind
     assert unfiltered == [
+        "governed",
         "step;tool:a",
         f"$awaitEvent:{name}",
     ]  # ...and this engine DID write a row
@@ -422,7 +428,7 @@ def test_the_authority_park_table_covers_every_reserved_namespace_or_says_why():
     every existing cell stays green: an instrument that cannot fail, in the parameterization
     rather than the assertions.
 
-    The three exclusions are stated WITH their reason rather than left as a gap.
+    Each exclusion is stated WITH its reason rather than left as a gap.
     """
     from effective.keys import RESERVED_AUTHORITY_TAGS
 
@@ -430,6 +436,8 @@ def test_the_authority_park_table_covers_every_reserved_namespace_or_says_why():
         "gate-state": "a per-run STATE cell, not a question anyone parks on",
         "fork": "an event-world relocation — a fork child's park is the RENAMED inner name",
         "hyp": "a lineage-scoped ledger id, never an await address",
+        "revoke": "a gate's check on what is on record, answered by `parked.revoke` from the park"
+        " whose approval it revokes; no one answers it as a park",
     }
     covered = {namespace for namespace, _ in AUTHORITY_PARKS}
     assert covered | set(NOT_A_PARK) == set(RESERVED_AUTHORITY_TAGS), (

@@ -396,6 +396,27 @@ working beside the new one's takes back the other's write-offs, each taking back
 chain runs out of room (`withinBound`, on `write_off_none`, with no death). Without the watch the
 memos are still accounted for: the watch is what makes the collectors stop.
 
+**v11: `branch_bounded_wait.qnt`** (a bounded wait in a gather branch): two branches share a
+round, one waiting twice in a row and one once, each wait with its own event and deadline; a clock
+ticks, events land at any moment, and a deadline wakes a parked run. A branch decides what the
+reference would (its record, a stored event, a passed deadline), except a wait its own deadline
+woke; that one and any still open park, and the barrier runs the reference's decision order for
+each, the one whose deadline woke the claim first. `ENGINE` is the reference (`absurd`, which parks even past a
+deadline) or `sqlite`.
+
+| Property | What | Checked |
+|---|---|---|
+| `safe` | an arrival was emitted; no expiry before its deadline; an event in time never expires; a wait its own timer woke expires, whatever lands late; a finished round answered every wait | ✅ TLC, complete state space, both engines |
+| `answersEveryWait` | under fairness every wait is answered | ✅ TLC, both engines |
+| `neverSuspendsPastDeadline` | the barrier never parks on a deadline already past, so a branch spares the reference's extra claim | ✅ TLC, Absurd |
+
+Teeth: `wokenFirst=false` (re-arm in branch order) lets a sibling's next park overwrite the
+deadline's wake, and a late event then answers `Arrived`; `wakeGuard=false` (a branch decides a
+wait its own deadline woke) and `branchPeeks=true` (a branch takes any stored event) do the same
+without a sibling; `plainRearm=true` leaves a wait no event answers
+parked for good. The first was found by review and then by the checker, once a branch waited
+twice: a model with one wait per branch passed it.
+
 ## Run
 
 Toolchain: **pinned per-machine via `just formal-setup`** (idempotent; nothing global) —

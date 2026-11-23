@@ -8,6 +8,8 @@ so green-on-both is the engine-independence proof. The SQLite cases run in
 """
 
 import threading
+from collections.abc import Callable
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any, ClassVar, assert_never
 from uuid import uuid4
@@ -81,12 +83,13 @@ from effective.api import (
     await_event,
     await_until,
     call_tool,
+    gather,
     qualified_event_name,
     sleep_until,
 )
 from effective.budget import Grant, budget_grant_name, depth_grant_name
 from effective.code import _action_key
-from effective.cost import FORMAT_PARAM, NEWEST_FORMAT, Usage, serve
+from effective.cost import FEATURES_PARAM, FORMAT_PARAM, NEWEST_FORMAT, Usage, serve
 from effective.domain import CallTool, DomainOp
 from effective.engines import REPARK_MARGIN
 from effective.govern import GateState, Proceed, govern
@@ -99,6 +102,7 @@ from effective.layers import retry, retry_domain
 from effective.machine.spec import Ctx
 from effective.machine.trampoline import appending_states, canonical_violations
 from effective.ops import (
+    ROOT_PARAM,
     AppendLedgerRow,
     Arrived,
     Expired,
@@ -140,7 +144,7 @@ def test_clean_run_is_the_reference_outcome(backend):
     assert snap.state == "completed"
     assert snap.result == {"a": 10, "b": 20}
     assert domain.calls == ["a", "b"]
-    assert fault.count == 4  # the 4 ctx ops
+    assert fault.count == 5  # the governance record, then the 4 ctx ops
     assert backend.ledger_kinds(run_id) == ["k1", "k2"]
 
 
@@ -161,6 +165,15 @@ def test_a_run_reads_the_params_it_was_admitted_with(backend):
         "run_id": run_id,
         "manifest": {"case": "sla-cap"},
         FORMAT_PARAM: NEWEST_FORMAT.value,
+        FEATURES_PARAM: {
+            "budget.shares": True,
+            "governance.recorded": True,
+            "governance.root": True,
+            "governance.pending_asks": True,
+            "governance.revocation": True,
+            "governance.routed_answers": True,
+        },
+        ROOT_PARAM: None,
     }
     with pytest.raises(ValueError, match="run_id"):
         backend.spawn(f"admit-{run_id}", run_id, params={"run_id": "another"})
@@ -184,7 +197,7 @@ def test_a_hypothetical_run_appends_outside_the_canonical_view(backend):
 def test_crash_at_every_op_replays_to_identical_outcome(backend):
     """The headline gate on both engines: a crash at any op boundary resumes to the
     same committed outcome by replaying checkpoints — exactly-once, idempotent ledger."""
-    for k in range(1, 5):  # crash before each of the 4 ops
+    for k in range(1, 6):  # crash before the governance record and each of the 4 ops
         snap, domain, fault, run_id = _run_two_step(backend, crash_at=k)
         assert fault.armed is False, f"k={k}: fault never fired"
         assert snap is not None, f"k={k}: no result"
@@ -194,15 +207,17 @@ def test_crash_at_every_op_replays_to_identical_outcome(backend):
         assert backend.ledger_kinds(run_id) == ["k1", "k2"], f"k={k}"
 
 
-# The k-th step execution of `two_step_wf`, and what the domain sees when the process dies
+# The k-th step execution of `two_step_wf` (the first is the governance record), and what the
+# domain sees when the process dies
 # AFTER that step's thunk ran and BEFORE its checkpoint committed. Spelled out per k rather than
 # counted, because which ops double is the whole finding: the two tool ks re-run a landed effect,
 # and the two ledger ks re-append a row that `event_id` then dedupes.
 _POST_THUNK_CALLS = {
-    1: ["a", "a", "b"],  # tool "a" ran twice — the window, visible
-    2: ["a", "b"],  # ledger e1 re-appends; "a" re-serves from its committed checkpoint
-    3: ["a", "b", "b"],  # tool "b" ran twice
-    4: ["a", "b"],  # ledger e2 re-appends
+    1: ["a", "b"],  # the governance record is written again; no tool is involved
+    2: ["a", "a", "b"],  # tool "a" ran twice — the window, visible
+    3: ["a", "b"],  # ledger e1 re-appends; "a" re-serves from its committed checkpoint
+    4: ["a", "b", "b"],  # tool "b" ran twice
+    5: ["a", "b"],  # ledger e2 re-appends
 }
 
 
@@ -323,6 +338,7 @@ def test_the_parked_run_projects_the_SAME_pending_node_on_both_engines(backend):
     (park,) = backend.parked(task_id)
     graph = from_keys(run_id, backend.checkpoint_keys(task_id), pending=pending_key(park))
     assert [(n.key, n.kind, n.state) for n in graph.nodes] == [
+        ("governed", "step", "committed"),
         ("step;tool:a", "step", "committed"),
         # lint: terminal-hole — a `Key` splice
         (compose_key(t"event;{review_name(run_id):domain=address}").stored(), "await", "parked"),
@@ -340,6 +356,7 @@ def test_the_parked_run_projects_the_SAME_pending_node_on_both_engines(backend):
     assert backend.parked(task_id) == []
     resumed = from_keys(run_id, backend.checkpoint_keys(task_id))
     assert [n.key for n in resumed.nodes] == [
+        "governed",
         "step;tool:a",
         # lint: terminal-hole — a `Key` splice
         compose_key(t"ledger;{done_id(run_id):domain=address}").stored(),
@@ -1225,7 +1242,7 @@ def test_durable_run_code_clean_run(backend):
     assert snap.result == {"summary": f"summary({run_id})", "ack": {"id": "msg-1"}}
     assert domain.fn_calls == [run_id]  # live once; seg:1 re-bound, never called
     assert len(domain.action_calls) == 1
-    assert fault.count == 4  # seg:0, action, seg:1, ledger
+    assert fault.count == 5  # the governance record, seg:0, action, seg:1, ledger
     assert backend.ledger_kinds(run_id) == ["code-done"]
 
 
@@ -1234,7 +1251,7 @@ def test_durable_run_code_crash_at_every_op(backend):
     outcome; the action fires exactly once and the function's live call count
     stays one. Committed segments re-bind as checkpoint lookups (the engine
     never re-executes them), uncommitted ones re-execute with recorded results."""
-    for k in range(1, 5):
+    for k in range(1, 6):  # the governance record, then the 4 ops
         snap, domain, fault, run_id, _ = _run_code_run(backend, fault=Fault(k))
         assert fault.armed is False, f"k={k}: fault never fired"
         assert snap is not None, f"k={k}: no result"
@@ -1740,7 +1757,9 @@ def test_checkpoint_reader_projects_one_key_sequence_on_both_engines(backend):
         ]
         for branch, (tool, row) in enumerate(rows.items())
     }
-    assert sorted(keys) == sorted(key for within in expected.values() for key in within)
+    assert sorted(keys) == sorted(
+        ["governed", *(key for within in expected.values() for key in within)]
+    )
     for frame, placed in expected.items():
         assert [k for k in keys if k.startswith(frame)] == placed
 
@@ -1764,6 +1783,7 @@ def test_checkpoint_reader_excludes_the_engines_await_bookkeeping(backend):
 
     keys = backend.checkpoint_keys(task_id)
     assert keys == [
+        "governed",
         "step;tool:a",
         # lint: terminal-hole — a `Key` splice
         compose_key(t"ledger;{done_id(run_id):domain=address}").stored(),
@@ -1906,7 +1926,7 @@ def test_checkpoint_reader_preserves_duplicate_occurrence_suffixes(backend):
     assert snap.state == "completed", snap
     assert snap.result == {"first": 11, "second": 12}  # each occurrence ran its own call
 
-    assert backend.checkpoint_keys(task_id) == ["step;tool:a", "step;tool:a#2"]
+    assert backend.checkpoint_keys(task_id) == ["governed", "step;tool:a", "step;tool:a#2"]
 
 
 def test_durable_park_inside_recurses_fold_carries_the_fold_frames(backend):
@@ -2415,8 +2435,36 @@ def _answering_after_a_sleep(token: str, first: datetime, wake_at: datetime, sec
     return wf
 
 
+IN_A_BRANCH: ContextVar[bool] = ContextVar("in_a_branch", default=False)
+"""Where the table's histories place their waits: in the workflow itself, or inside the first of
+two gather branches. A wait answers the same either way, so the table runs once for each."""
+
+
+def _idle():
+    """A sibling branch that does nothing, so the wait's branch shares a round."""
+    return None
+    yield
+
+
+def _placed(body):
+    """`body` as the table places it: as written, or as the first of two gather branches."""
+    if not IN_A_BRANCH.get():
+        return body
+
+    def wf(run_id: str):
+        answer, _ = yield from gather([lambda: body(run_id), _idle])
+        return answer
+
+    return wf
+
+
+def _placed_key(key: Key) -> Key:
+    """A checkpoint's name where the table placed its wait."""
+    return key.prefixed(gather_prefix(0, 0)) if IN_A_BRANCH.get() else key
+
+
 def _start(backend, token: str, body, tag: str):
-    backend.register(f"bw-{tag}-{token}", body, None, Fault(), ())
+    backend.register(f"bw-{tag}-{token}", _placed(body), None, Fault(), ())
     return backend.spawn(f"bw-{tag}-{token}", f"run-{tag}-{token}")
 
 
@@ -2427,13 +2475,19 @@ PARKED_STATES = ("waiting", "sleeping")
 would turn a drain that ran out of batches into a green park."""
 
 
-def _answer(backend, task_id) -> str:
+def _answer(backend, clock, task_id) -> str:
     """The arm the wait took, or ``"parks"`` where it took neither.
 
     A park is one of the decision table's five outcomes, so it is a value here rather than an
     assertion: a history that parks where it should have answered then reads as an offender row
-    beside the rest, and one whose whole point is the park can say so."""
-    snap = backend.run_until_result(task_id)
+    beside the rest, and one whose whole point is the park can say so.
+
+    In a branch, a wait the barrier decides leaves every branch answered and none parked, so the
+    round reparks a margin ahead (the wake race), and the drain moves the held clock past it."""
+    if IN_A_BRANCH.get():
+        snap = _drain_past_reparks(backend, clock, task_id)
+    else:
+        snap = backend.run_until_result(task_id)
     assert snap is not None, "the run produced no snapshot"
     assert snap.state != "pending", f"the drain ran out of batches with the task claimable: {snap}"
     if snap.state in PARKED_STATES:
@@ -2452,9 +2506,9 @@ def _settled_keeps_its_answer(backend, clock, token):
     body = _answering_then_parking(token, clock.at - timedelta(seconds=2))
     task = _start(backend, token, body, "settled")
     _parks(backend, task)  # on the release, with the first wait already decided
-    backend.emit_event(task, compose_key(t"shared:{Segment(token)}"), {"ok": True})
-    backend.emit_event(task, compose_key(t"release:{Segment(token)}"), {"ok": True})
-    return _answer(backend, task)
+    backend.emit_event(task, _placed_key(compose_key(t"shared:{Segment(token)}")), {"ok": True})
+    backend.emit_event(task, _placed_key(compose_key(t"release:{Segment(token)}")), {"ok": True})
+    return _answer(backend, clock, task)
 
 
 def _the_clock_reached_a_parked_wait(backend, clock, token):
@@ -2463,34 +2517,34 @@ def _the_clock_reached_a_parked_wait(backend, clock, token):
     _parks(backend, task)
     clock.advance_to(deadline + A_SECOND)
     backend.emit_event(
-        task, compose_key(t"shared:{Segment(token)}"), {"ok": True}
+        task, _placed_key(compose_key(t"shared:{Segment(token)}")), {"ok": True}
     )  # too late for this wait
-    return _answer(backend, task)
+    return _answer(backend, clock, task)
 
 
 def _its_event_reached_a_parked_wait(backend, clock, token):
     task = _start(backend, token, _answering(token, clock.at + timedelta(hours=1)), "event")
     _parks(backend, task)
-    backend.emit_event(task, compose_key(t"shared:{Segment(token)}"), {"ok": True})
-    return _answer(backend, task)
+    backend.emit_event(task, _placed_key(compose_key(t"shared:{Segment(token)}")), {"ok": True})
+    return _answer(backend, clock, task)
 
 
 def _never_parked_with_its_event(backend, clock, token):
     task = _start(backend, token, _answering(token, clock.at + timedelta(hours=1)), "stored")
-    backend.emit_event(task, compose_key(t"shared:{Segment(token)}"), {"ok": True})
-    return _answer(backend, task)
+    backend.emit_event(task, _placed_key(compose_key(t"shared:{Segment(token)}")), {"ok": True})
+    return _answer(backend, clock, task)
 
 
 def _never_parked_past_its_deadline_with_its_event(backend, clock, token):
     deadline = clock.at - timedelta(seconds=2)
     task = _start(backend, token, _answering(token, deadline), "late-stored")
-    backend.emit_event(task, compose_key(t"shared:{Segment(token)}"), {"ok": True})
-    return _answer(backend, task)
+    backend.emit_event(task, _placed_key(compose_key(t"shared:{Segment(token)}")), {"ok": True})
+    return _answer(backend, clock, task)
 
 
 def _never_parked_past_its_deadline(backend, clock, token):
     task = _start(backend, token, _answering(token, clock.at - timedelta(seconds=2)), "late")
-    return _answer(backend, task)
+    return _answer(backend, clock, task)
 
 
 def _a_later_wait_on_the_same_claim(backend, clock, token):
@@ -2499,8 +2553,8 @@ def _a_later_wait_on_the_same_claim(backend, clock, token):
     task = _start(backend, token, body, "again")
     _parks(backend, task)
     clock.advance_to(deadline + A_SECOND)
-    backend.emit_event(task, compose_key(t"shared:{Segment(token)}"), {"ok": True})
-    return _answer(backend, task)
+    backend.emit_event(task, _placed_key(compose_key(t"shared:{Segment(token)}")), {"ok": True})
+    return _answer(backend, clock, task)
 
 
 def _a_later_wait_on_the_same_claim_without_one(backend, clock, token):
@@ -2514,11 +2568,11 @@ def _a_later_wait_on_the_same_claim_without_one(backend, clock, token):
     task = _start(backend, token, body, "nofab")
     _parks(backend, task)
     clock.advance_to(deadline + A_SECOND)
-    answered = _answer(backend, task)
+    answered = _answer(backend, clock, task)
     # WHICH ask is parked, not merely that something is. The two asks park identically, so
     # without this the row reads the same whether the run got past the first one or not.
     settled = backend.checkpoint_states(task)
-    first = compose_key(t"event;shared:{Segment(token)}")
+    first = _placed_key(compose_key(t"event;shared:{Segment(token)}"))
     assert settled.get(first) == ["expired"], (
         f"the run never got past its first ask: {sorted(k.stored() for k in settled)}"
     )
@@ -2533,9 +2587,9 @@ def _a_later_wait_across_a_sleep(backend, clock, token):
     _parks(backend, task)
     clock.advance_to(deadline + A_SECOND)
     _parks(backend, task)  # the clock ends the first wait, and the sleep begins
-    backend.emit_event(task, compose_key(t"shared:{Segment(token)}"), {"ok": True})
+    backend.emit_event(task, _placed_key(compose_key(t"shared:{Segment(token)}")), {"ok": True})
     clock.advance_to(wake_at)
-    return _answer(backend, task)
+    return _answer(backend, clock, task)
 
 
 BOUNDED_WAIT_TABLE: tuple[tuple[str, str, Any], ...] = (
@@ -2586,6 +2640,250 @@ def _reached(backend, clock, run) -> str:
         return f"unmeasurable: {type(why).__name__}: {why}"
 
 
+def test_two_branches_waiting_with_deadlines_answer_apart_on_both_engines(held_backend):
+    """Two bounded waits in one round: the barrier decides the first by its event and waits on
+    the second, which the clock then ends. Each branch's answer is its own record's."""
+    backend, clock = held_backend
+    token = _fresh_token()
+    deadline = clock.at + timedelta(hours=1)
+
+    def waits_on(event: str):
+        def branch():
+            shared = compose_key(t"shared:{Segment(token)},{Segment(event)}")
+            return _arm((yield from await_until(shared, _Ack, deadline=deadline)))
+
+        return branch
+
+    def wf(_run_id: str):
+        first, second = yield from gather([waits_on("a"), waits_on("b")])
+        return {"a": first, "b": second}
+
+    task = _start(backend, token, wf, "two")
+    _parks(backend, task)
+    backend.emit_event(
+        task,
+        compose_key(t"shared:{Segment(token)},{Segment('a')}").prefixed(gather_prefix(0, 0)),
+        {"ok": True},
+    )
+    _parks(backend, task)  # on the second branch, its deadline an hour out
+    clock.advance_to(deadline + A_SECOND)
+    snap = _drain_past_reparks(backend, clock, task)
+    assert snap is not None
+    assert (snap.state, snap.result) == ("completed", {"a": "arrived", "b": "expired"}), snap
+
+
+def test_a_bounded_wait_two_gathers_deep_answers_on_both_engines(held_backend):
+    """A park travels out through each barrier with its event, its deadline and its record's
+    name, so the top-level barrier waits on both for a branch of a branch."""
+    backend, clock = held_backend
+    token = _fresh_token()
+    deadline = clock.at + timedelta(hours=1)
+
+    def waits():
+        shared = compose_key(t"shared:{Segment(token)}")
+        return _arm((yield from await_until(shared, _Ack, deadline=deadline)))
+
+    def wf(_run_id: str):
+        ((answer,),) = yield from gather([lambda: gather([waits])])
+        return {"answer": answer}
+
+    task = _start(backend, token, wf, "deep")
+    _parks(backend, task)
+    clock.advance_to(deadline + A_SECOND)
+    snap = _drain_past_reparks(backend, clock, task)
+    assert snap is not None
+    assert (snap.state, snap.result) == ("completed", {"answer": "expired"}), snap
+
+
+class _EmitsAfterItsPeek:
+    """A ctx whose peek for one event name emits that event just after the peek misses it: the
+    sibling's event landing between the round and the barrier, staged by name rather than by
+    whichever branch thread peeks first."""
+
+    def __init__(self, ctx: Any, watched: Key, emit: Callable[[], None], fired: list[bool]):
+        self._ctx, self._watched, self._emit, self._fired = ctx, watched, emit, fired
+
+    def peek_event(self, name: Key) -> tuple[bool, Any]:
+        found = self._ctx.peek_event(name)
+        if name.stored() == self._watched.stored() and not self._fired:
+            self._fired.append(True)
+            self._emit()
+        return found
+
+    def __getattr__(self, attr: str) -> Any:
+        return getattr(self._ctx, attr)
+
+
+def test_a_deadline_wake_survives_a_siblings_next_park_on_both_engines(held_backend):
+    """A run holds one wake. The barrier re-arms first the wait whose deadline woke the claim, so a
+    sibling reaching its next wait cannot park over that wake and leave a late event to answer it.
+
+    Branch 0 waits on an event and then waits with a deadline; branch 1 waits once, with a
+    deadline soon. Branch 0's event lands between the round and the barrier, so the barrier
+    settles it and arms branch 1's deadline. That deadline passes and its event lands late; on
+    the timer's claim branch 0 reaches its second wait first. The reference answers branch 1
+    `Expired`, since its timer woke the claim."""
+    backend, clock = held_backend
+    token = _fresh_token()
+    first = compose_key(t"first:{Segment(token)}")
+    then = compose_key(t"then:{Segment(token)}")
+    timed = compose_key(t"timed:{Segment(token)}")
+    soon, later = clock.at + timedelta(seconds=1), clock.at + timedelta(hours=1)
+
+    def twice():
+        yield from await_event(first, _Ack)
+        return _arm((yield from await_until(then, _Ack, deadline=later)))
+
+    def once():
+        return _arm((yield from await_until(timed, _Ack, deadline=soon)))
+
+    def wf(_run_id: str):
+        return (yield from gather([twice, once]))
+
+    box: list[Any] = []
+    fired: list[bool] = []
+    landed = first.prefixed(gather_prefix(0, 0))
+    backend.register(
+        f"bw-woke-{token}",
+        wf,
+        None,
+        Fault(),
+        (),
+        wrap=lambda ctx: _EmitsAfterItsPeek(
+            ctx, landed, lambda: backend.emit_event(box[0], landed, {"ok": True}), fired
+        ),
+    )
+    task = backend.spawn(f"bw-woke-{token}", f"run-woke-{token}")
+    box.append(task)
+    _parks(backend, task)
+    assert fired, "branch 0's event never landed between the round and the barrier"
+    clock.advance_to(soon + A_SECOND)
+    backend.emit_event(task, timed.prefixed(gather_prefix(0, 1)), {"ok": True})  # too late
+    snap = _drain_past_reparks(backend, clock, task)
+    assert snap is not None
+    assert snap.state in PARKED_STATES, snap
+    backend.emit_event(task, then.prefixed(gather_prefix(0, 0)), {"ok": True})
+    snap = _drain_past_reparks(backend, clock, task)
+    assert snap is not None
+    assert (snap.state, snap.result) == ("completed", ["arrived", "expired"]), snap
+
+
+def test_bounded_waits_on_one_event_repark_apart_within_one_attempt(held_backend):
+    """Each wait the barrier decides reparks under its own record's name, so the second wait on one
+    event does not find the first's repark stale and fall to `GatherWakeRace`, which would spend
+    the task's only attempt."""
+    backend, clock = held_backend
+    token = _fresh_token()
+    shared = compose_key(t"shared:{Segment(token)}")
+    deadline = clock.at + timedelta(hours=1)
+
+    def thrice():
+        answers = []
+        for _ in range(3):
+            answers.append(_arm((yield from await_until(shared, _Ack, deadline=deadline))))
+        return answers
+
+    def wf(_run_id: str):
+        return (yield from gather([thrice]))
+
+    backend.register(f"bw-thrice-{token}", wf, None, Fault(), ())
+    task = backend.spawn(f"bw-thrice-{token}", f"run-thrice-{token}", max_attempts=1)
+    backend.emit_event(task, shared.prefixed(gather_prefix(0, 0)), {"ok": True})
+    snap = _drain_past_reparks(backend, clock, task)
+    assert snap is not None
+    assert (snap.state, snap.result) == ("completed", [["arrived"] * 3]), snap
+
+
+@pytest.mark.parametrize("in_a_branch", [False, True], ids=["in the workflow", "in a branch"])
+def test_a_numbered_wait_name_answers_in_a_branch_as_outside(held_backend, in_a_branch):
+    """A wait whose name already carries an occurrence (a budget grant's) is placed once, by the
+    walk, inside a branch as outside."""
+    backend, clock = held_backend
+    token = _fresh_token()
+    numbered = budget_grant_name(f"run-{token}", 1).occurrence(2)
+    deadline = clock.at + timedelta(hours=1)
+
+    def wait():
+        outcome = yield from await_until(numbered, dict, deadline=deadline)
+        assert isinstance(outcome, Arrived), outcome
+        return outcome.payload
+
+    def wf(_run_id: str):
+        if in_a_branch:
+            (answer,) = yield from gather([wait])
+            return answer
+        return (yield from wait())
+
+    task = _start(backend, token, wf, "numbered")
+    emitted = numbered.prefixed(gather_prefix(0, 0)) if in_a_branch else numbered
+    backend.emit_event(task, emitted, ruled({"n": 7}))
+    snap = _drain_past_reparks(backend, clock, task)
+    assert snap is not None
+    assert (snap.state, snap.result) == ("completed", {"n": 7}), snap
+
+
+def test_a_task_on_the_raw_sdk_ctx_reparks_on_absurd(held_backend):
+    """A task body that hands the SDK's own ctx to the handler gets `repark` from the adapter, as
+    the conformance harness's `ConcurrentAbsurdCtx` does, so its one attempt is not spent."""
+    backend, clock = held_backend
+    if backend.name != "postgres":
+        pytest.skip("the raw SDK ctx is Absurd's")
+    token = _fresh_token()
+    shared = compose_key(t"shared:{Segment(token)}")
+    deadline = clock.at + timedelta(hours=1)
+
+    def branch():
+        return _arm((yield from await_until(shared, _Ack, deadline=deadline)))
+
+    def wf():
+        return (yield from gather([branch]))
+
+    @backend.engine.register_task(f"raw-{token}", default_max_attempts=1)
+    def body(_params, ctx):
+        return DurableHandler(ctx, CountingDomain()).run(wf)
+
+    task = backend.spawn(f"raw-{token}", f"run-raw-{token}")
+    backend.emit_event(task, shared.prefixed(gather_prefix(0, 0)), {"ok": True})
+    snap = _drain_past_reparks(backend, clock, task)
+    assert snap is not None
+    assert (snap.state, snap.result) == ("completed", ["arrived"]), snap
+
+
+@pytest.mark.parametrize("legacy", ["external:unmatched", "Legacy Approval / 123"])
+def test_a_raw_sdk_wake_no_branch_waits_on_leaves_the_gather_alone(held_backend, legacy):
+    """A task's own SDK wait can leave the run's wake naming an event no branch waits on, under a
+    name that need not parse as a `Key`. The barrier compares spellings, so such a wake orders
+    nothing and fails nothing."""
+    backend, clock = held_backend
+    if backend.name != "postgres":
+        pytest.skip("the raw SDK ctx is Absurd's")
+    token = _fresh_token()
+    inside = compose_key(t"inside:{Segment(token)}")
+    deadline = clock.at + timedelta(hours=1)
+
+    def branch():
+        return _arm((yield from await_until(inside, _Ack, deadline=deadline)))
+
+    def wf():
+        return (yield from gather([branch]))
+
+    @backend.engine.register_task(f"mixed-{token}", default_max_attempts=1)
+    def body(_params, ctx):
+        started = ctx.begin_step("legacy-started")
+        if not started.done:
+            ctx.complete_step(started, True)
+            ctx.await_event(legacy, timeout=1)
+        return DurableHandler(ctx, CountingDomain()).run(wf)
+
+    task = backend.spawn(f"mixed-{token}", f"run-mixed-{token}")
+    _parks(backend, task)
+    backend.emit_event(task, inside.prefixed(gather_prefix(0, 0)), {"ok": True})
+    clock.advance(timedelta(seconds=2))
+    snap = _drain_past_reparks(backend, clock, task)
+    assert snap is not None
+    assert (snap.state, snap.result) == ("completed", ["arrived"]), snap
+
+
 def test_a_history_that_raises_joins_the_offenders_rather_than_ending_the_table(held_backend):
     """The driver's promise, asked directly: one bad cell must not hide the cells after it."""
 
@@ -2596,20 +2894,31 @@ def test_a_history_that_raises_joins_the_offenders_rather_than_ending_the_table(
     assert "unmeasurable: ValueError" in _reached(backend, clock, raises)
 
 
-def test_every_history_in_the_bounded_wait_table_answers_alike_on_both_engines(held_backend):
+@pytest.mark.parametrize("in_a_branch", [False, True], ids=["in the workflow", "in a branch"])
+def test_every_history_in_the_bounded_wait_table_answers_alike_on_both_engines(
+    held_backend, in_a_branch
+):
     """The whole table, as ONE assertion, so a cell is a row here rather than a gap.
 
     Each history is run and its answer collected; the offenders are what is asserted empty. A
     per-history test reports the first divergence and hides the rest, and a defect in a history
     nobody listed reports nothing at all. The second is why this exists: such defects surface one
     cell at a time.
+
+    Run again with every wait inside a gather branch, where a wait cannot suspend mid-round. A
+    branch reads its recorded answer or parks; only the barrier calls the engine's bounded wait.
+    The answers are the same.
     """
     backend, clock = held_backend
-    offenders = [
-        (history, expected, answered)
-        for history, expected, run in BOUNDED_WAIT_TABLE
-        if (answered := _reached(backend, clock, run)) != expected
-    ]
+    placed = IN_A_BRANCH.set(in_a_branch)
+    try:
+        offenders = [
+            (history, expected, answered)
+            for history, expected, run in BOUNDED_WAIT_TABLE
+            if (answered := _reached(backend, clock, run)) != expected
+        ]
+    finally:
+        IN_A_BRANCH.reset(placed)
     assert offenders == [], f"{len(offenders)} of {len(BOUNDED_WAIT_TABLE)} histories: {offenders}"
 
 
@@ -2926,11 +3235,12 @@ MACHINE_CALLS = [
     "run_suite",
     "run_suite",
 ]
-MACHINE_OPS = 10
-"""Ctx-op touches on a clean run — 6 worker steps + the postamble's artifact, predicate and two
-ledger appends. Discovered from the reference case below, not assumed; it is the bound the crash
-sweep loops over, and `test_the_coding_machine_runs_the_same_on_both_engines` re-derives it every
-run so a walk that grows an op cannot leave the sweep quietly covering a prefix."""
+MACHINE_OPS = 11
+"""Ctx-op touches on a clean run — the governance record + 6 worker steps + the postamble's
+artifact, predicate and two ledger appends. Discovered from the reference case below, not
+assumed; it is the bound the crash sweep loops over, and
+`test_the_coding_machine_runs_the_same_on_both_engines` re-derives it every run so a walk that
+grows an op cannot leave the sweep quietly covering a prefix."""
 
 
 def _run_machine(backend, crash_at=None, domain=None):
@@ -2968,9 +3278,10 @@ def test_the_coding_machine_runs_the_same_on_both_engines(backend):
     assert backend.ledger_kinds(run_id) == ["machine-committed", "machine-finished"]
 
     # The KEYS, because everything above is checkpoint-blind: with the `d:` frame deleted, every
-    # assertion above still passes, across the full k=1..10 crash sweep, on both engines.
+    # assertion above still passes, across the full k=1..11 crash sweep, on both engines.
     # An outcome cannot tell a walk that framed its ops from one that did not; the tape can.
     assert backend.checkpoint_keys(task_id) == [
+        "governed",
         "d:0;state:test;step;tool:run_suite",
         "d:1;state:draft;step;tool:read_file",
         "d:1;state:draft;step;tool:apply_fix",
@@ -3114,11 +3425,11 @@ rebuilt from the wrong visit agrees on the type and disagrees here.
 See `RULING_SAW` for the scope these two share, and for why the stamp is a function of the visit
 rather than of a call counter."""
 
-RULING_OPS = 14
-"""Ctx-op touches on a clean run: WORK 2 (gate + its judge's row) + REVIEW 1 + RULE 2, twice around
-the BREACH back edge, + 4 postamble. Discovered from the reference case below, not assumed; it is
-the bound the crash sweep loops over, and the reference case re-derives it every run so a walk that
-grows an op cannot leave the sweep quietly covering a prefix."""
+RULING_OPS = 15
+"""Ctx-op touches on a clean run: the governance record + WORK 2 (gate + its judge's row) + REVIEW
+1 + RULE 2, twice around the BREACH back edge, + 4 postamble. Discovered from the reference case
+below, not assumed; it is the bound the crash sweep loops over, and the reference case re-derives
+it every run so a walk that grows an op cannot leave the sweep quietly covering a prefix."""
 
 
 def _run_ruling(backend, crash_at=None):
@@ -3244,6 +3555,7 @@ def test_a_judges_ledger_op_is_framed_by_its_own_state_on_both_engines(backend):
     # because both sides moved together. Only the SQLite witness, which spells its bytes, reddened.
     # So: spell what the fixture mints, compose what production mints.
     assert backend.checkpoint_keys(task_id) == [
+        "governed",
         "d:0;state:work;step;tool:gate",
         f"d:0;state:work;ledger;note:{run_id},work,0",
         "d:1;state:review;step;tool:gate",
@@ -3315,10 +3627,11 @@ def test_the_ruling_machine_survives_a_crash_at_every_op(backend):
 PARKING_PATH = ["work", "review", "rule", "work", "review"]
 PARKING_KINDS = ["noted", "ruled", "noted", "machine-committed", "machine-parked"]
 PARKING_ARTIFACT = "application/json,sha256-aa3c7c10996e12f3"
-PARKING_OPS = 11
-"""Three fewer than the finishing walk: the budget stops it before the second RULE's two ops, and
-the exhausted visit itself mints none — `_visit` returns `Exhausted` without consulting the state.
-Re-derived by the reference case below, as `RULING_OPS` is."""
+PARKING_OPS = 12
+"""Three fewer than the finishing walk (both begin with the governance record): the budget stops
+it before the second RULE's two ops, and the exhausted visit itself mints none — `_visit` returns
+`Exhausted` without consulting the state. Re-derived by the reference case below, as
+`RULING_OPS` is."""
 
 
 def _run_parking(backend, crash_at=None):

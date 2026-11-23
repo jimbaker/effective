@@ -8,22 +8,18 @@ from uuid import uuid4
 import pytest
 from _conformance import Fault, FaultPosition, at_every_op
 from _durable import IMMEDIATE_RETRY, absurd, pg_ready
-from _gate import at_spend
 from _spawning import absurd_spawner
 from pydantic import BaseModel
 
 from effective.api import Effect
-from effective.budget import MeasuredBudget
-from effective.budget import as_policy as budget_policy
 from effective.cancel import Cancelled
 from effective.channels import Field, Gated, Prompt, render
-from effective.cost import MeteredInterpreter
+from effective.cost import MeteredInterpreter, Usage
 from effective.domain import SPAWN_TOOL, AskLLM, CallTool, DomainOp
-from effective.govern import BudgetRefused, ChildRefused, Proceed, govern
+from effective.govern import BudgetRefused, ChildRefused
 from effective.handlers.durable import DurableHandler
 from effective.interpreters.tools import _adapt_ctx, make_tool_runner, spawn_tool
 from effective.keys import Run, compose_key
-from effective.ops import Step
 from effective.react import (
     AssistantTurn,
     Escaped,
@@ -111,17 +107,19 @@ def budgeted(run_id: str) -> Effect[dict[str, Any]]:
         return {"budget": refused.reason}
 
 
-def run_citing(backend, workflow, domain, fault: Fault, layers=()):
+def run_citing(backend, workflow, domain, fault: Fault, layers=(), **budget: Any):
+    """`workflow` over `domain`, under `layers` and any measured `budget` the backend takes."""
     run_id = f"t{uuid4().hex}"
     name = compose_key(t"typed-loop:{Run(run_id)}").stored()
-    backend.register(name, workflow, domain, fault, list(layers))
+    backend.register(name, workflow, domain, fault, list(layers), **budget)
     return backend.run_until_result(backend.spawn(name, run_id, max_attempts=50))
 
 
 ANSWERED = {"answer": {"answer": "a", "citation": 1}, "repairs": [None, CITE, None]}
 
-CITING_OPS = {FaultPosition.BEFORE_OP: 4, FaultPosition.AFTER_THUNK: 4}
-"""A search decide, the search, the refused answer and its repair: four ops."""
+CITING_OPS = {FaultPosition.BEFORE_OP: 5, FaultPosition.AFTER_THUNK: 5}
+"""The run's governance record, a search decide, the search, the refused answer and its repair:
+five ops."""
 
 
 def test_a_repaired_run_answers_on_both_engines(backend):
@@ -155,20 +153,13 @@ def test_a_cancel_on_the_repairs_own_decide_escapes_on_both_engines(backend):
 
 
 def test_a_budget_refusal_during_a_repair_stays_a_refusal_on_both_engines(backend):
-    over = at_spend(
-        0.01, budget_policy(MeasuredBudget(overall=0.005, run_id="r", on_exhaust="fail"))
-    )
-
-    def the_repair(op, state):
-        match op:
-            case Step(op=AskLLM(messages=messages)) if REFUSED in messages[-1]["content"]:
-                return over(op, state)
-            case _:
-                return Proceed()
-
-    layers = [govern(the_repair, gate="spend", run_id="r")]
+    """Each ask costs $1 under a $1.50 ceiling: the search and the refused answer run, and the
+    repair, the third ask, is refused at $2."""
     domain = Citing()
-    snap = run_citing(backend, budgeted, domain, Fault(), layers)
+    metered = MeteredInterpreter(
+        llm=lambda op: (domain.run(op), Usage(cost=1.0)), tools=domain.run
+    )
+    snap = run_citing(backend, budgeted, metered, Fault(), budget_limit=1.5, on_exhaust="fail")
     assert snap.state == "completed", snap
     assert set(snap.result) == {"budget"}
     assert domain.asked == ["search", "bad"]
@@ -199,7 +190,7 @@ def test_a_spawned_child_that_exhausts_its_repairs_is_joined_as_a_refusal_with_i
         @app.register_task(cname)
         def child(params, ctx):
             ctx = _adapt_ctx(ctx)
-            handler = DurableHandler(ctx, Miscites(), params=params)
+            handler = DurableHandler(ctx, Miscites())
 
             def cites() -> Effect[GenerateAnswer]:
                 return unwrap((yield from run_agent("cite", answer=cited_answer, tools=[SEARCH])))

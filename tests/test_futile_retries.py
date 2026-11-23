@@ -43,7 +43,7 @@ from effective.api import (
 from effective.bridge_absurd import read_absurd_task
 from effective.checkpoints import read_sqlite_conn
 from effective.combinators import Again, Chain, Done, Turn, respawn
-from effective.cost import MeteredInterpreter, Usage, marked
+from effective.cost import MeteredInterpreter, Usage, admitted
 from effective.domain import SPAWN_TOOL, CallTool
 from effective.engines import TaskState
 from effective.engines.absurd import (
@@ -372,14 +372,16 @@ def test_a_store_error_raising_an_instance_a_thunk_raised_before_is_a_store_read
         return {"ok": True}
 
     class Busy:
-        """A store whose second step raises the instance the domain raised first."""
+        """A store whose second attempt's step raises the instance the domain raised first: its
+        fourth call: the governance record and the step of the first attempt, then the second's
+        governance record."""
 
         def __init__(self, ctx: Any) -> None:
             self._ctx = ctx
 
         def step(self, name: Key, thunk: Callable[[], Any], /) -> Any:
             store_calls.append(name.stored())
-            if len(store_calls) == 2:
+            if len(store_calls) == 4:
                 raise error
             return self._ctx.step(name, thunk)
 
@@ -679,7 +681,7 @@ def test_a_failed_attempt_leaves_only_its_ops_on_the_record(engine):
                 every = read_absurd_task(conn, task_id, queue=engine.queue, exclude=())
         case _:
             every = read_sqlite_conn(engine.conn, task_id, exclude=())
-    assert [c.key.display() for c in every] == ["step;tool:flaky"]
+    assert [c.key.display() for c in every] == ["governed", "step;tool:flaky"]
 
 
 @pytest.mark.parametrize(
@@ -708,7 +710,11 @@ def test_an_absurd_code_error_fails_when_it_repeats_unless_its_retry_waits(
 
     engine.register_task("case")(body)
     spawned = engine.app.spawn(
-        "case", marked({}), max_attempts=5, retry_strategy=strategy, queue=engine.queue
+        "case",
+        admitted({}, root=None),
+        max_attempts=5,
+        retry_strategy=strategy,
+        queue=engine.queue,
     )
     snapshot = engine.run_until_result(UUID(str(spawned["task_id"])))
     assert snapshot is not None
@@ -1126,7 +1132,7 @@ def test_a_respawn_whose_enqueue_fails_fresh_keeps_its_retries(backend):
         chain = Chain(
             task=chain_task, state=carried.state, run_id=run, generation=carried.generation
         )
-        return DurableHandler(ctx, domain, params=params).run(lambda: respawn(step, chain))
+        return DurableHandler(ctx, domain).run(lambda: respawn(step, chain))
 
     backend.register_body(chain_task, body)
     snapshot = backend.run_until_result(backend.spawn(chain_task, "r-chain", max_attempts=5))

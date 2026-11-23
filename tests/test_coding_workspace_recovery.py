@@ -160,4 +160,4 @@ def test_a_seed_with_no_bytes_to_store_fails_alike_on_both_engines(backend, seed
     assert snap.state == "failed", snap
     assert backend.failure_kind(snap) == "CompositionRefused"
     assert backend.task_attempts(task) == 1
-    assert backend.checkpoint_keys(task) == []
+    assert backend.checkpoint_keys(task) == ["governed"]  # the run's record, and no op

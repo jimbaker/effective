@@ -8,15 +8,13 @@ from uuid import uuid4
 
 import pytest
 from _conformance import Fault, FaultPosition, at_every_op
-from _gate import at_spend
 
 from effective import Allow, Deny, cascade, rules
 from effective.api import Effect, qualified_event_name, scoped
-from effective.budget import MeasuredBudget
-from effective.budget import as_policy as budget_policy
 from effective.compose import ASK_HUMAN, Interrupted, make_act, tool_interrupt
+from effective.cost import MeteredInterpreter, Usage
 from effective.domain import INTERRUPT_TOOL, AskLLM, CallTool, DomainOp
-from effective.govern import BudgetRefused, Proceed, Refused, govern, routable
+from effective.govern import BudgetRefused, Refused, routable
 from effective.keys import Index, Run, compose_key
 from effective.ops import Step
 from effective.react import (
@@ -101,11 +99,18 @@ def routed_past_a_refusing_decide(run_id: str) -> Effect[dict[str, Any]]:
     return {"not": "caught"}
 
 
-def run_routed(backend, workflow, layers):
+def run_routed(backend, workflow, layers, *, metered: bool = False, **budget: Any):
+    """`workflow` over a `RoutingDomain`, under `layers` and any measured `budget` the backend
+    takes; `metered` charges $1 a model call."""
     run_id = str(uuid4())
     name = compose_key(t"routed-turns:{Run(run_id)}").stored()
     domain = RoutingDomain()
-    backend.register(name, workflow, domain, Fault(), layers)
+    interpreter = (
+        MeteredInterpreter(llm=lambda op: (domain.run(op), Usage(cost=1.0)), tools=domain.run)
+        if metered
+        else domain
+    )
+    backend.register(name, workflow, interpreter, Fault(), layers, **budget)
     snap = backend.run_until_result(backend.spawn(name, run_id, max_attempts=1))
     return snap, domain
 
@@ -128,21 +133,14 @@ def test_a_denied_decide_reaches_the_caller_on_both_engines(backend):
 
 
 def test_a_budget_refusal_reaches_the_caller_on_both_engines(backend):
-    over = at_spend(
-        0.01, budget_policy(MeasuredBudget(overall=0.005, run_id="r", on_exhaust="fail"))
+    """$1 a model call under a $0.50 ceiling: the first turn runs its tool, and the second turn's
+    model call is refused."""
+    snap, domain = run_routed(
+        backend, routed, [], metered=True, budget_limit=0.5, on_exhaust="fail"
     )
-
-    def tools_only(op, state):
-        match op:
-            case Step(op=CallTool()):
-                return over(op, state)
-            case _:
-                return Proceed()
-
-    snap, domain = run_routed(backend, routed, [govern(tools_only, gate="spend", run_id="r")])
     assert snap.state == "completed", snap
     assert set(snap.result) == {"budget"}, snap.result
-    assert domain.tools == []
+    assert domain.tools == ["danger"]
 
 
 def test_a_decide_that_raises_refused_reaches_the_caller_on_both_engines(backend):
@@ -235,9 +233,9 @@ MIXED = {
     "obs": ["[interrupted] stop", "found", "ship it", None],
 }
 
-MIXED_OPS = {FaultPosition.BEFORE_OP: 28, FaultPosition.AFTER_THUNK: 15}
+MIXED_OPS = {FaultPosition.BEFORE_OP: 30, FaultPosition.AFTER_THUNK: 16}
 """Where a crash can land in the mixed run, counted across its incarnations: before any op, or
-after a step's thunk."""
+after a step's thunk. Each of the two incarnations touches the governance record first."""
 
 
 @pytest.mark.parametrize("position", [FaultPosition.BEFORE_OP, FaultPosition.AFTER_THUNK])

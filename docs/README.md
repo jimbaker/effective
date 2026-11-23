@@ -7,6 +7,7 @@ The two directories split by kind, and both are held to that contract.
 | directory | holds | shape |
 |---|---|---|
 | `docs/` | deliverables a reader works through: the first workflow, the concepts tour, the design note, the repertoire axis | long documents with numbered sections |
+| `docs/CHANGELOG.md` | what a caller must change, release by release | one section per release, newest first; its subject is the change, so it is the one dated document |
 | `docs/adr/` | the architecture decision records: one decision each, its context, the alternatives, and what is built | cited by number, indexed in `wiki/index.md` |
 | `wiki/` | the arguments behind the design, one concept a page, interlinked by relative markdown links | short pages, rewritten in place when the truth changes |
 

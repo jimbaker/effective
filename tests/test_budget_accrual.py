@@ -15,6 +15,7 @@ from _steps import placed_step
 from effective.api import ask_llm, gather
 from effective.budget import MeasuredBudget, budget_grant_name
 from effective.cost import (
+    FEATURES_PARAM,
     FORMAT_PARAM,
     NEWEST_FORMAT,
     MeteredInterpreter,
@@ -178,7 +179,18 @@ def test_params_without_the_formats_key_are_refused(params):
 def test_params_are_marked_once_with_the_newest_format():
     params = marked({"run_id": "r"})
     assert (params, RecordedFormat.from_params(params), marked(params)) == (
-        {"run_id": "r", FORMAT_PARAM: NEWEST_FORMAT.value},
+        {
+            "run_id": "r",
+            FORMAT_PARAM: NEWEST_FORMAT.value,
+            FEATURES_PARAM: {
+                "budget.shares": True,
+                "governance.recorded": True,
+                "governance.root": True,
+                "governance.pending_asks": True,
+                "governance.revocation": True,
+                "governance.routed_answers": True,
+            },
+        },
         NEWEST_FORMAT,
         params,
     )

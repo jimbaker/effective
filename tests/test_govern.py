@@ -1,11 +1,11 @@
-"""`govern` — the control gate: the council fold, the single merged park, the two adapters.
+"""`govern` — the control gate: the council fold, the single fused park, the two adapters.
 
 Infra-free: the gate is driven directly through `drive_through` (the same instrument
 `test_permission.py` uses), with a hand-driven generator where a park's suspend/resume has to be
 observed op by op. The durable park — worker-death, resume, exactly-once — is the Quint model's
 half (`formal/quint/govern_park.qnt`) plus `test_govern_durable.py` on the pg-test container.
 
-The load-bearing case here is **merged-park**: two heterogeneous policies (a dollars accumulator
+The central case here is the **fused park**: two heterogeneous policies (a run-scoped accumulator
 and an approval classifier) blocking the same op must produce ONE `AwaitEvent` carrying BOTH
 asks, and ONE resolution must answer both. Two sequential parks would price two unrelated
 questions and make a human answer twice for one decision.
@@ -15,12 +15,11 @@ from functools import partial
 from typing import Any
 
 import pytest
-from _gate import at_spend
+from _gate import grants_once_for_the_run
 from _steps import called_step, placed_step
 
 from effective import permission
-from effective.budget import Grant, MeasuredBudget
-from effective.budget import as_policy as budget_policy
+from effective.cost import BEFORE, RELEASE, holding
 from effective.govern import (
     ANOTHER_EFFECT,
     Ask,
@@ -246,8 +245,30 @@ def test_a_park_yields_exactly_one_await_then_re_asks_with_the_answer():
     assert seen[1].answers["p"] == ("yes",)
 
 
+MAX_PASSES = 3
+"""The `max_passes` the bound's tests give a gate."""
+
+
+def test_a_gate_that_settles_on_its_last_allowed_ruling_proceeds():
+    """The bound counts rulings asked for: one that settles the gate on the last of them counts,
+    as `govern_park.qnt` checks a settled gate before its bound."""
+
+    def settles_on_the_last(op, state):
+        return Proceed() if state.pass_n == MAX_PASSES else park(Ask("p", "?"))
+
+    gate = govern(settles_on_the_last, gate="g", run_id=RUN, max_passes=MAX_PASSES)
+    generator = gate(OP)
+    sent, parks = generator.send(None), []
+    for _ in range(MAX_PASSES + 1):
+        if sent is OP:
+            break
+        parks.append(sent)
+        sent = generator.send(Resolution(answers={"p": "not yet"}))
+    assert (sent, len(parks)) == (OP, MAX_PASSES)
+
+
 def test_a_gate_that_never_settles_refuses_rather_than_parking_forever():
-    gate = govern(_always(park(Ask("p", "?"))), gate="g", run_id=RUN, max_passes=3)
+    gate = govern(_always(park(Ask("p", "?"))), gate="g", run_id=RUN, max_passes=MAX_PASSES)
     generator = gate(OP)
     parks = [generator.send(None)]
 
@@ -255,10 +276,11 @@ def test_a_gate_that_never_settles_refuses_rather_than_parking_forever():
         while True:
             parks.append(generator.send(Resolution()))
 
-    with pytest.raises(Refused, match="did not settle after 3"):
+    with pytest.raises(Refused, match=f"did not settle after {MAX_PASSES}"):
         _keep_answering()
+    # One park per ruling the gate may absorb, as `govern_park.qnt` refuses at `maxPasses`.
     assert all(isinstance(op, AwaitEvent) for op in parks)
-    assert len(parks) == 4  # max_passes resolutions absorbed, plus the initial park
+    assert len(parks) == MAX_PASSES
 
 
 def test_announce_puts_the_fused_ask_in_the_recorded_stream_before_suspending():
@@ -323,19 +345,25 @@ BOUND, OTHER = Segment("sha256-0000000000000001"), Segment("sha256-0000000000000
 BINDING, UNBINDING = Ask("p", "approve?", binds=BOUND), Ask("p", "approve?")
 
 RULINGS = {
-    "the-bound-effect": (BINDING, {"p": {"effect": BOUND}}, True),
-    "another-effect": (BINDING, {"p": {"effect": OTHER}}, False),
-    "no-effect": (BINDING, {"p": {"decision": "approve"}}, False),
-    "no-answer": (BINDING, {}, False),
-    "an-ask-binding-nothing": (UNBINDING, {"p": {"effect": OTHER}}, True),
+    "the-bound-effect": (BINDING, {"p": {"effect": BOUND}}, RELEASE, "reaches"),
+    "another-effect": (BINDING, {"p": {"effect": OTHER}}, RELEASE, "refused"),
+    "no-effect": (BINDING, {"p": {"decision": "approve"}}, RELEASE, "refused"),
+    "no-answer": (BINDING, {}, RELEASE, "waits"),
+    "no-answer-before-pending-asks": (BINDING, {}, BEFORE, "refused"),
+    "an-ask-binding-nothing": (UNBINDING, {"p": {"effect": OTHER}}, RELEASE, "reaches"),
 }
-"""A ruling on an ask, and whether it reaches the policy that asked."""
+"""A ruling on an ask under a run's features, and whether it reaches the policy that asked, is
+refused, or leaves the ask waiting for its own ruler."""
 
 
-@pytest.mark.parametrize(("ask", "answer", "reaches"), RULINGS.values(), ids=RULINGS.keys())
-def test_a_ruling_reaches_its_policy_only_naming_the_effect_its_ask_binds(ask, answer, reaches):
-    """A ruling on another effect, or none, is refused before the gate records who ruled and
-    before the policy reads it."""
+@pytest.mark.parametrize(
+    ("ask", "answer", "features", "ends"), RULINGS.values(), ids=RULINGS.keys()
+)
+def test_a_ruling_reaches_its_policy_only_naming_the_effect_its_ask_binds(
+    ask, answer, features, ends
+):
+    """A ruling on another effect is refused before the gate records who ruled and before the
+    policy reads it. A ruling that leaves an ask unanswered parks it again, for its own ruler."""
     read, recorded = [], []
 
     def policy(op, state):
@@ -350,18 +378,27 @@ def test_a_ruling_reaches_its_policy_only_naming_the_effect_its_ask_binds(ask, a
         recorded.append(by)
         return AppendLedgerRow(row=LedgerRow(event_id=Key.parse("ruled"), kind="ruled"))
 
-    generator = govern(policy, gate="g", run_id=RUN, ruled=ruled)(OP)
-    assert isinstance(generator.send(None), AwaitEvent)
-    ruling = AuthorityRuling(by=Segment("ann"), answer=answer)
-    if reaches:
-        assert isinstance(generator.send(ruling), AppendLedgerRow)
-        assert generator.send(None) == OP
-        assert (read, recorded) == ([answer["p"]], ["ann"])
-    else:
-        with pytest.raises(Unbound) as refused:
-            generator.send(ruling)
-        assert refused.value.refusals == (Refusal("p", ANOTHER_EFFECT, Segment("ann")),)
-        assert (read, recorded) == ([], [])
+    with holding(features):
+        generator = govern(policy, gate="g", run_id=RUN, ruled=ruled)(OP)
+        first = generator.send(None)
+        ruling = AuthorityRuling(by=Segment("ann"), answer=answer)
+        match ends:
+            case "reaches":
+                assert isinstance(generator.send(ruling), AppendLedgerRow)
+                assert generator.send(None) == OP
+                assert (read, recorded) == ([answer["p"]], ["ann"])
+            case "waits":
+                assert isinstance(generator.send(ruling), AppendLedgerRow)
+                match first, generator.send(None):
+                    case AwaitEvent(name=asked), AwaitEvent(name=again):
+                        assert (again != asked, read, recorded) == (True, [], ["ann"])
+                    case unexpected:
+                        pytest.fail(f"parked again: {unexpected}")
+            case "refused":
+                with pytest.raises(Unbound) as refused:
+                    generator.send(ruling)
+                assert refused.value.refusals == (Refusal("p", ANOTHER_EFFECT, Segment("ann")),)
+                assert (read, recorded) == ([], [])
 
 
 @pytest.mark.parametrize(
@@ -385,15 +422,14 @@ def test_a_policy_reads_where_the_gated_op_runs(placed):
     assert seen == [None if placed is None else Key.parse(placed)]
 
 
-# --- merged park: the reason `govern` exists ----------------------------------------------
+# --- fused park: the reason `govern` exists -----------------------------------------------
 
 
 def test_two_heterogeneous_policies_fuse_into_ONE_park_answered_ONCE():
-    """A dollars accumulator and an approval classifier both block the same op. One
+    """A run-scoped accumulator and an approval classifier both block the same op. One
     `AwaitEvent`, both asks in it, one resolution settling both."""
-    budget = MeasuredBudget(overall=0.005, run_id=RUN, on_exhaust="park")
     gate = govern(
-        at_spend(0.010, budget_policy(budget)),  # over the $0.005 ceiling until a grant lands
+        grants_once_for_the_run,
         permission.as_policy([permission.rules(lambda op: Escalate())]),
         gate="spend",
         run_id=RUN,
@@ -407,7 +443,7 @@ def test_two_heterogeneous_policies_fuse_into_ONE_park_answered_ONCE():
     forwarded = generator.send(
         Resolution(
             answers={
-                "budget": Grant(add_dollars=0.010),
+                "budget": {"add_dollars": 0.010},
                 "permission": {"decision": "approve"},
             }
         )
@@ -424,18 +460,16 @@ def test_the_fused_prompt_shows_the_operator_the_whole_bundle():
 
 
 def test_one_policy_refusing_blocks_the_other_policys_park():
-    """Merged-park is conjunctive, not a race: an approved op with an exhausted, fail-mode
-    budget is still refused — and the human is never asked."""
-    budget = MeasuredBudget(overall=0.005, run_id=RUN, on_exhaust="fail")
+    """A fused park is conjunctive, not a race: an op one policy would park for approval is still
+    refused when another refuses it — and the human is never asked."""
     gate = govern(
-        at_spend(0.010, budget_policy(budget)),
+        _always(refuse("over the ceiling", policy="budget")),
         permission.as_policy([permission.rules(lambda op: Escalate())]),
         gate="spend",
         run_id=RUN,
     )
-    with pytest.raises(BudgetRefused, match="measured budget exceeded") as ei:
+    with pytest.raises(Refused, match="over the ceiling"):
         drive_through([gate], OP, _base)
-    assert ei.value.exceeded == Exceeded(spent=0.010, ceiling=0.005)
 
 
 # --- the adapters ---------------------------------------------------------------------------
@@ -471,37 +505,6 @@ def test_permission_policy_reads_the_latest_answer_not_the_history():
     assert isinstance(policy(OP, state), Refuse)  # a non-approval settles as a refusal
     state = state.absorb(Resolution(answers={"permission": {"decision": "approve"}}))
     assert policy(OP, state) == Proceed()
-
-
-def test_budget_policy_accrues_the_whole_grant_history():
-    """The trip is defined over a LIST of grants — collapsing to the latest would lose it."""
-    budget = MeasuredBudget(overall=0.005, run_id=RUN, on_exhaust="park")
-    policy = at_spend(0.010, budget_policy(budget))
-    state = GateState(run_id=RUN, gate="g", op_key=called_step("x"))
-    assert isinstance(policy(OP, state), Park)
-    state = state.absorb(Resolution(answers={"budget": Grant(add_dollars=0.002)}))
-    assert isinstance(policy(OP, state), Park)  # $0.007 ceiling, still under $0.010 spend
-    state = state.absorb(Resolution(answers={"budget": Grant(add_dollars=0.004)}))
-    assert policy(OP, state) == Proceed()  # $0.011 > $0.010 — the accrual cleared it
-
-
-def test_budget_policy_accepts_the_shapes_an_operator_surface_sends():
-    budget = MeasuredBudget(overall=0.005, run_id=RUN, on_exhaust="park")
-    policy = at_spend(0.010, budget_policy(budget))
-    for answer in (Grant(add_dollars=0.01), {"add_dollars": 0.01}, 0.01):
-        state = GateState(run_id=RUN, gate="g", op_key=called_step("x")).absorb(
-            Resolution(answers={"budget": answer})
-        )
-        assert policy(OP, state) == Proceed()
-
-
-def test_a_stop_grant_refuses_through_the_policy():
-    budget = MeasuredBudget(overall=0.005, run_id=RUN, on_exhaust="park")
-    policy = at_spend(0.010, budget_policy(budget))
-    state = GateState(run_id=RUN, gate="g", op_key=called_step("x")).absorb(
-        Resolution(answers={"budget": Grant(stop=True)})
-    )
-    assert isinstance(policy(OP, state), Refuse)
 
 
 def test_a_refusal_keeps_the_budget_policys_exceeded_whatever_its_position():

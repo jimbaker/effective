@@ -306,7 +306,7 @@ def main(
     @app.register_task(TASK)
     def conversation(params: dict[str, Any], ctx: Any) -> Any:
         chain = Chain.from_params(params, task=TASK, schema=Conversation, initial=Conversation())
-        handler = DurableHandler(ctx, domain, ledger=None, params=params)
+        handler = DurableHandler(ctx, domain, ledger=None)
         return handler.run(lambda: smol(chain, guard=door, interrupt=tool_interrupt(EVERY_PHASE)))
 
     if not app.conn.execute("SELECT 1 FROM tasks WHERE name = ?", (TASK,)).fetchone():

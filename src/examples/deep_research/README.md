@@ -36,11 +36,15 @@ Every run, a tracked framework's, a crawl's and a reconciling run's included, wr
 `.deep_research/spans.jsonl` under its own id, and keeps its record in
 `.deep_research/records/RUN_ID/record.json` when it ends, completed or failed, unless writing it
 fails twice; then `run` says no record reads back, and the run's outcome stands. A task another
-command queued runs under the id it was queued with. `demo` and `replay` run in a temporary
+command queued runs under the id it was queued with, and in one attempt whatever it was queued
+with: a service's cap keeps no checkpoint, so a second attempt could find room where the first
+was refused. `demo` and `replay` run in a temporary
 directory and keep neither. Each record holds:
 
 - the task the run was queued under, and its settings;
 - why it stopped, or `failed` with the reason;
+- when a budget stopped it, which one refused (`refused`): a service's cap, as tokens spent of
+  its limit and its ledger, or the dollar `budget`;
 - how many of its cells settled, or `null` when it failed;
 - the cost on its spans, in dollars, against its `budget`, and the seconds from its first op to
   its last; a `claude -p` read that fails once it has reported its usage puts that cost on its
@@ -210,7 +214,8 @@ $ uv run deep-research demo --format json
       "support": null
     }
   ],
-  "stopped": "settled"
+  "stopped": "settled",
+  "refused": null
 }
 ```
 
@@ -237,10 +242,12 @@ A cell is settled when one value is quoted by at least two hosts and by more tha
 report is a projection of the evidence, written by code: `cells` holds each settled cell's value
 and sources, and `claims` every claim a reader proposed, with its quote and page, whether the
 quote is on the page (`located`), cited or not, and `stopped` says why the run stopped: `settled`,
-`steps`, `leads` or `budget`. `--format json` prints all three, as JSON.
+`steps`, `leads` or `budget`, and `refused` names the budget that stopped it, as the record does.
+`--format json` prints the whole report, as JSON.
 
-Each lead's search, pages and reading are recorded under the lead's own key, so a run that crashes
-and resumes under a different `pick` never hands one lead another's results.
+Each lead's search, pages and reading are recorded under the lead's own key, so a workflow that
+crashes and resumes under a different `pick` never hands one lead another's results. The command
+runs its workflow in one attempt, so it does not resume one.
 
 ## The run, from its tape
 

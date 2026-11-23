@@ -14,8 +14,9 @@ is a partial function of `(limit, meter, on_exhaust, grants)`, `on_exhaust="fail
 consulting grants, the awaited grant's trip index is a deterministic
 function of the inputs (so the durable park name `budget-grant:{run_id}:{trip}` re-derives on replay),
 and a positive grant advances the trip deterministically. The *concurrent* accrual under `gather` is a
-separate concern already proved confluent in `Budget.lean` (`operational_run_eq_executedB`); the trip
-is sequential-only (a branch handler holds no budget), so there is no interleaving to enumerate here.
+separate concern already proved confluent in `Budget.lean` (`operational_run_eq_executedB`). A branch
+checks its own spend against its share, which is fixed when the gather begins, so its refusals are
+the trip's on its own calls, with no interleaving to enumerate here; the gather's bound is below.
 
 Money is modeled as `ℕ` in abstract units (the Python uses dollars; the semantics are threshold +
 order, so `ℕ` suffices and keeps every check `decide`-able). The unit maps to the Python conformance
@@ -169,6 +170,40 @@ theorem run_bounded_by_limit_grants_and_one_call (limit granted cmax : ℕ) (cos
     slack that a sharper proof could remove. One call of cost `cmax` admitted at `ceiling - 1`. -/
 theorem run_overshoot_is_tight : runSpend 3 2 [5] = 7 := by decide
 
+/-! ## A gather's shares
+
+A gather or race of `n` branches gives each an equal share of the room its frame had left when it
+began (`govern.Share`), and each branch runs the trip above against its own spend and its share.
+In `ℕ` a share is a whole `s` with `n * s ≤ room`; the Python's shares are real (`A-money`). Each
+branch overshoots its share by at most one call, so the gather's spend is within the room plus one
+worst-case call per branch. The model is a flat gather whose branches make sequential calls. A
+nested gather splits a branch's share again, and each of its branches can take one call past its
+own share, so a structure overshoots by up to one call for every branch it holds, nested branches
+included: the deeper the fan-out, the wider the overshoot. That recursive bound is not proved
+here. -/
+
+/-- Each of `branches` runs under a share of `s`, so together they spend at most
+    `length * (s + cmax)`. -/
+theorem gather_bounded_by_shares (s cmax : ℕ) :
+    ∀ (branches : List (List ℕ)), (∀ b ∈ branches, ∀ c ∈ b, c ≤ cmax) →
+      (branches.map (runSpend s 0)).sum ≤ branches.length * (s + cmax)
+  | [], _ => by simp
+  | b :: bs, hb => by
+    have hone : runSpend s 0 b ≤ s + cmax :=
+      run_overshoot_bound s cmax 0 b (Nat.zero_le _) (hb b (List.mem_cons_self ..))
+    have hrest := gather_bounded_by_shares s cmax bs (fun x hx => hb x (List.mem_cons_of_mem _ hx))
+    rw [List.map_cons, List.sum_cons, List.length_cons, Nat.succ_mul, Nat.add_comm _ (s + cmax)]
+    exact Nat.add_le_add hone hrest
+
+/-- **The gather-level bound.** Shares that fit the room keep a gather's spend within the room
+    plus one worst-case call per branch. -/
+theorem gather_within_room_and_one_call_per_branch (room s cmax : ℕ) (branches : List (List ℕ))
+    (hs : branches.length * s ≤ room) (hc : ∀ b ∈ branches, ∀ c ∈ b, c ≤ cmax) :
+    (branches.map (runSpend s 0)).sum ≤ room + branches.length * cmax := by
+  have h := gather_bounded_by_shares s cmax branches hc
+  rw [Nat.mul_add] at h
+  exact Nat.le_trans h (Nat.add_le_add_right hs _)
+
 /-! ## Teeth (rung-1): a buggy variant that drifts, caught by `decide` -/
 
 /-- A grants-first divergence, modeled: consult grants FIRST and drop the fail-first check;
@@ -256,6 +291,8 @@ theorem conformance_vectors_hold :
 #print axioms run_overshoot_bound
 #print axioms run_bounded_by_limit_grants_and_one_call
 #print axioms run_overshoot_is_tight
+#print axioms gather_bounded_by_shares
+#print axioms gather_within_room_and_one_call_per_branch
 #print axioms enforceBad_diverges
 #print axioms conformance_vectors_hold
 

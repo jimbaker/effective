@@ -340,7 +340,7 @@ def test_an_engine_refuses_to_checkpoint_a_result_in_the_reserved_shape(backend)
         return (yield from call_tool("fetch", {}, dict))
 
     def body(params: dict[str, Any], ctx: Any) -> Any:
-        return DurableHandler(ctx, _Outside(), ledger=None, params=params).run(fetch)
+        return DurableHandler(ctx, _Outside(), ledger=None).run(fetch)
 
     backend.register_body(name, body)
     snap = backend.run_until_result(backend.spawn(name, run_id, max_attempts=3))
@@ -398,7 +398,7 @@ def _root(raised: Exception) -> Any:
     @app.register_task("root", default_max_attempts=1)
     def root(params, ctx):
         domain = MeteredInterpreter(llm=_unreachable, tools=make_tool_runner({}))
-        return run_child(ctx, params, DurableHandler(ctx, domain, params=params), program)
+        return run_child(ctx, params, DurableHandler(ctx, domain), program)
 
     snap = app.run_until_result(app.spawn("root", {}))
     app.close()

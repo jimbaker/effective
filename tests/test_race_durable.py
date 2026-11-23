@@ -15,7 +15,7 @@ it puts that loser's next admission after the flag without a timer.
 """
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -102,6 +102,9 @@ class _Settled:
 
     def recorded_format(self) -> RecordedFormat:
         return self._ctx.recorded_format()
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return self._ctx.recorded_params()
 
     def __init__(self, ctx: Any, settled: threading.Event) -> None:
         self._ctx, self._settled = ctx, settled

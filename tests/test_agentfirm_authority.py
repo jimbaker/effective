@@ -19,14 +19,16 @@ from effective.keys import Segment, Subject, compose_key
 from effective.ledgerread import sqlite_payloads
 from effective.ops import AppendLedgerRow, LedgerRow, ReadLedgerRow
 from effective.parked import answer
-from examples.agentfirm.mandate import (
+from effective.permission import (
     BEYOND_EVERY_MANDATE,
     BEYOND_THE_RULERS,
     NOT_APPROVED,
     PROPOSERS_RULING,
     UNNAMED_RULING,
+    announced,
+    bindings,
+    ruled,
 )
-from examples.agentfirm.resolve import announced, bindings, ruled
 from examples.agentfirm.sla.authority import (
     APPROVE_CREDIT,
     APPROVE_REFUND,

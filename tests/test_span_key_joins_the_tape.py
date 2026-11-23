@@ -57,7 +57,7 @@ def test_no_span_addresses_a_node_the_tape_does_not_have(backend):
     assert snap.state == "completed", snap
 
     tape = backend.checkpoint_keys(task_id)
-    assert tape == ["step;tool:a", "step;tool:a#2", "probe:1;step;tool:b"], tape
+    assert tape == ["governed", "step;tool:a", "step;tool:a#2", "probe:1;step;tool:b"], tape
 
     # NOT VACUOUS. A right-orphan set is empty over no spans and over all-`None` keys too, so the
     # assertion below means nothing until these two hold. The arc that built this file is the one

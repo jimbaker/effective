@@ -6,13 +6,14 @@ recovers transient failures on the live tail, never fires on replay, and preserv
 """
 
 import time
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
 
 from effective.api import step
 from effective.budget import MeasuredBudget
-from effective.cost import NEWEST_FORMAT, RecordedFormat, Usage, serve
+from effective.cost import NEWEST_FORMAT, RecordedFormat, Usage, admitted, serve
 from effective.domain import AskLLM
 from effective.fork import measured_drive
 from effective.keys import Key
@@ -166,6 +167,9 @@ class _NullCtx:
 
     def recorded_format(self) -> RecordedFormat:
         return NEWEST_FORMAT
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return admitted({}, root=None)
 
     def step(self, name: Key, thunk, /) -> Any:
         return thunk()

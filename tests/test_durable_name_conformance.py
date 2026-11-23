@@ -17,12 +17,14 @@ Role: conformance, one property on both engines.
 """
 
 import sqlite3
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from effective import Effect, append_ledger, call_tool, scoped, step, store_artifact
-from effective.cost import RecordedFormat, marked
+from effective.cost import RecordedFormat, admitted
 from effective.domain import CallTool
 from effective.keys import Key, Segment, compose_key
 from effective.keys.grammar import KeySyntaxError, parse, split_occurrence
@@ -143,6 +145,9 @@ def test_a_stack_of_wrappers_is_STILL_adapted() -> None:
         def recorded_format(self) -> RecordedFormat:
             return self._ctx.recorded_format()
 
+        def recorded_params(self) -> Mapping[str, Any]:
+            return self._ctx.recorded_params()
+
         def __init__(self, inner) -> None:
             self._ctx = inner
 
@@ -189,6 +194,42 @@ def _pg() -> bool:
     return pg_ready()
 
 
+class _DeclaredWrapper:
+    """One of ours, over the raw SDK ctx: the stack `_adapt_ctx` must walk.
+
+    It DECLARES the three protocol methods rather than leaning on `__getattr__`, and that is
+    not boilerplate: it is why `ty` cannot catch this class of defect. A wrapper that declares
+    them satisfies `TaskContext` structurally, so the type checker is satisfied while a raw SDK
+    ctx sits underneath receiving `Key`s. `FaultCtx`, the shared harness behind many of these
+    stacks, is shaped exactly this way. A double that cheated with `__getattr__` would be
+    REJECTED by `ty` and would therefore not reproduce the real hazard.
+    """
+
+    def recorded_format(self) -> RecordedFormat:
+        return self._ctx.recorded_format()
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return self._ctx.recorded_params()
+
+    def __init__(self, inner) -> None:
+        self._ctx = inner
+
+    def step(self, name, thunk, /):
+        return self._ctx.step(name, thunk)
+
+    def await_event(self, name, /):
+        return self._ctx.await_event(name)
+
+    def sleep_until(self, when, /, *, name=None):
+        return self._ctx.sleep_until(when, name=name)
+
+    def clock(self) -> float:
+        return self._ctx.clock()
+
+    def __getattr__(self, attr):
+        return getattr(self._ctx, attr)
+
+
 @pytest.mark.skipif(not _pg(), reason="no local Postgres with Absurd + ledger")
 def test_absurd_writes_only_names_that_are_in_the_language_THROUGH_A_WRAPPER_STACK() -> None:
     """The leg that catches an unadapted wrapper stack, which SQLite structurally cannot.
@@ -207,45 +248,15 @@ def test_absurd_writes_only_names_that_are_in_the_language_THROUGH_A_WRAPPER_STA
     from effective.absurd_worker import absurd_worker
     from effective.handlers.durable import DurableHandler
 
-    class _Wrapper:
-        """One of ours, over the raw SDK ctx: the stack `_adapt_ctx` must walk.
-
-        It DECLARES the three protocol methods rather than leaning on `__getattr__`, and that is
-        not boilerplate: it is why `ty` cannot catch this class of defect. A wrapper that declares
-        them satisfies `TaskContext` structurally, so the type checker is satisfied while a raw SDK
-        ctx sits underneath receiving `Key`s. `FaultCtx`, the shared harness behind many of these
-        stacks, is shaped exactly this way. A double that cheated with `__getattr__` would be
-        REJECTED by `ty` and would therefore not reproduce the real hazard.
-        """
-
-        def recorded_format(self) -> RecordedFormat:
-            return self._ctx.recorded_format()
-
-        def __init__(self, inner) -> None:
-            self._ctx = inner
-
-        def step(self, name, thunk, /):
-            return self._ctx.step(name, thunk)
-
-        def await_event(self, name, /):
-            return self._ctx.await_event(name)
-
-        def sleep_until(self, when, /, *, name=None):
-            return self._ctx.sleep_until(when, name=name)
-
-        def clock(self) -> float:
-            return self._ctx.clock()
-
-        def __getattr__(self, attr):
-            return getattr(self._ctx, attr)
-
     app = absurd_worker(PG_DSN)
 
     @app.register_task("name-conformance")
     def _names(params, ctx):
-        return DurableHandler(_Wrapper(_Wrapper(ctx)), _CannedDomain()).run(_repeats_a_step_name)
+        return DurableHandler(_DeclaredWrapper(_DeclaredWrapper(ctx)), _CannedDomain()).run(
+            _repeats_a_step_name
+        )
 
-    task_id = app.spawn("name-conformance", marked({}))["task_id"]
+    task_id = app.spawn("name-conformance", admitted({}, root=None))["task_id"]
     for _ in range(8):
         app.work_batch()
 
@@ -283,6 +294,9 @@ class _CapturingCtx:
 
     def recorded_format(self) -> RecordedFormat:
         return self._ctx.recorded_format()
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return self._ctx.recorded_params()
 
     def __init__(self, inner) -> None:
         self._ctx = inner
@@ -378,7 +392,7 @@ def test_absurd_stores_EXACTLY_the_names_the_substrate_handed_down() -> None:
         captured["ctx"] = _CapturingCtx(ctx)
         return DurableHandler(captured["ctx"], _CannedDomain()).run(_shape_space)
 
-    task_id = app.spawn("shape-fidelity", marked({}))["task_id"]
+    task_id = app.spawn("shape-fidelity", admitted({}, root=None))["task_id"]
     for _ in range(8):
         app.work_batch()
 

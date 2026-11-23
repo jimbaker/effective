@@ -123,15 +123,16 @@ def test_sqlite_writes_no_await_checkpoint_at_all():
     ]
     app.close()
 
-    # The anti-vacuity pair, and it is load-bearing: `names == []` is ALSO what a workflow that
-    # never ran produces, which is exactly the assertion-the-defect-satisfies shape. Pin that
-    # both awaits resolved first, so the empty list is evidence about the await path rather
-    # than about nothing having happened. `run_until_result` is `TaskSnapshot | None` — a run
-    # that never reached a terminal state is precisely the vacuous case, so narrow it here.
+    # The anti-vacuity pair, and it is load-bearing: `names == ["governed"]`, the run's record
+    # of its governance and nothing else, is ALSO what a workflow that
+    # never got past its first await produces, which is exactly the assertion-the-defect-satisfies
+    # shape. Pin that both awaits resolved first, so the list is evidence about the await path
+    # rather than about nothing having happened. `run_until_result` is `TaskSnapshot | None` — a
+    # run that never reached a terminal state is precisely the vacuous case, so narrow it here.
     assert snapshot is not None, "the task never reached a terminal state"
     assert snapshot.state == "completed", snapshot.state
     assert snapshot.result == [ANSWER, ANSWER], snapshot.result
-    assert names == [], f"SQLite grew an await checkpoint: {names}"
+    assert names == ["governed"], f"SQLite grew an await checkpoint: {names}"
 
 
 @pytest.mark.parametrize(
@@ -201,8 +202,12 @@ def test_absurd_is_the_ONE_walk_that_already_has_the_coordinate():
             )
         ]
 
-    assert names == [f"$awaitEvent:{name.stored()}", f"$awaitEvent:{name.stored()}#2"], names
-    assert len(set(names)) == 2, "Absurd stopped distinguishing the two asks"
+    assert names == [
+        f"$awaitEvent:{name.stored()}",
+        f"$awaitEvent:{name.stored()}#2",
+        "governed",
+    ], names
+    assert len(set(names)) == 3, "Absurd stopped distinguishing the two asks"
 
 
 # --- the same six walks, on a name that DECLARES a reach ------------------------------------
@@ -376,6 +381,7 @@ def test_absurds_own_duplicate_name_rule_does_not_fire():
     assert names == [
         f"$awaitEvent:{grant.stored()}",
         f"$awaitEvent:{grant.occurrence(2).stored()}",
+        "governed",
     ], names
     assert not any(name.endswith("#2#2") for name in names), (
         f"the engine's dup-name rule fired ON TOP of the walk's suffix: {names}"

@@ -137,6 +137,7 @@ NON_STEP = (
     "sleep:",
     "$awaitEvent:",
     "monitor:",
+    "governed",
 )
 """The namespaces whose checkpoints do NOT commit a `Step`'s value — the key-prefix twin of
 `to_step_index`'s op-type projection.

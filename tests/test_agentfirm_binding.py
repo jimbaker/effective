@@ -19,7 +19,18 @@ from uuid import uuid4
 
 import pytest
 from _conformance import Fault, FaultPosition, failure_kind
-from _firm import APPROVERS, CONTROLLER, FOUNDING, PROPOSER, gate, manifest, resolved, ruling
+from _firm import (
+    APPROVERS,
+    CONTROLLER,
+    FOUNDING,
+    PROPOSER,
+    approval,
+    gate,
+    manifest,
+    resolved,
+    ruling,
+    terms_of,
+)
 from _odoo import fresh_round
 from pydantic import ValidationError
 
@@ -28,6 +39,7 @@ from effective.cost import Usage
 from effective.govern import GateState, Proceed, Verdict, govern, refuse
 from effective.ops import WorkflowOp
 from effective.parked import answer
+from effective.permission import NOT_APPROVED
 from examples.agentfirm.ar import (
     APPLY_MEMO,
     MEMO,
@@ -42,14 +54,7 @@ from examples.agentfirm.cases import SLA_CAP
 from examples.agentfirm.engage import CritiqueWire
 from examples.agentfirm.erp.port import Kind
 from examples.agentfirm.paper import AS_CLAIMED
-from examples.agentfirm.resolve import (
-    APPROVAL,
-    NOT_APPROVED,
-    approval,
-    approved,
-    resolve,
-    terms_of,
-)
+from examples.agentfirm.resolve import APPROVAL, approved, resolve
 from examples.agentfirm.saga import Unlanded
 from examples.agentfirm.world import World, scripted
 

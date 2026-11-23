@@ -437,6 +437,7 @@ config standing up a whole run, with a credential named by reference.
 | [`wiki/concepts/rosetta.md`](wiki/concepts/rosetta.md) | DSPy, Pydantic AI and LangGraph, term by term, with a DSPy module ported |
 | [`docs/co-development.md`](docs/co-development.md) | building a workflow with a coding agent, stage by stage |
 | `wiki/index.md` | one concept a page, and the index of architecture decisions |
+| [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | what a caller must change when upgrading, release by release |
 | [`wiki/references.md`](wiki/references.md) | the work Effective builds on: Recursive Language Models, GEPA, ReAct, Absurd, tdom and more |
 
 ## Requirements

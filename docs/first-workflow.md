@@ -18,9 +18,9 @@ uv run python examples/first_workflow.py
 The first `uv sync` installs the whole development environment, so give it a minute or two. Then:
 
 ```text
-run:       22.0 via step;llm:setpoint step;tool:thermostat ledger;setpoint:r1
+run:       22.0 via governed step;llm:setpoint step;tool:thermostat ledger;setpoint:r1
 resume:    22.0 after an outage: 2 attempts, and the model was asked 1 time
-guardrail: {'reason': 'celsius outside the allowed range'} via step;llm:setpoint
+guardrail: {'reason': 'celsius outside the allowed range'} via governed step;llm:setpoint
 ```
 
 `uv run pytest --no-cov tests/test_first_workflow.py` pins each of those lines, and this block.
@@ -176,7 +176,7 @@ registers the workflow as a task on `SqliteApp`, spawns it, and runs it until it
 
 | output line | what happened |
 |---|---|
-| `run` | `DurableHandler` runs each op as a checkpointed step of the task, so the file records each result before the workflow sees it. The keys printed are those checkpoints: `step;llm:setpoint`, `step;tool:thermostat`, and the ledger row's `ledger;setpoint:r1`, where `;` joins the terms of one key and a step's second term names its kind of op: a model call, a judgment, or a tool call |
+| `run` | `DurableHandler` runs each op as a checkpointed step of the task, so the file records each result before the workflow sees it. The keys printed are those checkpoints: `governed`, the run's record of the gate it was admitted under (none, here), then `step;llm:setpoint`, `step;tool:thermostat`, and the ledger row's `ledger;setpoint:r1`, where `;` joins the terms of one key and a step's second term names its kind of op: a model call, a judgment, or a tool call |
 | `resume` | the thermostat is offline on the first attempt, so the attempt fails and the engine retries the task: two attempts. The retry runs the workflow from the top, the file serves `setpoint` its recorded result, and only the thermostat call runs again: the model was asked once. Nothing is captured from a frame; suspension is replay |
 | `guardrail` | the model responds with 45°C, the channel's check fails, and the workflow returns the `Repair` before reaching the thermostat. A task's result is stored as JSON, so the `Repair` comes back as its fields |
 

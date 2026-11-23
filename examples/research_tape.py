@@ -25,7 +25,7 @@ from typing import Any
 from uuid import UUID
 
 from effective import config as cfg
-from effective.checkpoints import keys, read_sqlite_conn
+from effective.checkpoints import is_step_checkpoint, keys, read_sqlite_conn
 from effective.graph.view import Link, from_keys, regroup, to_chain
 from effective.interpreters.web import host
 from effective.keys import Key
@@ -58,7 +58,8 @@ def taped(reconcile: str | None) -> tuple[dict[str, Any], Tape]:
         with contextlib.closing(sqlite3.connect(store)) as conn:
             (task,) = conn.execute("SELECT task_id FROM tasks").fetchone()
             checkpoints = read_sqlite_conn(conn, UUID(task))
-    return report, (keys(checkpoints), {c.key.display(): c.state for c in checkpoints})
+    steps = tuple(k for k in keys(checkpoints) if is_step_checkpoint(k))
+    return report, (steps, {c.key.display(): c.state for c in checkpoints})
 
 
 def coordinates(key: str) -> dict[str, list[str]]:

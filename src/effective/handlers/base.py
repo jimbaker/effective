@@ -35,7 +35,7 @@ import json
 import math
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -58,7 +58,8 @@ from pydantic_core import PydanticSerializationError, to_jsonable_python
 
 from effective.api import Effect, direct_tool_key
 from effective.choice import Choice, Ending, Raised, Refusal, Stopped, Unchosen, Won, decide
-from effective.cost import RecordedFormat, Usage
+from effective.config.combinator import Config
+from effective.cost import RELEASE, RecordedFormat, holding
 from effective.digest import canonical_form as canonical_form
 from effective.digest import content_digest as content_digest
 from effective.domain import SPAWN_TOOL, AskLLM, CallTool, DomainOp, Judge, OpKind, op_kind
@@ -77,7 +78,7 @@ from effective.keys import (
 )
 from effective.keys.frame import split_frames
 from effective.keys.grammar import PATH_SEPARATOR, KeySyntaxError
-from effective.layers import _metering, current_op_name, op_name_scope, run_scope
+from effective.layers import current_op_name, op_name_scope, run_scope
 from effective.ops import (
     AppendLedgerRow,
     AwaitEvent,
@@ -106,16 +107,17 @@ from effective.ops import (
 
 
 @contextmanager
-def walk_run() -> Iterator[None]:
-    """The per-run ambient every walk establishes at its entry, for a run that does not meter.
+def walk_run(*, features: Config = RELEASE) -> Iterator[None]:
+    """The per-run ambient every walk establishes at its entry.
 
     | establishes        | so that                                                          |
     |--------------------|------------------------------------------------------------------|
     | `chain_held(ChainPosition())` | the chain state a `descend` grant name reads starts at this |
     |                               | task, and the caller's returns after it                     |
     | `run_scope()`                 | `layers.layer_run_state` hands out one dict for the run     |
-    | no meter                      | a gate reads no spend, and a nested run none of its host's  |
     | no open forward               | a nested run counts its ops afresh, apart from its host's   |
+    | `holding(features)`           | the run behaves under the features it was spawned with: a   |
+    |                               | durable run's recorded ones, this release's for any other   |
 
     The ambient is per run, and a drive loop recurses per frame: a gather branch and a scoped body
     are frames of the same run, so they do not enter it again.
@@ -123,15 +125,7 @@ def walk_run() -> Iterator[None]:
         with walk_run():
             return self._drive(program(), "")
     """
-    with _walk_run(None):
-        yield
-
-
-@contextmanager
-def _walk_run(spend: Callable[[], Usage] | None) -> Iterator[None]:
-    """`walk_run` for a handler that meters: `spend` reads its own replay-derived meter, and the
-    gates of the run read it. A durable handler's run entry is its caller."""
-    with chain_held(ChainPosition()), run_scope(), _metering(spend), _forwards_cleared():
+    with chain_held(ChainPosition()), run_scope(), _forwards_cleared(), holding(features):
         yield
 
 
@@ -832,8 +826,10 @@ def placed_await_name(op: AwaitEvent[Any]) -> Key:
     down, and the asymmetry is real: a positional op has NO identity without the walk, so
     inventing one there would alias. An await always has a name; the walk only qualifies it. A
     layer driven directly in a unit test therefore sees the unqualified name, which is the same
-    name it saw before this coordinate existed."""
-    if (placed := current_op_name()) is not None:
+    name it saw before this coordinate existed. The walk's name is this await's only when it names
+    it: an await a layer or a gate yields while another op is in flight waits on its own name."""
+    placed = current_op_name()
+    if placed is not None and placed.is_occurrence_of(op.name):
         return placed
     return op.name
 
@@ -1468,6 +1464,11 @@ class TaskContext(Protocol):
     def recorded_format(self) -> RecordedFormat:
         """The format this run records under. An engine's ctx reads it from its task's stored
         spawn params; an in-process one answers the format it was built with."""
+        ...
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        """The params this run was spawned with, as its store holds them: the features it records
+        under, and what its spawner pinned. An in-process ctx answers this release's marks."""
         ...
 
     def step(self, name: Key, thunk: Callable[[], Any], /) -> Any:

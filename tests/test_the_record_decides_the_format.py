@@ -14,7 +14,7 @@ import ast
 import inspect
 import json
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, get_args, get_type_hints
@@ -27,7 +27,7 @@ from psycopg.types.json import Jsonb
 
 from effective import bridge_sqlite
 from effective.api import ask_llm, await_event, call_tool, gather
-from effective.budget import MeasuredBudget, as_policy
+from effective.budget import MeasuredBudget
 from effective.checkpoints import Checkpoint
 from effective.contexts import LocalCtx
 from effective.cost import (
@@ -36,7 +36,7 @@ from effective.cost import (
     MeteredInterpreter,
     RecordedFormat,
     Usage,
-    marked,
+    admitted,
 )
 from effective.domain import AskLLM, CallTool
 from effective.engines import absurd as absurd_engine
@@ -52,10 +52,10 @@ from effective.fork import (
     run_fork,
     run_fork_as_task,
 )
-from effective.govern import govern
-from effective.handlers.durable import DurableHandler, fork_event_name
+from effective.handlers.durable import GOVERNED, DurableHandler, fork_event_name
 from effective.keys import Key, compose_key
 from effective.keys.processor import gather_prefix, race_prefix
+from effective.layers import domain_layer
 from effective.ops import DONE_EVENT_PARAM, UnreadFormat
 from effective.spawning import ChildAnswer, Failed
 
@@ -99,14 +99,12 @@ type Build = Callable[[dict[str, Any], Any, list[str]], DurableHandler]
 
 BUILDS: dict[str, Build] = {
     "ctx alone": lambda params, ctx, calls: DurableHandler(ctx, _domain(calls)),
-    "its params": lambda params, ctx, calls: DurableHandler(ctx, _domain(calls), params=params),
+    "its params": lambda params, ctx, calls: DurableHandler(ctx, _domain(calls)),
     "a forwarding wrapper": lambda params, ctx, calls: DurableHandler(
         _Forwarding(ctx),  # ty: ignore[invalid-argument-type] - the wrapper an untyped caller builds
         _domain(calls),
     ),
-    "a body that marks its params": lambda params, ctx, calls: DurableHandler(
-        ctx, _domain(calls), params=_marked_in_place(params)
-    ),
+    "a body that marks its params": lambda params, ctx, calls: DurableHandler(ctx, _domain(calls)),
 }
 
 
@@ -115,11 +113,24 @@ def _marked_in_place(params: dict[str, Any]) -> dict[str, Any]:
     return params
 
 
+class _Unmetered:
+    """A domain that answers ops and reports no usage."""
+
+    def run(self, op: Any) -> Any:
+        raise AssertionError(f"asked {op!r}")
+
+
 def _domain(calls: list[str]) -> MeteredInterpreter:
     def unasked(op: Any) -> Any:
         raise AssertionError(f"asked {op!r}")
 
     return MeteredInterpreter(llm=unasked, tools=lambda op: calls.append(op.name) or "ok")
+
+
+@domain_layer
+def _at_the_op_seam(op: Any) -> Any:
+    """A domain layer, which a handler refuses at its op seam when it is built."""
+    return (yield op)
 
 
 def _resumed(backend, build: Build, *, deployed: bool) -> tuple[Any, list[str], bool]:
@@ -171,6 +182,9 @@ def test_every_build_of_a_handler_refuses_a_run_whose_record_marks_no_format(bac
 
 class _Unreadable(LocalCtx):
     def recorded_format(self) -> RecordedFormat:
+        raise OSError("the store is unreachable")
+
+    def recorded_params(self) -> Mapping[str, Any]:
         raise OSError("the store is unreachable")
 
 
@@ -267,8 +281,10 @@ class Fork:
     direct: bool = False
     task_marked: bool = True
     point: str = "review"
-    two_grant_books: bool = False
-    """A handler budget beside a budget policy, which the handler refuses when it is built."""
+    misplaced_layer: bool = False
+    """A domain layer among the op layers, which the handler refuses when it is built."""
+    unmetered_budget: bool = False
+    """A measured budget over a domain that reports no usage, which the fork refuses when built."""
 
 
 def _forked(backend, fork: Fork) -> list[str]:
@@ -278,7 +294,7 @@ def _forked(backend, fork: Fork) -> list[str]:
         UNREAD_BASES[base]
         if base
         else (
-            marked({}),
+            admitted({}, root=None),
             {
                 "result": {"amount": 1},
                 "usage": {"cost": 0.0},
@@ -293,8 +309,9 @@ def _forked(backend, fork: Fork) -> list[str]:
         yield from await_event("review", dict)
         return found
 
-    ceiling = MeasuredBudget(overall=1.0, run_id=child) if fork.two_grant_books else None
-    layers = () if ceiling is None else (govern(as_policy(ceiling), gate="spend", run_id=child),)
+    layers = (_at_the_op_seam,) if fork.misplaced_layer else ()
+    budget = MeasuredBudget(overall=1.0, run_id=child) if fork.unmetered_budget else None
+    domain = _Unmetered() if fork.unmetered_budget else _domain([])
 
     def body(params: dict[str, Any], ctx: Any) -> Any:
         ledger = _hypothetical(backend, child)
@@ -307,23 +324,23 @@ def _forked(backend, fork: Fork) -> list[str]:
                     seed=fork_seed(seed, through=PREFIX),
                     fork_point=Key.parse(fork.point),
                     hypothetical_ledger=ledger,
-                    domain=_domain([]),
+                    domain=domain,
                     forked_from="base",
                     forked_at_event="review",
                     base_params=base_params,
                     op_layers=layers,
-                    budget=ceiling,
+                    budget=budget,
                 )
             return run_fork_as_task(
                 params,
                 ctx,
                 workflow=workflow,
-                domain=_domain([]),
+                domain=domain,
                 hypothetical_ledger=lambda _: ledger,
                 read_base=lambda _: seed,
                 read_base_params=lambda _: base_params,
                 op_layers=layers,
-                budget=ceiling,
+                budget=budget,
             )
         finally:
             if backend.name == "postgres":
@@ -455,7 +472,10 @@ def _heard_at_the_point(backend, *, direct: bool) -> set[str]:
     also emitted there once the fork has run. A replay hears its answer again, so each answer
     counts once."""
     name, child, heard = private(f"answer-{uuid4().hex[:8]}"), f"c-{uuid4().hex[:8]}", []
-    seed = [Checkpoint(Key.parse(PREFIX), {"result": {}, "usage": {"cost": 0.0}})]
+    seed = [
+        Checkpoint(GOVERNED, None),  # the base's record: admitted ungoverned
+        Checkpoint(Key.parse(PREFIX), {"result": {}, "usage": {"cost": 0.0}}),
+    ]
 
     def workflow(_run_id: str) -> Any:
         yield from ask_llm("prefix", "x", dict)
@@ -476,7 +496,7 @@ def _heard_at_the_point(backend, *, direct: bool) -> set[str]:
                     forked_from="base",
                     forked_at_event="review",
                     delta={"decision": "approve"},
-                    base_params=marked({}),
+                    base_params=admitted({}, root=None),
                 )
             return run_fork_as_task(
                 params,
@@ -485,7 +505,7 @@ def _heard_at_the_point(backend, *, direct: bool) -> set[str]:
                 domain=_domain([]),
                 hypothetical_ledger=lambda _: ledger,
                 read_base=lambda _: seed,
-                read_base_params=lambda _: marked({}),
+                read_base_params=lambda _: admitted({}, root=None),
             )
         finally:
             if backend.name == "postgres":
@@ -518,7 +538,8 @@ def test_a_fork_answers_its_point_with_its_delta_alone(backend):
 
 
 REFUSED_WHEN_BUILT = [
-    Fork("", delta, direct=direct, two_grant_books=True)
+    Fork("", delta, direct=direct, misplaced_layer=layer, unmetered_budget=not layer)
+    for layer in (True, False)
     for direct in (False, True)
     for delta in ({"decision": "approve"}, None)
 ]

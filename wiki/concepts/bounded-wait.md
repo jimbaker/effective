@@ -140,7 +140,7 @@ itself costs no wall-clock time to pin, which is what the race's tie rule needs.
 ## The slot, which is a different axis
 
 *Which* wait is being decided is not *what* it decides. A wait settles under the op's placement
-(`DurableHandler._wait_slot`), never under the event's address: two asks of one name are one
+(`DurableHandler._slot`), never under the event's address: two asks of one name are one
 address and two questions, which is the shape a receive loop has. A layer may inject an
 `AwaitEvent` of its own, and there the ambient placement belongs to the op the layer wrapped.
 
@@ -152,12 +152,25 @@ address and two questions, which is the shape a receive loop has. A layer may in
 
 ## Where a bounded wait is refused
 
-Three refuse it FOR ITS DEADLINE, each because the wait's two endings need something the context
-cannot give. A fourth refusal reaches it first and is about the name rather than the clock.
+Two refuse it FOR ITS DEADLINE, each because the wait's two endings need something the context
+cannot give. A third refusal reaches it first and is about the name rather than the clock.
+
+A gather branch does not refuse one. A branch must not suspend mid-round, and the engine's wait
+can, so the branch decides what the table above would from what is stored now: its record, a
+stored event, a deadline already past. The one row it leaves alone is the wake: a wait its own
+deadline woke answers `Expired` whatever has landed since, and only the engine's call spends that
+wake, so that wait, and one still open, parks with the event, the deadline and the record's name,
+and the barrier makes the engine's own wait under that name
+(`test_every_history_in_the_bounded_wait_table_answers_alike_on_both_engines`, in a branch;
+`formal/quint/branch_bounded_wait.qnt`). A deadline already past is therefore answered at once in
+a branch, without the reference's extra claim.
+The run holds one wake, so the barrier re-arms first the wait whose deadline woke the claim (the
+engine's `deadline_woke`); parking on a sibling's wait first would overwrite that wake, and a late
+event would then answer a wait its timer had ended. When the barrier finds every parked branch
+already decided, the round reparks a margin ahead: one extra claim per round.
 
 | the context | the refusal |
 |---|---|
-| a gather branch | a branch resolves its wait by peeking, and a peek reads the event alone |
 | a race branch | a race branch may not park at all, refused by the op's kind |
-| a counterfactual's tail | a grant says what arrived, a deadline asks whether it arrived in time, and a fork spends no time (`ForkedDeadline`) |
+| a counterfactual's tail | a grant says what arrived, a deadline asks whether it arrived in time, and a fork spends no time (`ForkedDeadline`). The one deadline answered there is `ops.ON_RECORD`, which asks only what is on record now |
 | an ABSOLUTE name under a fork child's rename | `refuse_absolute_await_under_a_rename`, which fires ahead of the deadline arm: the name would be prepended with an event world its emitter has never seen, so there is no wait to bound |

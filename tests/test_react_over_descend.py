@@ -127,9 +127,10 @@ def granted_by_a_human(run_id: str) -> Effect[dict[str, Any]]:
     return {"steps": len(trajectory.steps), "stop": trajectory.stop_reason}
 
 
-GRANT_CYCLE_OPS = {FaultPosition.BEFORE_OP: 16, FaultPosition.AFTER_THUNK: 5}
+GRANT_CYCLE_OPS = {FaultPosition.BEFORE_OP: 19, FaultPosition.AFTER_THUNK: 6}
 """Where a crash can land in a run of a turn, a park, a turn, a park and the final turn, counted
-across the run's incarnations: before any op, or after one of the five steps' thunks."""
+across the run's incarnations: before any op, or after one of the five steps' thunks or the
+governance record's. Each of the three incarnations touches the record first."""
 
 
 def run_granted(backend, fault: Fault):

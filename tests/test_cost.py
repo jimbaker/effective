@@ -11,7 +11,9 @@ agent trajectory — the workflow never knows it is being measured.
 """
 
 import time
+from collections.abc import Mapping
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -24,6 +26,7 @@ from effective.cost import (
     RecordedFormat,
     UnroutedModel,
     Usage,
+    admitted,
 )
 from effective.domain import AskLLM, CallTool
 from effective.handlers.durable import DurableHandler
@@ -97,6 +100,9 @@ class _LocalCtx:
 
     def recorded_format(self) -> RecordedFormat:
         return NEWEST_FORMAT
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return admitted({}, root=None)
 
     def step(self, name, thunk):
         return thunk()

@@ -18,9 +18,10 @@ timer.
 
 from collections.abc import Callable, Mapping
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any
 
-from effective.cost import NEWEST_FORMAT, RecordedFormat
+from effective.cost import NEWEST_FORMAT, RecordedFormat, admitted
 from effective.engines import wall_clock
 from effective.handlers.base import owned
 from effective.keys import Key
@@ -32,6 +33,11 @@ class _InProcess:
     def recorded_format(self) -> RecordedFormat:
         """The newest: a log held in memory does not outlive the release that wrote it."""
         return NEWEST_FORMAT
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        """This release's marks, under no root: a log held in memory does not outlive the release
+        that wrote it, and no store admits it."""
+        return MappingProxyType(admitted({}, root=None))
 
     def clock(self) -> float:
         """The process's clock, since no engine runs this context."""

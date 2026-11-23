@@ -47,14 +47,14 @@ from effective.handlers.base import step_key
 from effective.keys import Index, Name, Tag, compose_key
 from effective.ops import AppendLedgerRow, WorkflowOp
 from effective.parked import answer
+from effective.permission import ASKED, NOT_APPROVED, RULED, announced
 from examples.agentfirm.ar import planned
 from examples.agentfirm.cases import CLEAN, SLA_CAP, Case, Document
 from examples.agentfirm.engage import REPAIRS
 from examples.agentfirm.erp.port import Kind, Read, Statement
-from examples.agentfirm.mandate import NOT_APPROVED
 from examples.agentfirm.paper import AS_CLAIMED
 from examples.agentfirm.qtc.obligation import OBLIGATION
-from examples.agentfirm.resolve import ASKED, RULED, announced, resolve_cash
+from examples.agentfirm.resolve import resolve_cash
 from examples.agentfirm.settle import DECISION, OPENED, SUPERVISED, Settled, Stopped
 from examples.agentfirm.sla.authority import APPROVE_CREDIT, credit_mandate
 from examples.agentfirm.sla.claim import CREDIT, Credit
@@ -187,7 +187,7 @@ def test_an_outsider_ruling_on_every_park_fails_the_run_at_the_gates_pass_bound(
     scripted = world(engine, [bob])
     outsiders = (REVIEWER,) * (DEFAULT_MAX_PASSES + 2)
     run = driven(engine, scripted, resolution(bob), rulers=outsiders, finished=False)
-    assert (run.parks, run.snapshot.state) == (DEFAULT_MAX_PASSES + 1, "failed")
+    assert (run.parks, run.snapshot.state) == (DEFAULT_MAX_PASSES, "failed")
     assert (memos(scripted, bob), owed(scripted, bob)) == ([], 30000)
 
 

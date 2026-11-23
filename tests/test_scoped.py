@@ -19,7 +19,7 @@ how the atom is built.
 """
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,7 +27,7 @@ import pytest
 
 from effective.api import append_ledger, await_event, call_tool, gather, scoped
 from effective.checkpoints import ENGINE_INTERNAL
-from effective.cost import NEWEST_FORMAT, RecordedFormat, Usage
+from effective.cost import NEWEST_FORMAT, RecordedFormat, Usage, admitted
 from effective.domain import DomainOp
 from effective.handlers.base import op_key
 from effective.handlers.durable import DurableHandler
@@ -48,6 +48,9 @@ class _SeqCtx:
 
     def recorded_format(self) -> RecordedFormat:
         return NEWEST_FORMAT
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return admitted({}, root=None)
 
     def __init__(self) -> None:
         self.names: list[str] = []
@@ -175,7 +178,7 @@ def test_the_durable_handler_composes_the_same_names():
 
     ctx = _SeqCtx()
     DurableHandler(ctx, _EchoDomain()).run(wf)
-    assert ctx.names == ["step;tool:outer", "rec:0;step;tool:a"]
+    assert ctx.names == ["governed", "step;tool:outer", "rec:0;step;tool:a"]
 
 
 def test_the_gather_ordinal_counts_across_a_scope_on_every_interpreter():
@@ -206,7 +209,7 @@ def test_the_gather_ordinal_counts_across_a_scope_on_every_interpreter():
     ReplayHandler(handler.trace).run(wf)  # the replay agrees or raises ReplayMismatch
     ctx = _SeqCtx()
     DurableHandler(ctx, _EchoDomain()).run(wf)
-    assert ctx.names == expected
+    assert ctx.names == ["governed", *expected]
 
 
 # --- 3. a park inside a scope stays scoped ---------------------------------------------

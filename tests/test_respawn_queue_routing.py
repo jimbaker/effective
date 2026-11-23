@@ -31,9 +31,17 @@ from pydantic import BaseModel
 from effective.api import call_tool, scoped
 from effective.budget import Budget
 from effective.combinators import Again, Chain, Done, Turn, respawn
-from effective.cost import marked
+from effective.engines.absurd import AbsurdEngine
 from effective.handlers.durable import DurableHandler
 from effective.keys import Index, compose_key
+from effective.ops import ROOT_PARAM
+from effective.permission import Governance, PositiveConfig
+
+KEPT = Governance(
+    gate="chain",
+    policies=(PositiveConfig(policy="positive-memo", rows=frozenset({"memo"}), reason="a memo"),),
+)
+"""A root over the test's queue that no op of the chain meets: its successor carries it."""
 
 pytestmark = pytest.mark.skipif(not pg_ready(), reason="no Podman test Postgres (just pgt-up)")
 
@@ -42,7 +50,7 @@ class Carry(BaseModel):
     seen: int = 0
 
 
-def _absurd_spawner(app: Any):
+def _absurd_spawner(engine: AbsurdEngine):
     """A spawner that HONOURS the queue it is handed.
 
     Worth spelling out, because it is the other half of the defect: `_respawn` putting the
@@ -59,14 +67,9 @@ def _absurd_spawner(app: Any):
         *,
         max_attempts: int | None = None,
     ) -> Any:
-        spawned = app.spawn(
-            task_name,
-            params,
-            idempotency_key=idempotency_key,
-            max_attempts=max_attempts,
-            queue=queue,
+        return engine.spawn(
+            task_name, params, max_attempts, idempotency_key=idempotency_key, queue=queue
         )
-        return spawned["task_id"] if isinstance(spawned, dict) else spawned
 
     return spawn
 
@@ -77,10 +80,10 @@ class _SpawningDomain:
     The observational call exists because `respawn`'s step must be a GENERATOR — a plain
     function returning `Again`/`Done` is not an `Effect` and never drives the engine."""
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, engine: AbsurdEngine) -> None:
         from effective.interpreters.tools import spawn_tool
 
-        self._spawn = spawn_tool(_absurd_spawner(app))
+        self._spawn = spawn_tool(_absurd_spawner(engine))
 
     def run(self, op: Any) -> Any:
         from effective.domain import SPAWN_TOOL
@@ -115,9 +118,8 @@ def test_a_respawned_generation_stays_on_its_parents_queue(isolated_queue):
 
     Under the defect this queue holds exactly one task where two belong, which is why the
     assertion is on the SUCCESSOR's location rather than on the chain merely finishing."""
-    from effective.absurd_worker import absurd_worker
-
-    app: Any = absurd_worker(DSN, queue_name=isolated_queue)
+    engine = AbsurdEngine(DSN, queue=isolated_queue)
+    root = engine.set_root(KEPT, by="operator")
     task_name = f"chain{uuid.uuid4().hex[:8]}"
 
     def body(carry: Carry, turn: Turn):
@@ -127,16 +129,24 @@ def test_a_respawned_generation_stays_on_its_parents_queue(isolated_queue):
             return Done({"seen": carry.seen + 1})
         return Again(Carry(seen=carry.seen + 1))
 
-    @app.register_task(task_name)
+    @engine.register_task(task_name)
     def task(params, ctx):
         chain = Chain.from_params(params, task=task_name, schema=Carry, initial=Carry())
-        return DurableHandler(ctx, _SpawningDomain(app), ledger=None, params=params).run(
+        return DurableHandler(ctx, _SpawningDomain(engine), ledger=None).run(
             lambda: respawn(body, chain, budget=Budget(generations=2))
         )
 
-    app.spawn(task_name, marked({"run_id": f"r-{task_name}"}))
+    engine.spawn(task_name, {"run_id": f"r-{task_name}"})
     for _ in range(12):
-        app.work_batch()
+        engine.work_batch()
+    with psycopg.connect(DSN) as conn:
+        generations = conn.execute(
+            t"SELECT state, params -> {ROOT_PARAM} FROM absurd.{f't_{isolated_queue}':i} "
+            t"WHERE task_name = {task_name} ORDER BY task_id"
+        ).fetchall()
+    engine.close()
+    assert [state for state, _ in generations] == ["completed", "completed"], generations
+    assert [stamp for _, stamp in generations] == [root.model_dump(mode="json")] * 2
 
     assert _count(isolated_queue, "t", task_name) == 2, (
         "the successor generation is missing from this queue — `_respawn` sent it elsewhere, "

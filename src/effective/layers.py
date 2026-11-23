@@ -172,8 +172,7 @@ def domain_layer[F: Callable[..., Generator[Any, Any, Any]]](fn: F) -> F:
 # `(op) -> Generator` untouched (a layer that does not need run state is unchanged), and it gives
 # gather branches the right semantics for free — a branch child handler calls its OWN `run()`, so
 # it gets its OWN scope. Sibling branches therefore cannot lose each other's absorbed answers to a
-# last-writer-wins race, and a branch accrues nothing to the parent: the same stance the
-# handler's meter already takes ("a branch carries no budget").
+# last-writer-wins race, and a branch accrues nothing to the parent.
 _RUN_SCOPE: ContextVar[dict[Key, Any] | None] = ContextVar(
     "effective_layer_run_scope", default=None
 )
@@ -181,44 +180,15 @@ _RUN_SCOPE: ContextVar[dict[Key, Any] | None] = ContextVar(
 
 @contextmanager
 def run_scope() -> Iterator[dict[Key, Any]]:
-    """Enter a fresh per-run layer scope — called by a handler's `run`, once per attempt.
-
-    Nested entry (a gather branch handler inside a parent's `run`) deliberately gets its OWN dict:
-    branch-local accrual, no cross-branch interference, nothing folded into the parent."""
+    """Enter a fresh per-run layer scope — called by a handler's `run`, once per attempt, and by a
+    gather or race branch handler's `run`, so a branch accrues in its own dict, apart from its
+    siblings, and nothing folds into the parent."""
     scope: dict[Key, Any] = {}
     token = _RUN_SCOPE.set(scope)
     try:
         yield scope
     finally:
         _RUN_SCOPE.reset(token)
-
-
-_METER: ContextVar[Callable[[], Usage] | None] = ContextVar("effective_meter", default=None)
-
-
-@contextmanager
-def _metering(read: Callable[[], Usage] | None) -> Iterator[None]:
-    """Publish the reader of this run's replay-derived spend, or `None` for a run that does not
-    meter. `handlers.base._walk_run` is its one caller, so a run's spend comes from the handler
-    that owns the run.
-
-    The root handler of a task attempt publishes, and its gather branches inherit the root's
-    reader, so a gate in a branch reads the task's spend. A branch's own subtotal reaches that
-    spend at the barrier."""
-    token = _METER.set(read)
-    try:
-        yield
-    finally:
-        _METER.reset(token)
-
-
-def current_meter() -> Usage | None:
-    """This run's replay-derived spend, or `None` when the run does not meter."""
-    match _METER.get():
-        case None:
-            return None
-        case read:
-            return read()
 
 
 _OP_NAME: ContextVar[Key | None] = ContextVar("effective_layer_op_name", default=None)

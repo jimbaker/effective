@@ -94,19 +94,21 @@ def test_an_import_alias_is_not_consumption_but_a_renamed_import_is() -> None:
 
     A package `__init__` that re-exports a name resolves to it and does nothing with it, so
     counting the alias line made six pure re-exports look consumed. But a file that renames its
-    import — `from effective.budget import as_policy as budget_policy` — spells every real use
-    under the local name, so discounting aliases alone would drop it. `budget.as_policy` has three
-    consumers and every one of them is that shape."""
+    import — `from effective.parked import answer as answer_park` — spells every real use under
+    the local name, so discounting aliases alone would drop it. `effective.dashboard` is that
+    shape."""
     index = wh._name_index(["src", "tests"])
-    module = Path("src/effective/budget.py")
-    line = de._defined_at(module, "as_policy")
-    assert line is not None, "budget declares it and defines it"
+    module = Path("src/effective/parked.py")
+    line = de._defined_at(module, "answer")
+    assert line is not None, "`parked` defines it"
     server = wh.Server(Path.cwd())
     try:
-        consumers = de._consumers("as_policy", module.resolve(), line, index, server)
+        consumers = de._consumers("answer", module.resolve(), line, index, server)
     finally:
         server.close()
-    assert Path("tests/test_govern.py") in consumers, "renamed on import, used under the new name"
+    assert Path("src/effective/dashboard.py") in consumers, (
+        "renamed on import, used under the new name"
+    )
 
     # The other half, and it is the one a mutation survived: the `effective.graph.layout` package
     # imports `classify` from `prepare` and does nothing with it but list it in `__all__`. Counting
@@ -129,18 +131,18 @@ def test_the_two_paths_agree_on_who_consumes_a_name() -> None:
 
     The comparison has to RESOLVE, because two weaker versions of this assertion are wrong. File
     containment alone is satisfied by the import line, which carries the original spelling;
-    excluding imports is still satisfied by a homonym, because `test_govern.py` also
-    calls `permission.as_policy`. Only asking `ty` what each site means separates them."""
-    module = Path("src/effective/budget.py")
-    line = de._defined_at(module, "as_policy")
+    excluding imports is still satisfied by a homonym, because `answer` also names a local in
+    many files. Only asking `ty` what each site means separates them."""
+    module = Path("src/effective/parked.py")
+    line = de._defined_at(module, "answer")
     assert line is not None
     index = wh._name_index(["src", "tests"])
-    reads, _keywords = wh.member_sites("as_policy", ["src", "tests"], member=False)
+    reads, _keywords = wh.member_sites("answer", ["src", "tests"], member=False)
     server = wh.Server(Path.cwd())
     try:
         by_sweep = {
             path.resolve()
-            for path in de._consumers("as_policy", module.resolve(), line, index, server)
+            for path in de._consumers("answer", module.resolve(), line, index, server)
         }
         by_symbol = {
             path.resolve()
@@ -150,7 +152,7 @@ def test_the_two_paths_agree_on_who_consumes_a_name() -> None:
             and (path.resolve(), site_line + 1)
             not in {
                 (site.path.resolve(), site.line)
-                for site in index["as_policy"]
+                for site in index["answer"]
                 if site.kind == "alias"
             }
         }

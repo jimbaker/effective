@@ -38,9 +38,10 @@ pytestmark = pytest.mark.journey
 SEED = {"mod.py": "def add(a, b):\n    return a - b\n"}
 DEPTH = 3
 TURNS = 2
-SWEEP_OPS = {FaultPosition.BEFORE_OP: 18, FaultPosition.AFTER_THUNK: 18}
-"""What one unarmed pass of the depth-2 recursion yields: three levels of a turn, the judge's
-suite and the postamble's four ops. A figure, recomputed by `Fault(position=…).count`."""
+SWEEP_OPS = {FaultPosition.BEFORE_OP: 19, FaultPosition.AFTER_THUNK: 19}
+"""What one unarmed pass of the depth-2 recursion yields: the governance record, three levels of a
+turn, the judge's suite and the postamble's four ops. A figure, recomputed by
+`Fault(position=…).count`."""
 
 
 class Reporting:

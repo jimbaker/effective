@@ -147,8 +147,8 @@ def test_crash_at_every_op_replays_pins_to_identical_outcome():
         assert snap.result == REF  # activation pinned V1; refresh re-pinned V2
         assert domain.calls == ONCE
         n_ops = fault.count
-        # activate, use1, refresh:1, use2, ledger: five durable boundaries
-        assert n_ops == 5, n_ops
+        # the governance record, activate, use1, refresh:1, use2, ledger: six durable boundaries
+        assert n_ops == 6, n_ops
         assert ledger_kinds(base) == ["skill_used"]
 
         for k in range(1, n_ops + 1):

@@ -172,5 +172,5 @@ def run_subagent_as_task(
     Register it with the app, e.g. ``app.register_task(name)(partial(run_subagent_as_task,
     domain=...))``; the parent's `spawn_subagent_task` passes ``task`` and ``done_event``."""
     ctx = _adapt_ctx(ctx)  # the answer below reaches the SDK too, and it speaks text
-    handler = DurableHandler(ctx, domain, params=params)
+    handler = DurableHandler(ctx, domain)
     return run_child(ctx, params, handler, lambda: subagent_task(params["task"], max_iters))

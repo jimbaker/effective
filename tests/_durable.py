@@ -7,6 +7,7 @@ domain the durable tests drive lives in ``_approval_domain.py``.
 """
 
 import os
+from collections.abc import Mapping
 from typing import Any, Protocol
 
 import psycopg
@@ -50,6 +51,9 @@ class FaultCtx:
 
     def recorded_format(self) -> RecordedFormat:
         return self._ctx.recorded_format()
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return self._ctx.recorded_params()
 
     def __init__(self, ctx: Any, fault: Fault) -> None:
         self._ctx: Any = ctx  # the Absurd TaskContext — duck-typed (step/await_event/sleep_until)

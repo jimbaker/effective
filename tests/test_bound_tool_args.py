@@ -123,9 +123,9 @@ SEED = {LOG: "seed\n"}
 AFTER_VISIT_0 = {LOG: "seed\nline 0\n"}
 COMMITTED = {LOG: "seed\nline 0\nline 1\n"}
 
-APPENDING_OPS = {FaultPosition.BEFORE_OP: 10, FaultPosition.AFTER_THUNK: 10}
-"""Two visits of a decide, an append and an answering decide, then the postamble's four ops. The
-judge yields none."""
+APPENDING_OPS = {FaultPosition.BEFORE_OP: 11, FaultPosition.AFTER_THUNK: 11}
+"""The governance record, two visits of a decide, an append and an answering decide, then the
+postamble's four ops. The judge yields none."""
 
 
 def run_appending(backend, fault: Fault):

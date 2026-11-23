@@ -51,7 +51,9 @@ def test_every_recorded_op_reaches_the_world_once_across_attempts(name):
     world = scenario.world()
     ran = run(scenario.program, world, scenario.deliver)
     assert ran.attempts == 1 + len(ran.delivered)
-    assert world.calls.total() == len(ran.keys)
+    governed, *recorded = ran.keys  # the run's governance record reaches no world
+    assert governed == "governed"
+    assert world.calls.total() == len(recorded)
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))

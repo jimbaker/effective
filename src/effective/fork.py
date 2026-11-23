@@ -27,7 +27,7 @@ recorded `TraceEntry.error`.
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Annotated, Any, NewType, Protocol, assert_never
+from typing import Annotated, Any, NewType, assert_never
 
 from pydantic import BaseModel, Field
 
@@ -38,12 +38,13 @@ from effective.budget import (
     MeasuredBudget,
     Parked,
     enforce_measured,
+    refuse_an_unmetered_measured_budget,
 )
 from effective.budget import Grant as Grant  # explicit re-export (pinned: test_measured_fork)
 from effective.budget import TripOutcome as TripOutcome  # explicit re-export (same pin)
 from effective.cancel import Cancelled, cancelled_or
 from effective.checkpoints import Checkpoint
-from effective.cost import Usage, refuse_an_unread_format
+from effective.cost import MeteredDomain, Usage, refuse_an_unread_format
 from effective.counterfactual import (
     ForkedPrefixAwait,
     ForkLedger,
@@ -78,6 +79,9 @@ from effective.handlers.durable import (
     enveloped,
     fork_event_name,
     metered_call,
+    meters,
+    over_base,
+    refuse_an_unrooted_task,
 )
 from effective.handlers.replay import ReplayMismatch, past_injected
 from effective.keys import FramePosition, Key, Segment, compose_key, frame_path
@@ -156,13 +160,6 @@ check would drift from the handler that mints the prefix."""
 
 RACE_PREFIX = "race:"
 """The branch-key namespace a `race` composes, under the same rule as `GATHER_PREFIX`."""
-
-
-class MeteredDomain(Protocol):
-    """A domain that reports usage per op — `MeteredInterpreter` satisfies it
-    (`cost.py:267`), and so does any test double with the same shape."""
-
-    def run_metered(self, op: DomainOp[Any]) -> tuple[Any, Usage]: ...
 
 
 @dataclass
@@ -885,7 +882,6 @@ def run_fork(
     allow: frozenset[str] = frozenset(),
     canned: Mapping[str, Any] | None = None,
     transplanted: frozenset[Key] = frozenset(),
-    params: Mapping[str, Any] | None = None,
 ) -> Any:
     """Run one durable fork child: re-run `workflow` as a counterfactual over a seeded prefix.
 
@@ -956,21 +952,31 @@ def run_fork(
     # The SDK ctx is adapted where the stack is built; the handler's own `_adapt_ctx` descends
     # the stack too, so the two agree (`tests/test_fork_durable_absurd.py`).
     ctx = _adapt_ctx(ctx)
+    # The fork task's own params must hold its store's stamp, though the fork runs under its
+    # base's root: the seeding ctx answers the base's marks, which would hide a stamp missing here.
+    refuse_an_unrooted_task(ctx.recorded_params())
     fork_ctx = SeedingCtx(
         RenamedAwaitCtx(ctx, child),
         seed,
         fork_point=fork_point,
+        base_params=base_params,
         transplanted=transplanted,
     )
     fork_ledger = ForkLedger(hypothetical_ledger, child_run_id=child)
-    # Built before the delta and the genesis, so a fork its handler refuses writes neither.
+    # Built before the delta and the genesis, so a fork its handler refuses writes neither. The
+    # budget is checked against the base domain: `DryRun` presents `run_metered` over any domain.
+    refuse_an_unmetered_measured_budget(meters(domain), budget)
+    # The fork is governed by what its base recorded at admission, which its handler reads back
+    # from the seed, its gate's run included, so the prefix re-reads the base's asks where the
+    # base wrote them. Its handler reads its params through the seeding ctx: its own depth, and
+    # its base's features, pin and root, so what the fork task's spawner and store stamped
+    # governs nothing here.
     handler = DurableHandler(
         fork_ctx,
         DryRun(domain, allow=allow, canned=dict(canned or {})),
         ledger=fork_ledger,
         op_layers=op_layers,
         budget=budget,
-        params=params,
     )
     if delta is not None:
         # A crash after the delivery re-emits it on replay; the first write wins, so the child
@@ -1254,6 +1260,16 @@ def marginal_sweep(
     return outcomes
 
 
+def ran_under(read_params: Callable[[str], Mapping[str, Any]], task_id: str) -> Mapping[str, Any]:
+    """The params `task_id` ran under, read through `read_params`: its own, or for a fork task its
+    own over its base's (`over_base`), since a fork runs under the run it seeds from. So a fork of
+    a fork runs under the features, pin and carried spend of the run at the chain's root."""
+    params = read_params(task_id)
+    if (base := params.get("base_task_id")) is None:
+        return params
+    return over_base(params, ran_under(read_params, str(base)))
+
+
 def run_fork_as_task(
     params: Mapping[str, Any],
     ctx: TaskContext,
@@ -1305,7 +1321,7 @@ def run_fork_as_task(
     counterfactual happened to fan out; and it is all or nothing, so an error that is not a refusal
     reaches the worker with every leaf beside it."""
     ctx = _adapt_ctx(ctx)  # the answer to the parent reaches the SDK too, and it speaks text
-    base_params = read_base_params(str(params["base_task_id"]))
+    base_params = ran_under(read_base_params, str(params["base_task_id"]))
     child_run_id = str(params["child_run_id"])
     forked_from = str(params["forked_from"])
     # `Key.parse` — params arrive as JSON, so this is the read side of the identity axis.
@@ -1345,7 +1361,6 @@ def run_fork_as_task(
             allow=allow,
             canned=canned,
             transplanted=transplanted,
-            params=params,
         )
         answer: Returned | Refusal | Cancelled = Returned(value=result)
     except Exception as raised:

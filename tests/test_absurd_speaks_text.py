@@ -27,7 +27,7 @@ PROBE = textwrap.dedent(
     sys.meta_path.insert(0, Absent())
     from absurd_sdk import Absurd
 
-    from effective.cost import marked
+    from effective.cost import admitted
 
     queue = "speaks_text_" + uuid4().hex[:12]
     app = Absurd(sys.argv[2], queue_name=queue)
@@ -48,7 +48,7 @@ PROBE = textwrap.dedent(
                 return run_subagent_as_task(params, ctx, domain=domain)
 
             params = {"task": "answer", DONE_EVENT_PARAM: "probe:parent"}
-            spawned = app.spawn("child", marked(params))
+            spawned = app.spawn("child", admitted(params, root=None))
         else:
             from effective.api import await_event, call_tool
             from effective.checkpoints import Checkpoint
@@ -71,15 +71,15 @@ PROBE = textwrap.dedent(
                     params, ctx, workflow=workflow, domain=None,
                     hypothetical_ledger=lambda _: Ledger(),
                     read_base=lambda _: [Checkpoint(Key.parse("step;tool:prefix"), 1)],
-                    read_base_params=lambda _: marked({}),
+                    read_base_params=lambda _: admitted({}, root=None),
                 )
 
-            spawned = app.spawn("fork", marked({
+            spawned = app.spawn("fork", admitted({
                 "child_run_id": "probe-child", "forked_from": "probe-base",
                 "fork_point": "probe:base", "base_task_id": str(uuid4()),
                 "through": "step;tool:prefix", "forked_at_event": "probe:base",
                 "delta": {"decision": "approve"},
-            }))
+            }, root=None))
         app.work_batch()
         snapshot = app.fetch_task_result(spawned["task_id"])
         assert snapshot.state == "completed", snapshot.failure

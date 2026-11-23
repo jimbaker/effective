@@ -171,7 +171,7 @@ def row(
         ledger_ids=lambda run_id: sorted(
             hop_id(run_id, n).stored() for n in range(start.value + 1)
         ),
-        count=lambda _base: 2 * (start.value + 1),
+        count=lambda _base: 1 + 2 * (start.value + 1),  # the governance record, then each hop
         calls=lambda ticks: ticks.calls,
     )
 

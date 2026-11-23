@@ -101,15 +101,8 @@ src/effective/bridge_absurd.py :: 'checkpoints  and  of task  share (attempt, up
 src/effective/bridge_absurd.py :: 'e_' :: text
 src/effective/bridge_absurd.py :: 'r_' :: text :: 2
 src/effective/bridge_absurd.py :: 't_' :: text :: 2
-src/effective/budget.py :: ' for this generation' :: text
-src/effective/budget.py :: ' overall' :: text
 src/effective/budget.py :: '%' :: text
-src/effective/budget.py :: ':' :: key -> compose_key
 src/effective/budget.py :: "MeasuredBudget: per_generation= exceeds overall=, so it can never bind — the run's cap trips first, every time. That reads like a limit and is a no-op; drop it, or raise `overall`." :: raise -> structured exception
-src/effective/budget.py :: 'a budget grant answer must be a Grant, a mapping, or a dollar amount; got ' :: raise -> structured exception
-src/effective/budget.py :: "a handler `budget=` and the gate policy  both drive run 's budget, with two grant books. Keep one: pass `budget=None` to the handler, or drop the budget policy from the gate." :: raise -> structured exception
-src/effective/budget.py :: 'budget policy  gates a run that does not meter. Run it on a durable handler over a `MeteredDomain`.' :: raise -> structured exception
-src/effective/budget.py :: 'grant more budget? spent $ of $' :: text
 src/effective/cache.py :: ' is not a container' :: raise -> structured exception
 src/effective/cache.py :: 'op_digest has no encoding for ' :: raise -> structured exception
 src/effective/cards/render_markdown.py :: '\n' :: text
@@ -255,7 +248,7 @@ src/effective/govern.py :: ': the ruling by  rules on , and the effect is ' :: r
 src/effective/govern.py :: "a govern park resolution must be a Resolution or a mapping of policy-name -> answer; got . If a policy needs a custom payload type, put it UNDER its own key: {'<policy>': payload}." :: raise -> structured exception
 src/effective/govern.py :: 'a govern resolution holds `answers` alone or the answers themselves; got `answers` beside ' :: raise -> structured exception
 src/effective/govern.py :: 'gate  did not settle after  resolutions' :: raise -> structured exception
-src/effective/govern.py :: 'govern(gate=) needs at least one Policy — a gate with no policies permits every op. Pass a policy (e.g. permission.as_policy(...) or budget.as_policy(...)), or do not install the gate.' :: raise -> structured exception
+src/effective/govern.py :: 'govern(gate=) needs at least one Policy — a gate with no policies permits every op. Pass a policy (e.g. permission.as_policy(...)), or do not install the gate.' :: raise -> structured exception
 src/effective/govern.py :: 'measured budget exceeded: spent $ >= $' :: text
 src/effective/govern.py :: 'no policy asks under , the key that wraps the answers' :: raise -> structured exception
 src/effective/graph/layout/demo.py :: '#' :: key -> compose_key
@@ -526,7 +519,6 @@ src/effective/ops.py :: ' row already holds ' :: raise -> structured exception
 src/effective/ops.py :: 'a fact names what an effect is about, and  names an occurrence or an op: compose it from the business identities alone' :: raise -> structured exception
 src/effective/ops.py :: 'a race over  branches cannot want  winners: want between 1 and the number of branches' :: raise -> structured exception
 src/effective/ops.py :: 'a settled wait holds neither an arrival nor an expiry: ' :: raise -> structured exception
-src/effective/ops.py :: 'a wait naming a deadline cannot run inside the gather branch : a branch peeks rather than parking, and a peek reads the event alone. Wait on the deadline before the gather, or gather branches that wait on their events alone.' :: raise -> structured exception
 src/effective/ops.py :: 'an await name is a `str` or a composed `Key`, not .' :: raise -> structured exception
 src/effective/ops.py :: "respawn cannot nest inside another respawn: a generation boundary ends the whole TASK, so the inner chain would end the outer chain's task and continue under its own identity — the outer chain's next generation resuming with the inner chain's carry, silently. One task has one lifecycle, so one chain owns it (this one declared task=). If you want two loop axes, make ONE chain whose carry is a product and let the step decide which axis advanced. If the inner loop needs a task boundary of its OWN, it needs its own TASK: spawn a child that runs its own chain. Note you cannot JOIN one yet: the spawned handle completes at generation 0 with a boundary marker, so follow the child by its `workflow_run_id` in the ledger (a chain-done event is unbuilt)." :: raise -> structured exception
 src/effective/ops.py :: "respawn cannot run inside a fork child (this run's event world is ): a generation boundary ends the task, and every fence that makes this a counterfactual — the hypothetical ledger, the event rename, the DryRun sandbox — is built per TASK. The next generation would run as an ordinary  task: canonical ledger, unrenamed awaits, real world writes. A fork must also ANSWER, and a chain has no answer until its last generation. If you want this counterfactual to become a real long-lived run, that is a PROMOTION and it needs to be an explicit act — not a side effect of a generation boundary. Run the chain from the base run, or fork INSIDE one generation (`respawn` outside, `fork` inside) — that order composes." :: raise -> structured exception

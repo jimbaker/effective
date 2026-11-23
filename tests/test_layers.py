@@ -12,6 +12,8 @@ proven against live/no-trace handlers only.
 """
 
 import time
+from collections.abc import Mapping
+from typing import Any
 
 import pytest
 
@@ -26,7 +28,7 @@ from effective import (
     retry,
 )
 from effective.api import ask_llm, await_event, call_tool
-from effective.cost import NEWEST_FORMAT, RecordedFormat
+from effective.cost import NEWEST_FORMAT, RecordedFormat, admitted
 from effective.domain import AskLLM, CallTool
 from effective.handlers.durable import DurableHandler
 from effective.handlers.recording import RecordingHandler
@@ -197,6 +199,9 @@ class _LocalCtx:
     def recorded_format(self) -> RecordedFormat:
         return NEWEST_FORMAT
 
+    def recorded_params(self) -> Mapping[str, Any]:
+        return admitted({}, root=None)
+
     def step(self, name, thunk):
         return thunk()
 
@@ -255,6 +260,9 @@ class _InlineAwaitCtx:
 
     def recorded_format(self) -> RecordedFormat:
         return NEWEST_FORMAT
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return admitted({}, root=None)
 
     def step(self, name, thunk):
         return thunk()

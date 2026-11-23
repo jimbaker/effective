@@ -502,6 +502,12 @@ def declare(name: str, schema: Schema) -> Config:
     return Config({path(name): schema}, {}, {})
 
 
+def bindings(config: Config) -> dict[str, Any]:
+    """`config`'s bound values by dotted name, as JSON, in name order: the shape a recorded config
+    is written in."""
+    return {".".join(at): as_json(value) for at, value in sorted(config.values.items())}
+
+
 def given(name: str, value: Value, schema: Schema | None = None) -> Config:
     """`name` bound to a copy of `value`, declared at `schema` or at the schema `value` implies.
     `None` and `[]` imply none, so they need `schema`: a budget a layer may set later is

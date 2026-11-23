@@ -14,10 +14,11 @@ from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, assert_never
+from uuid import uuid4
 
 import pytest
 from _authority import ruled
-from _conformance import FaultPosition
+from _conformance import Fault, FaultPosition, private
 from _shapes import (
     ENGINE_DEPTH,
     RECORDER_DEPTH,
@@ -33,14 +34,13 @@ from _shapes import (
 )
 
 from effective.api import Effect, append_ledger, ask_llm, call_tool, gather, scoped, step
-from effective.budget import Grant, MeasuredBudget, depth_grant_name
-from effective.budget import as_policy as budget_policy
+from effective.budget import Grant, depth_grant_name
 from effective.combinators import Converged, Grantor, Unconverged, fix, fixpoint
 from effective.contexts import RecordingCtx
 from effective.cost import MeteredInterpreter, Usage
 from effective.domain import CallTool, DomainOp
 from effective.govern import BudgetRefused, Exceeded, GateState, Policy, Proceed, Verdict, refuse
-from effective.handlers.durable import DurableHandler
+from effective.handlers.durable import GOVERNED, DurableHandler
 from effective.handlers.recording import RecordingHandler
 from effective.handlers.replay import ReplayHandler
 from effective.keys import Index, Key, Name, Run, compose_key
@@ -178,7 +178,7 @@ def halving(
         domain=Halver,
         answer=lambda: answer,
         ledger_ids=lambda run_id: sorted(halved_id(run_id, n).stored() for n in inputs),
-        count=lambda _base: 2 * len(inputs) - int(refused),
+        count=lambda _base: 1 + 2 * len(inputs) - int(refused),  # the governance record first
         calls=lambda halver: halver.calls,
         **row,
     )
@@ -373,8 +373,9 @@ def asked_halving(n: int) -> Effect[int]:
 
 
 def test_a_ceiling_reached_on_the_last_permitted_step_is_governed(backend):
-    """Three steps of a budget of 3 each spend one ask, reaching a ceiling of 3 asks: the park for
-    more levels is refused for its spend, and the loop ends governed with the value it reached."""
+    """Three steps of a budget of 3 each spend one ask, reaching a ceiling of 3 asks. The park for
+    more levels is not a model call, so it parks; granted a level, the step's ask is refused for
+    its spend, and the loop ends governed with the value it reached."""
     halving_asks = MeteredInterpreter(
         llm=lambda op: (int(op.messages) // 2, Usage(cost=1.0)), tools=lambda _op: 0
     )
@@ -382,18 +383,17 @@ def test_a_ceiling_reached_on_the_last_permitted_step_is_governed(backend):
     def program(run_id: str) -> Effect[list[Any]]:
         return settled((yield from fixpoint(64, asked_halving, budget=3, run_id=run_id)))
 
-    def ceiling(run_id: str) -> Policy:
-        return budget_policy(MeasuredBudget(overall=3.0, run_id=run_id, on_exhaust="fail"))
-
-    outcome = run(
-        backend,
-        program,
-        halving_asks,
-        layers=governing(ceiling),
-        max_attempts=3,
-    )
-    assert outcome.snap.state == "completed", outcome.snap
-    assert outcome.snap.result == ["exhausted", 8, "governed"]
+    name, run_id = private("ceiling"), str(uuid4())
+    backend.register(name, program, halving_asks, Fault(), (), budget_limit=3.0, on_exhaust="fail")
+    task = backend.spawn(name, run_id, max_attempts=3)
+    snap = backend.run_until_result(task)
+    assert snap.state not in ("completed", "failed"), snap
+    (parked,) = backend.parked(task)
+    assert str(parked.wake_event) == depth_grant_name(run_id, depth=3, generation=0).stored()
+    backend.emit_event(task, Key.parse(parked.wake_event), ruled(Grant(add_depth=1).model_dump()))
+    snap = backend.run_until_result(task)
+    assert snap.state == "completed", snap
+    assert snap.result == ["exhausted", 8, "governed"]
 
 
 # --- a worklist is a fixpoint over what is pending and what is known -------------------------
@@ -464,7 +464,7 @@ WORKLIST = Shape(
     domain=Halver,
     answer=lambda: ["converged", [], ["a", "b", "c", "d"]],  # first in, first visited
     ledger_ids=lambda run_id: sorted(visited_id(run_id, node).stored() for node in "abcd"),
-    count=lambda _base: 2 * len("abcd"),
+    count=lambda _base: 1 + 2 * len("abcd"),  # the governance record first
     calls=lambda halver: halver.calls,
 )
 """Passes visit `a`, then `b c`, then `d`, and a fourth pass over nothing converges: each node
@@ -570,7 +570,8 @@ def _sibling_loops(scopes: Sequence[Key | None]) -> list[list[Key]]:
 
     ctx = RecordingCtx()
     DurableHandler(ctx, _Answers()).run(loops)
-    keys = list(ctx.log)
+    governed, *keys = ctx.log  # the run's governance record, which no loop owns
+    assert governed == GOVERNED
     return [keys[: len(keys) // 2], keys[len(keys) // 2 :]]
 
 

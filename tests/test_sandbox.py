@@ -20,7 +20,17 @@ from effective.cost import Usage
 from effective.domain import AskLLM, CallTool
 from effective.handlers.base import artifact_id
 from effective.keys import Key
-from effective.ops import AppendLedgerRow, AwaitEvent, Gather, LedgerRow, SleepUntil, StoreArtifact
+from effective.ops import (
+    ON_RECORD,
+    AppendLedgerRow,
+    Arrived,
+    AwaitEvent,
+    Expired,
+    Gather,
+    LedgerRow,
+    SleepUntil,
+    StoreArtifact,
+)
 from effective.sandbox import (
     DryRun,
     ForkedSleep,
@@ -208,3 +218,23 @@ def test_the_observable_contract_a_fork_of_a_real_workflow_writes_nothing():
     assert tail.result is not None  # the workflow completed...
     assert ledger_appends == []  # ...the canonical ledger is untouched...
     assert sandbox.calls == ["fetch_request"]  # ...and only the read-only tool was called
+
+
+@pytest.mark.parametrize(
+    ("answers", "observed"),
+    [({}, Expired()), ({Key.parse("ev:x"): {"n": 1}}, Arrived({"n": 1}))],
+    ids=["nothing on record", "an answer on record"],
+)
+def test_a_counterfactual_answers_only_a_wait_on_what_is_on_record(answers, observed):
+    """`ON_RECORD` asks only what is on record now, so the in-process drivers answer it, as the
+    durable fork's tail does; any other deadline, ahead or already passed, is refused."""
+    from datetime import UTC, datetime, timedelta
+
+    from effective.counterfactual import ForkedDeadline
+
+    name = Key.parse("ev:x")
+    assert inspect_only(AwaitEvent(name, dict, deadline=ON_RECORD), answers) == Observed(observed)
+    for hours in (1, -1):
+        deadline = datetime.now(UTC) + timedelta(hours=hours)
+        with pytest.raises(ForkedDeadline):
+            inspect_only(AwaitEvent(name, dict, deadline=deadline), {})

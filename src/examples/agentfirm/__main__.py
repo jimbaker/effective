@@ -45,6 +45,7 @@ from effective.engines.sqlite import SqliteApp, SqliteLedger
 from effective.keys import Segment
 from effective.ledgerread import sqlite_payloads
 from effective.parked import answer
+from effective.permission import ASKED, bindings
 
 from .ar import REMIND, Round
 from .assembly import Policies, operations, register
@@ -55,9 +56,7 @@ from .erp.port import Erp
 from .knowledge import Pinned
 from .manifest import Manifest, head
 from .qtc.collect import Supervision
-from .resolve import ASKED, bindings
 from .settle import Settlement
-from .sla.authority import APPROVE_CREDIT
 from .world import World, scripted
 
 PROPOSER, CONTROLLER = Segment("ar-clerk"), Segment("controller")
@@ -106,6 +105,9 @@ FIRM = cfg.union(
     cfg.given("models.critic", "scripted"),
     cfg.given("approvers", [str(CONTROLLER)]),
     cfg.given("budget", None, cfg.optional(cfg.FLOAT)),
+    cfg.given("odoo.url", "http://127.0.0.1:18069"),
+    cfg.given("odoo.db", "spike"),
+    cfg.given("odoo.user", "admin"),
     cfg.given("odoo.password", ODOO_PASSWORD),
 )
 """What stands a run of this script up, before any flag."""
@@ -135,7 +137,13 @@ class Models(BaseModel):
 
 
 class Odoo(BaseModel):
+    """The Odoo server the books are kept on, defaulting to the pod `just odoo-up` starts. Odoo
+    serves its API at the origin's root, so a path on the URL is dropped."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
+    url: str
+    db: str
+    user: str
     password: SecretRef
 
 
@@ -160,16 +168,14 @@ class FirmConfig(BaseModel):
 
 
 def books(
-    case: Case,
-    odoo: bool,
-    credentials: Credentials = environ_credentials,
-    password: SecretRef = ODOO_PASSWORD,
+    case: Case, odoo: Odoo | None, credentials: Credentials = environ_credentials
 ) -> tuple[Erp, Round]:
     """The run's books, and the first round of them. A live Odoo keeps every run's keys under one
     case's ids, so each run on it opens books of its own."""
-    if not odoo:
+    if odoo is None:
         return scripted(), MAIN
-    transport, tag = XmlRpc.from_env(credentials, password), "".join(choices(ascii_lowercase, k=8))
+    transport = XmlRpc(odoo.url, odoo.db, odoo.user, credentials, odoo.password)
+    tag = "".join(choices(ascii_lowercase, k=8))
     return OdooErp(transport, seed(transport, [case], tag), tag), Round(tag)
 
 
@@ -209,11 +215,14 @@ def run(
                 break
             print("asked:    ", asked[-1]["ask"], *asked[-1]["detail"])
             for park in parked[: len(waiting)]:
-                effect = bindings(rows, park.wake_event)[APPROVE_CREDIT]
+                bound = bindings(rows, park.wake_event)
                 ruler = waiting.pop(0)
-                print("approved: ", park.wake_event, effect, "by", ruler)
-                ruling = {"decision": "approve", "effect": effect}
-                answer(app, park, {"answers": {APPROVE_CREDIT: ruling}}, by=ruler)
+                print("approved: ", park.wake_event, *bound.values(), "by", ruler)
+                rulings = {
+                    policy: {"decision": "approve", "effect": effect}
+                    for policy, effect in bound.items()
+                }
+                answer(app, park, {"answers": rulings}, by=ruler)
             done = app.run_until_result(task_id)
         if done is None or done.state != "completed":
             raise RuntimeError(f"the run ended {done}")
@@ -300,7 +309,7 @@ def settle(config: cfg.Config, *, kept_in: Path | None = None, run_id: str | Non
     did. The run's database is kept in `kept_in`, a temporary directory by default."""
     settled = resolved(config)
     case = CASES[settled.case]
-    erp, round = books(case, settled.erp == "odoo", password=settled.odoo.password)
+    erp, round = books(case, settled.odoo if settled.erp == "odoo" else None)
     world = scripted_firm(case, erp, told)
     rulers = [Segment(name) for name in settled.approvers]
     with tempfile.TemporaryDirectory() as directory:

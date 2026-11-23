@@ -95,9 +95,7 @@ def test_a_spawn_carries_its_attempt_budget_to_its_child(backend):
         spawned = yield from call_tool(SPAWN_TOOL, request, SpawnResult)
         return spawned.task_id
 
-    backend.register_body(
-        parent, lambda params, ctx: DurableHandler(ctx, domain, params=params).run(spawns)
-    )
+    backend.register_body(parent, lambda params, ctx: DurableHandler(ctx, domain).run(spawns))
     snapshot = backend.run_until_result(backend.spawn(parent, str(uuid4())))
     assert snapshot is not None
     assert snapshot.state == "completed", snapshot

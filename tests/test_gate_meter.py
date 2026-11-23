@@ -1,28 +1,28 @@
-"""The spend a budget gate reads is the task's replay-derived meter, and a run that does not meter
-gives it none to read."""
+"""A run's measured budget is driven by its handler, from the task's replay-derived meter: it
+refuses or parks before a model call past the ceiling, and a branch spends an equal share of what
+the run has left."""
 
-import threading
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any
 from uuid import uuid4
 
 import pytest
 from _authority import ruled
-from _schedules import Turnstile, step_name
 from _steps import placed_step
 
-from effective.api import Effect, ask_llm, call_tool, gather
-from effective.budget import Grant, MeasuredBudget, OnExhaust
-from effective.budget import as_policy as budget_policy
-from effective.cost import MeteredInterpreter, Usage
+from effective.api import Effect, ask_llm, call_tool, gather, race
+from effective.budget import MeasuredBudget, OnExhaust
+from effective.choice import Chosen
+from effective.cost import FORMAT_PARAM, NEWEST_FORMAT, MeteredInterpreter, Usage, admitted
 from effective.domain import DomainOp
-from effective.govern import GateState, Policy, Proceed, Resolution, govern
-from effective.handlers.base import _walk_run, step_key, walk_run
+from effective.engines import absurd as absurd_engine
+from effective.engines import sqlite as sqlite_engine
+from effective.govern import BudgetRefused
+from effective.handlers.base import walk_run
 from effective.handlers.durable import DurableHandler
-from effective.handlers.recording import RecordingHandler
 from effective.keys import Key, Run, compose_key
-from effective.layers import current_meter
-from effective.ops import CompositionRefused, Step, WorkflowOp
+from effective.ops import FEATURES_PARAM
 
 DOLLAR = 1.0
 
@@ -46,11 +46,6 @@ def asked(name: str) -> str:
     return placed_step(name, "llm")
 
 
-def last_term(name: str) -> str:
-    """The last term of `ask_llm(name)`'s key, under whatever frames place it."""
-    return step_key(name, "llm").terms()[-1].render()
-
-
 def asks(*names: str) -> Callable[[str], Effect[list[str]]]:
     def program(_run_id: str) -> Effect[list[str]]:
         answers = []
@@ -61,215 +56,226 @@ def asks(*names: str) -> Callable[[str], Effect[list[str]]]:
     return program
 
 
-def gated(
+def handler_budget(
     backend,
-    program: Callable[[str], Effect[Any]],
-    policy_for: Callable[[str], Policy],
+    program,
+    dollars: float,
+    on_exhaust: OnExhaust = "fail",
     *,
     domain: Callable[[], Any] = metered,
     max_attempts: int = 3,
-    outer_layers: tuple[Any, ...] = (),
-) -> tuple[Any, Any]:
-    """`program` under a `govern` gate holding `policy_for(run_id)`, run to where it stops.
-
-    The gather is concurrent on both engines and there is no arm where it is not: an
-    `AbsurdBackend` body is always handed a `ConcurrentAbsurdCtx` and SQLite's own ctx is
-    concurrent-safe. A schedule is named with `_schedules.Turnstile` rather than selected here,
-    and branch-index order IS the sequential one.
-
-    `outer_layers` sit ABOVE the gate, since `drive_through` makes the first layer the outermost:
-    one that blocks there decides when the gate below it sees its op."""
+):
+    """`program` under the handler's own `MeasuredBudget` of `dollars`, run to where it stops."""
     name = compose_key(t"gate-meter:{Run(str(uuid4()))}").stored()
 
     def body(params: Any, ctx: Any) -> Any:
-        run_id = params["run_id"]
-        handler = DurableHandler(
-            ctx,
-            domain(),
-            op_layers=(*outer_layers, govern(policy_for(run_id), gate="spend", run_id=run_id)),
-        )
-        return handler.run(lambda: program(run_id))
+        budget = MeasuredBudget(overall=dollars, run_id=params["run_id"], on_exhaust=on_exhaust)
+        return DurableHandler(ctx, domain(), budget=budget).run(lambda: program(params["run_id"]))
 
     backend.register_body(name, body)
     task = backend.spawn(name, str(uuid4()), max_attempts=max_attempts)
     return task, backend.run_until_result(task)
 
 
-def ceiling(dollars: float, on_exhaust: OnExhaust = "fail") -> Callable[[str], Policy]:
-    return lambda run_id: budget_policy(
-        MeasuredBudget(overall=dollars, run_id=run_id, on_exhaust=on_exhaust)
-    )
-
-
 def granted(dollars: float) -> dict:
-    return Resolution(answers={"budget": Grant(add_dollars=dollars).model_dump()}).model_dump()
+    """The answer to a `budget-grant` park that grants `dollars` more."""
+    return {"add_dollars": dollars}
 
 
 def test_a_metered_run_refuses_the_ask_after_the_spend_crosses_the_ceiling(backend):
-    task, snap = gated(backend, asks("first", "second"), ceiling(DOLLAR / 2))
+    task, snap = handler_budget(backend, asks("first", "second"), DOLLAR / 2)
     assert snap.state == "failed", snap
     assert backend.failure_kind(snap) == "BudgetRefused", snap.failure
-    assert backend.checkpoint_keys(task) == [asked("first")], "the second ask was refused"
+    assert backend.checkpoint_keys(task) == ["governed", asked("first")], (
+        "the second ask was refused"
+    )
 
 
 @pytest.mark.parametrize("grants", [[1.0], [0.25, 1.0]], ids=["enough", "short then enough"])
 def test_a_grant_resumes_on_the_spend_the_replay_derives(backend, grants):
     """$1 asks under $1.50: the third parks at $2 spent. A resume replays the $2, and a grant
     short of it parks again under a fresh name."""
-    task, snap = gated(backend, asks("a", "b", "c"), ceiling(1.5, "park"), max_attempts=5)
+    task, snap = handler_budget(backend, asks("a", "b", "c"), 1.5, "park", max_attempts=5)
     names = []
     for dollars in grants:
         assert snap.state not in ("completed", "failed"), snap
-        assert backend.checkpoint_keys(task) == [asked("a"), asked("b")]
+        assert backend.checkpoint_keys(task) == ["governed", asked("a"), asked("b")]
         (parked,) = backend.parked(task)
         names.append(parked.wake_event)
         backend.emit_event(task, Key.parse(parked.wake_event), ruled(granted(dollars)))
         snap = backend.run_until_result(task)
     assert snap.state == "completed", snap
-    assert backend.checkpoint_keys(task) == [asked(name) for name in "abc"]
+    assert backend.checkpoint_keys(task) == ["governed", *(asked(name) for name in "abc")]
     assert len(set(names)) == len(grants), "each park has its own name"
 
 
-LEAVES = ("leaf-0a", "leaf-0b", "leaf-1a", "leaf-1b")
-"""The nested gather's four leaves, in branch-index order."""
+def spending(asks: int) -> Callable[[], Effect[int]]:
+    """A branch that asks up to `asks` times at $1 each and answers how many asks ran before its
+    share refused one."""
+
+    def program() -> Effect[int]:
+        for k in range(asks):
+            try:
+                yield from ask_llm("ask", "p", str)
+            except BudgetRefused:
+                return k
+        return asks
+
+    return program
 
 
-def leaf(name: str) -> Callable[[], Effect[str]]:
-    return lambda: ask_llm(name, "p", str)
+def split(before: int, *branches: int) -> Callable[[str], Effect[list[int]]]:
+    """`before` sequential asks, then a gather of branches asking `branches[i]` times each."""
+
+    def program(_run_id: str) -> Effect[list[int]]:
+        for _ in range(before):
+            yield from ask_llm("before", "p", str)
+        return (yield from gather([spending(n) for n in branches]))
+
+    return program
 
 
-def branch(names: tuple[str, ...]) -> Callable[[], Effect[list[str]]]:
-    return lambda: gather([leaf(name) for name in names])
-
-
-def nested(_run_id: str) -> Effect[str]:
+def nested_split(_run_id: str) -> Effect[list[list[int]]]:
+    """$1, then two branches that each spend $1 and gather two leaves asking up to three times."""
     yield from ask_llm("before", "p", str)
-    yield from gather([branch(LEAVES[:2]), branch(LEAVES[2:])])
-    yield from ask_llm("after", "p", str)
-    return "done"
+
+    def inner() -> Effect[list[int]]:
+        yield from ask_llm("before", "p", str)
+        return (yield from gather([spending(3), spending(3)]))
+
+    return (yield from gather([inner, inner]))
 
 
-@pytest.mark.parametrize(
-    "order",
-    [None, LEAVES, LEAVES[::-1]],
-    ids=["whichever order the run gives", "leaves by index", "leaves reversed"],
-)
-def test_a_gate_in_a_branch_reads_the_root_spend(backend, order):
-    """Every leaf of a nested gather reads the $1 spent before the outer gather: no sibling's
-    spend, no inner barrier's. The ask after the outer barrier reads all five.
-
-    `None` takes whichever interleaving the run gives; the other two name a schedule and get it.
-    A `Turnstile` above the gate commits the leaves in the order given, so each leaf's gate is
-    asked only after every earlier leaf has accrued its dollar. That is the schedule that would
-    expose a shared running meter: under `leaves reversed`, `leaf-1b` commits first and
-    `leaf-0a`'s gate is the last to read, with three sibling dollars already spent. It reads $1
-    every way, because a branch's subtotal reaches the root's meter at the barrier and not before
-    (`Budget.lean`'s Model B, `absurd.py:1899-1900`).
-
-    A named order is reachable because the harness gathers concurrently on both engines: an
-    `AbsurdBackend` body is always handed a `ConcurrentAbsurdCtx` and SQLite's own ctx is
-    concurrent-safe. A genuinely sequential gather cannot run branch 1 first, and the turnstile
-    would wait out its timeout saying so."""
-    seen: dict[str, float] = {}
-    threads: set[int] = set()
-    siblings_in: dict[str | None, int] = {}
-    turnstile = None if order is None else Turnstile(order, step_name)
-
-    def recording(op: WorkflowOp, state: GateState) -> Proceed:
-        assert state.meter is not None
-        threads.add(threading.get_ident())
-        seen.setdefault(state.op_key.rsplit(";", 1)[-1], state.meter.cost)
-        if turnstile is not None:
-            # Keyed by the label the turnstile orders on, so the two cannot disagree about a leaf.
-            siblings_in.setdefault(step_name(op), len(turnstile.ended))
-        return Proceed()
-
-    _task, snap = gated(
-        backend,
-        nested,
-        lambda _run_id: recording,
-        outer_layers=() if turnstile is None else (turnstile.layer(),),
-    )
-
-    assert snap.state == "completed", snap
-    assert seen == {
-        last_term("before"): 0.0,
-        **{last_term(leaf): DOLLAR for leaf in LEAVES},
-        last_term("after"): 5 * DOLLAR,
-    }
-    assert len(threads) > 1, "the branches ran on their own threads"
-    if turnstile is None:
-        return
-    assert turnstile.kept_its_schedule(), f"the run would not take {order}: {turnstile.ended}"
-    assert len(turnstile.threads) > 1, "the leaves committed from one thread"
-    # The schedule was adversarial, and this is the proof rather than the intent: the turnstile
-    # releases the k-th leaf only once k have committed, and no other leaf can commit while it
-    # holds the turn, so the k-th gate is asked with exactly k sibling dollars already spent.
-    assert [siblings_in[leaf] for leaf in order] == [0, 1, 2, 3]
+def raced(_run_id: str) -> Effect[int]:
+    """$1, then a race of two branches asking up to three times: the winner's ask count."""
+    yield from ask_llm("before", "p", str)
+    match (yield from race([spending(3), spending(3)])):
+        case Chosen(winners=(won,)):
+            return won.value
+        case other:
+            raise AssertionError(other)
 
 
-def only_the_second(policy: Policy) -> Policy:
-    """`policy` on the second ask; every other op proceeds. A gate cannot see the budget policy
-    inside, so the handler cannot refuse it when it is built."""
-
-    def scoped(op: WorkflowOp, state: GateState):
-        match op:
-            case Step(name="second"):
-                return policy(op, state)
-            case _:
-                return Proceed()
-
-    return scoped
-
-
-PLACEMENTS = {
-    "a gate holding the policy": (lambda p: p, []),
-    "a policy wrapped for the second ask": (only_the_second, [asked("first")]),
+SHARES = {
+    # $2.50 left for two branches: each may spend $1.25, so each runs an ask at $0 and at $1 and
+    # is refused at $2, one call past its share.
+    "two branches split what is left": (3.5, split(1, 3, 3), [2, 2]),
+    # The first branch spends $1 of its $1.25; the second still stops at its own share.
+    "a share left unspent stays with its branch": (3.5, split(1, 1, 3), [1, 2]),
+    # $6 left: $3 for each outer branch, which spends $1 and splits its $2 between two leaves.
+    "a nested gather splits what its branch has left": (7.0, nested_split, [[1, 1], [1, 1]]),
+    "a race's branches split it too": (3.5, raced, 2),
+    # Spent past the ceiling before the gather: every branch is refused its first ask.
+    "nothing left": (1.5, split(2, 2, 2), [0, 0]),
 }
-"""How the policy reaches the gate, and the ops that run before the refusal."""
+"""A ceiling, a program, and the asks each branch ran before its share refused one."""
 
 
-@pytest.mark.parametrize("placement", PLACEMENTS)
-def test_a_budget_gate_refuses_to_compose_over_a_run_that_does_not_meter(backend, placement):
+@pytest.mark.parametrize("case", SHARES)
+def test_each_branch_spends_an_equal_share_of_what_the_run_has_left(backend, case):
+    dollars, program, ran = SHARES[case]
+    _task, snap = handler_budget(backend, program, dollars)
+    assert snap.state == "completed", snap
+    assert snap.result == ran
+
+
+def test_a_share_counts_a_grant_made_before_its_gather(backend):
+    """$1.50, parking: the third ask parks at $2 and a $3 grant lifts the ceiling to $4.50. The
+    gather begins at $3, so each of its two branches has $0.75 and runs one ask."""
+
+    def program(_run_id: str) -> Effect[list[int]]:
+        yield from asks("a", "b", "c")(_run_id)
+        return (yield from gather([spending(3), spending(3)]))
+
+    task, snap = handler_budget(backend, program, 1.5, "park", max_attempts=5)
+    (parked,) = backend.parked(task)
+    backend.emit_event(task, Key.parse(parked.wake_event), ruled(granted(3.0)))
+    snap = backend.run_until_result(task)
+    assert snap.state == "completed", snap
+    assert snap.result == [1, 1]
+
+
+@pytest.fixture
+def spawned_before_shares(monkeypatch):
+    """Spawn as a release before branch shares did: the params mark the format and no features."""
+    for engine in (sqlite_engine, absurd_engine):
+        monkeypatch.setattr(
+            engine, "admitted", lambda params, root: {**params, FORMAT_PARAM: NEWEST_FORMAT.value}
+        )
+
+
+@pytest.mark.usefixtures("spawned_before_shares")
+def test_a_run_spawned_before_shares_runs_its_branches_as_it_was_written(backend):
+    """Each branch is checked against the $1 spent before the gather, as the run was recorded."""
+    _task, snap = handler_budget(backend, split(1, 3, 3), 3.5)
+    assert snap.state == "completed", snap
+    assert snap.result == [3, 3]
+
+
+def one() -> Effect[str]:
+    return (yield from ask_llm("ask", "p", str))
+
+
+def two() -> Effect[str]:
+    yield from one()
+    return (yield from one())
+
+
+def test_a_gather_whose_refusals_are_caught_counts_what_its_branches_spent(backend):
+    """$1, two branches: each asks at $0 of its $0.50, and the second branch's next ask is refused.
+    The $2 spent counts, so the gathers after it ask nothing."""
+
+    def program(_run_id: str) -> Effect[str]:
+        for _ in range(3):
+            with suppress(BudgetRefused):
+                yield from gather([two, one])
+        return "done"
+
+    task, snap = handler_budget(backend, program, 1.0)
+    assert snap.state == "completed", snap
+    assert sorted(backend.checkpoint_keys(task)) == [
+        "gather:0,0;step;llm:ask",
+        "gather:0,1;step;llm:ask",
+        "governed",
+    ]
+
+
+def test_a_race_counts_what_its_branches_spent(backend):
+    """The race's one branch spends the $1, so the ask after it is refused."""
+
+    def program(_run_id: str) -> Effect[str]:
+        yield from race([spending(1)])
+        try:
+            yield from one()
+        except BudgetRefused:
+            return "refused"
+        return "asked"
+
+    _task, snap = handler_budget(backend, program, 1.0)
+    assert snap.state == "completed", snap
+    assert snap.result == "refused"
+
+
+def test_a_branch_past_its_share_still_calls_a_free_tool(backend):
+    """$1.50, two branches: each spends $1 of its $0.75, and its tool call costs nothing."""
+
+    def branch() -> Effect[int]:
+        yield from one()
+        return (yield from call_tool("free", {}, int))
+
+    _task, snap = handler_budget(backend, lambda _run_id: gather([branch, branch]), 1.5)
+    assert snap.state == "completed", snap
+    assert snap.result == [0, 0]
+
+
+def test_a_measured_budget_refuses_to_compose_over_a_run_that_does_not_meter(backend):
     """Without the refusal both asks go through: the unmetered handler's spend stays zero."""
-    wrap, ran = PLACEMENTS[placement]
-    task, snap = gated(
-        backend,
-        asks("first", "second"),
-        lambda run_id: wrap(ceiling(DOLLAR / 2)(run_id)),
-        domain=Unmetered,
-    )
+    task, snap = handler_budget(backend, asks("first", "second"), DOLLAR / 2, domain=Unmetered)
     assert snap.state == "failed", snap
     assert backend.failure_kind(snap) == "CompositionRefused", snap.failure
-    assert "does not meter" in str(snap.failure)
-    assert backend.checkpoint_keys(task) == ran
+    assert "reports none" in str(snap.failure)
+    assert backend.checkpoint_keys(task) == []
     assert backend.task_attempts(task) == 1, "a composition refusal is not retried"
-
-
-def nothing(_run_id: str) -> Effect[None]:
-    yield from ()
-
-
-def test_the_handler_refuses_a_gate_holding_a_budget_policy_when_it_is_built(backend):
-    """A program with no op for the gate to see still fails: the refusal is the handler's."""
-    _task, snap = gated(backend, nothing, ceiling(DOLLAR / 2), domain=Unmetered)
-    assert snap.state == "failed", snap
-    assert backend.failure_kind(snap) == "CompositionRefused", snap.failure
-
-
-def test_the_recorder_does_not_meter():
-    budget = MeasuredBudget(overall=DOLLAR / 2, run_id="r", on_exhaust="fail")
-    handler = RecordingHandler({}, op_layers=[govern(budget_policy(budget), gate="g", run_id="r")])
-    with pytest.raises(CompositionRefused, match="does not meter"):
-        handler.run(lambda: call_tool("t", {}, int))
-
-
-def test_a_run_nested_in_a_metered_one_starts_unmetered_and_leaves_its_host_metered():
-    with _walk_run(lambda: Usage(cost=DOLLAR)):
-        assert current_meter() == Usage(cost=DOLLAR)
-        with walk_run():
-            assert current_meter() is None
-        assert current_meter() == Usage(cost=DOLLAR), "the host reads its own spend again"
 
 
 def test_the_public_walk_entry_publishes_no_spend():
@@ -296,3 +302,41 @@ def test_a_handlers_domain_is_fixed_when_it_is_built(backend):
     backend.register_body(name, body)
     snap = backend.run_until_result(backend.spawn(name, str(uuid4())))
     assert snap.result == "fixed", snap
+
+
+class _SharesForgotten:
+    """A task ctx whose stored params lose `budget.shares` after the handler first reads them, as
+    a cached record a task body changed would."""
+
+    def __init__(self, ctx: Any) -> None:
+        self._ctx = ctx
+        self.reads = 0
+
+    def recorded_params(self) -> Any:
+        self.reads += 1
+        params = self._ctx.recorded_params()
+        if self.reads == 1:
+            return params
+        return {**params, FEATURES_PARAM: {}}
+
+    def __getattr__(self, attr: str) -> Any:
+        return getattr(self._ctx, attr)
+
+
+def test_a_branch_runs_under_the_features_its_task_was_admitted_with(sqlite_app):
+    """$1, a gather of one branch holding a gather of two: each inner branch has $0.50, so the
+    second ask of `two` is refused. A branch that read its features again would find no shares,
+    and its inner branches would spend as they liked."""
+    app = sqlite_app(":memory:")
+
+    def nested() -> Effect[Any]:
+        return (yield from gather([lambda: gather([two, one])]))
+
+    @app.register_task("nested")
+    def body(params: Any, ctx: Any) -> Any:
+        budget = MeasuredBudget(overall=1.0, run_id=params["run_id"], on_exhaust="fail")
+        forgetting: Any = _SharesForgotten(ctx)
+        return DurableHandler(forgetting, metered(), budget=budget).run(nested)
+
+    snap = app.run_until_result(app.spawn("nested", admitted({"run_id": "r1"}, root=None)))
+    assert "BudgetRefused" in str(snap.failure), snap

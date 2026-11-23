@@ -36,8 +36,8 @@ def sqlite_spawner(app: SqliteApp) -> Spawner:
 def absurd_spawner(
     engine: AbsurdEngine, retry_strategy: Any, seen: list[str] | None = None
 ) -> Spawner:
-    """Enqueue on `engine`'s SDK app, an engine of its own, routing to the spawn's queue; record
-    each child's id in `seen` if given."""
+    """Enqueue through `engine`, an engine of its own, routing to the spawn's queue, stamped as
+    the engine admits every task; record each child's id in `seen` if given."""
 
     def spawn(
         task_name: str,
@@ -47,15 +47,15 @@ def absurd_spawner(
         *,
         max_attempts: int | None = None,
     ) -> str:
-        result = engine.app.spawn(
+        result = engine.spawn(
             task_name,
             params,
-            queue=queue,
+            max_attempts,
             idempotency_key=idempotency_key,
-            max_attempts=max_attempts,
+            queue=queue,
             retry_strategy=retry_strategy,
         )
-        task_id = str(result["task_id"])
+        task_id = str(result)
         if seen is not None:
             seen.append(task_id)
         return task_id

@@ -36,6 +36,7 @@ from pydantic import BaseModel
 from effective.api import Effect, ask_llm, call_tool, gather, judge
 from effective.channels import Field, render
 from effective.domain import NoulAnswer
+from effective.govern import BudgetRefused
 from effective.interpreters.web import (
     FETCH_TOOL,
     SEARCH_TOOL,
@@ -139,6 +140,8 @@ class Finding:
     claims: tuple[Cited, ...]
     leads: tuple[Lead, ...]
     proposed: tuple[Proposed, ...] = ()
+    refused: bool = False
+    """Whether a budget refused judging a claim this finding proposed."""
 
 
 @dataclass(frozen=True)
@@ -159,7 +162,8 @@ class Evidence:
     queued: int = 0
     """The leads queued for the next step."""
     refused: bool = False
-    """Whether a budget refused scoring the leads the last step found."""
+    """Whether a budget refused scoring the leads the last step found, or judging a claim it
+    read."""
 
 
 type Stop = Literal["settled", "steps", "leads", "budget"]
@@ -181,8 +185,10 @@ def research(
     reconcile: bool = False,
 ) -> Effect[dict[str, Any]]:
     """Research `question` until every cell is settled, `steps` or the leads run out, or a budget
-    refuses a call. Refused while acting, the report holds the evidence of the steps before;
-    refused while scoring, that step's reads too; its `stopped` says which end it met. The
+    refuses a call. Refused while acting (a search, a fetch or a read), the report holds the
+    evidence of the steps before, and that step is dropped whole, the claims its other leads read
+    included; refused only while scoring or judging, that step's reads too, a claim whose judgment
+    was refused left unjudged; its `stopped` says which end it met. The
     report's `cells` gives each cell's value and the pages that state it, or `None` for a cell
     left unsettled; its `claims` lists every claim a reader proposed, kept by `_quoted` or not.
 
@@ -252,7 +258,7 @@ def act(
     claims = tuple(claim for found in reads for claim in found.claims)
     leads = tuple(dict.fromkeys(lead for found in reads for lead in found.leads))
     proposed = tuple(dict.fromkeys(p for found in reads for p in found.proposed))
-    return Finding(claims, leads, proposed)
+    return Finding(claims, leads, proposed, refused=any(found.refused for found in reads))
 
 
 def _readable(fetched: Fetched) -> bool:
@@ -298,26 +304,39 @@ def read(
         for c in found.claims
         if c.cell in cells
     )
-    if reconcile:
-        proposed = yield from _judged(question, cells, proposed)
-        claims = tuple(
-            Cited(p.cell, canonical(p.support.value), p.url)
-            for p in proposed
-            if p.support is not None and stated(p.support)
-        )
-    return Finding(claims, leads, proposed)
+    if not reconcile:
+        return Finding(claims, leads, proposed)
+    proposed, refused = yield from _judged(question, cells, proposed)
+    claims = tuple(
+        Cited(p.cell, canonical(p.support.value), p.url)
+        for p in proposed
+        if p.support is not None and stated(p.support)
+    )
+    return Finding(claims, leads, proposed, refused)
 
 
 def _judged(
     question: str, cells: Mapping[str, str], proposed: Sequence[Proposed]
-) -> Effect[tuple[Proposed, ...]]:
+) -> Effect[tuple[tuple[Proposed, ...], bool]]:
     """Each proposed claim with the reconciling model's judgment, when its quote is on its page:
     a judgment of words the page does not hold is worth nothing. A claim proposed twice is judged
-    once, so both copies carry one judgment."""
+    once, so both copies carry one judgment. A claim whose judgment a budget refused stays
+    unjudged, and the second value says whether one was."""
     located = list(dict.fromkeys(p for p in proposed if p.located))
-    judged = yield from gather([partial(judge_claim, question, cells, asdict(p)) for p in located])
+    judged = yield from gather([partial(_judgment, question, cells, asdict(p)) for p in located])
     support = dict(zip(located, judged, strict=True))
-    return tuple(replace(p, support=support.get(p)) for p in proposed)
+    unjudged = tuple(replace(p, support=support.get(p)) for p in proposed)
+    return unjudged, any(s is None for s in judged)
+
+
+def _judgment(
+    question: str, cells: Mapping[str, str], claim: Mapping[str, Any]
+) -> Effect[Support | None]:
+    """`claim`'s judgment, or `None` when a budget refuses it."""
+    try:
+        return (yield from judge_claim(question, cells, claim))
+    except BudgetRefused:
+        return None
 
 
 def brief(question: str, cells: Mapping[str, str], lead: Lead, url: str, page: Page) -> Template:
@@ -402,15 +421,16 @@ def into_evidence(
             queue.append(lead)
         tried.add(lead)
     found = any(finding.leads for _, finding in step.expanded)
+    unjudged = any(finding.refused for _, finding in step.expanded)
     evidence = replace(
         evidence,
         worth=worth,
         tried=frozenset(tried),
         steps=before.steps + 1,
         queued=len(queue),
-        refused=found and not step.scored,
+        refused=unjudged or (found and not step.scored),
     )
-    return Step(queue, evidence, done=until_settled and settled == set(before.cells))
+    return Step(queue, evidence, done=unjudged or (until_settled and settled == set(before.cells)))
 
 
 def _hosts(evidence: Evidence, cell: str) -> dict[str, set[str]]:

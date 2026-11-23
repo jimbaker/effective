@@ -295,8 +295,10 @@ def test_a_read_is_scoped_to_one_task(tmp_path, sqlite_app):
     db, ids = _two_lineages_in_one_store(tmp_path, sqlite_app)
     one = read_sqlite_task(db, ids["r-one"])
     two = read_sqlite_task(db, ids["r-two"])
-    assert [c.state["result"] for c in one] == [{"from": 11}]
-    assert [c.state["result"] for c in two] == [{"from": 22}]
+    # each task's tape opens with its own governance record, which holds no value
+    assert [c.key.stored() for c in one + two if c.state is None] == ["governed", "governed"]
+    assert [c.state["result"] for c in one if c.key.stored() != "governed"] == [{"from": 11}]
+    assert [c.state["result"] for c in two if c.key.stored() != "governed"] == [{"from": 22}]
 
 
 def test_a_mixed_lineage_read_is_unrepresentable(tmp_path, sqlite_app):

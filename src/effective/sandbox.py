@@ -34,8 +34,11 @@ from effective.domain import AsksModel, CallTool, DomainOp
 from effective.handlers.base import artifact_id
 from effective.keys import Key
 from effective.ops import (
+    ON_RECORD,
     AppendLedgerRow,
+    Arrived,
     AwaitEvent,
+    Expired,
     ReadLedgerRow,
     Scoped,
     SleepUntil,
@@ -133,10 +136,12 @@ def inspect_only(op: WorkflowOp, answers: Mapping[Key, Any]) -> Inspection:
       sleep inside one is a category error to refuse.
     - `AwaitEvent` naming no deadline — answered from `answers` if one was delivered, else
       `Unanswered`.
-    - `AwaitEvent` naming one — **refused** (`ForkedDeadline`), by `ForkedSleep`'s argument: a
-      grant says what arrived, and a deadline asks whether it arrived in time, which is a
-      question about elapsed time the fork does not spend. The deadline is DESTRUCTURED in both
-      arms rather than ignored in one, so a wait the fork cannot answer is a missing arm here
+    - `AwaitEvent` naming `ops.ON_RECORD` — answered from `answers`: `Arrived` with a delivered
+      one, else `Expired`. It asks only what is on record now.
+    - `AwaitEvent` naming any other deadline — **refused** (`ForkedDeadline`), by `ForkedSleep`'s
+      argument: a grant says what arrived, and a deadline asks whether it arrived in time, which
+      is a question about elapsed time the fork does not spend. The deadline is DESTRUCTURED in
+      every arm rather than ignored in one, so a wait the fork cannot answer is a missing arm here
       instead of a dropped field.
     - anything else — refused loudly. Guessing at a `Gather` inside a counterfactual would
       silently change what is being measured.
@@ -156,6 +161,10 @@ def inspect_only(op: WorkflowOp, answers: Mapping[Key, Any]) -> Inspection:
             raise ForkedSleep(when)
         case AwaitEvent(name=name, deadline=None):
             return Observed(answers[name]) if name in answers else Unanswered(name)
+        case AwaitEvent(name=name, deadline=datetime() as deadline) if deadline <= ON_RECORD:
+            # It asks only what is on record now, so the answer does not depend on when the
+            # counterfactual runs (`ops.ON_RECORD`).
+            return Observed(Arrived(answers[name]) if name in answers else Expired())
         case AwaitEvent(name=name, deadline=datetime() as deadline):
             raise ForkedDeadline(name, deadline)
         case Scoped():

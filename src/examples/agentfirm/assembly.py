@@ -22,14 +22,14 @@ from effective.api import Effect
 from effective.budget import MeasuredBudget
 from effective.domain import SPAWN_TOOL, CallTool
 from effective.engines import Engine
-from effective.govern import govern
 from effective.handlers.durable import DurableHandler, LedgerWriter
 from effective.interpreters.tools import spawn_tool
+from effective.permission import Governance
 
 from .knowledge import load_knowledge
 from .manifest import Manifest
-from .qtc.collect import Supervision, collect, write_off_mandate
-from .resolve import announced, resolve_cash, ruled
+from .qtc.collect import WRITE_OFF, WRITE_OFF_KIND, Supervision, collect, write_off_mandate
+from .resolve import resolve_cash
 from .settle import TASK_STATE, Result
 from .sla.authority import credit_mandate, positive
 from .sla.claim import CREDIT
@@ -49,17 +49,21 @@ class Policies:
     write_off: Mapping[str, Cents]
 
 
-def gate(policies: Policies, run: str) -> Any:
-    """The firm's gate for `run`: every policy its acts need."""
-    return govern(
-        credit_mandate(dict(policies.credit)),
-        positive(frozenset({CREDIT})),
-        write_off_mandate(dict(policies.write_off)),
+def governance(policies: Policies) -> Governance:
+    """The firm's gate as data: every policy its acts need, pinned in each task it spawns."""
+    return Governance(
         gate=GATE,
-        run_id=run,
-        announce=announced,
-        ruled=ruled,
+        policies=(
+            credit_mandate(dict(policies.credit)),
+            positive(frozenset({CREDIT})),
+            write_off_mandate(dict(policies.write_off)),
+        ),
     )
+
+
+def gate(policies: Policies, run: str) -> Any:
+    """The firm's gate for `run`."""
+    return governance(policies).layer(run)
 
 
 def task_state(engine: Engine) -> Callable[[CallTool[Any]], dict[str, Any]]:
@@ -120,10 +124,15 @@ def register(
     """
 
     def governed(ctx: Any, run: str, program: Callable[[], Any], **kwargs: Any) -> Any:
-        op_layers = (gate(policies, run), *layers)
         with ledger(str(ctx.task_id)) as writer:
             handler = DurableHandler(
-                ctx, world.domain(), ledger=writer, op_layers=op_layers, **kwargs
+                ctx,
+                world.domain(),
+                ledger=writer,
+                op_layers=layers,
+                governance=governance(policies),
+                gate_run=run,
+                **kwargs,
             )
             return handler.run(program)
 
@@ -142,7 +151,10 @@ def register(
         watched = params["obligation"], params["invoice"], params["remitted"]
         number = params.get("number", 0)
         return governed(
-            ctx, str(ctx.task_id), lambda: collect(*watched, terms, params["episode"], number)
+            ctx,
+            str(ctx.task_id),
+            lambda: collect(*watched, terms, params["episode"], number),
+            requires={WRITE_OFF: WRITE_OFF_KIND},
         )
 
     return lambda run: gate(policies, run)

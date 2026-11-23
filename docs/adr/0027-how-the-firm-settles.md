@@ -238,7 +238,7 @@ approver reads it beside the admitted credit, and the experiments score it (§13
 
 A decision above the deduction is refused by the proposal's or the critique's channel, as today.
 A claimed total of zero or less is refused by the positive-amount policy before anyone is asked;
-an admitted credit above every ruler's mandate is refused unasked (`mandate.py`). Both end the
+an admitted credit above every ruler's mandate is refused unasked (`effective.permission.mandate`). Both end the
 settlement `denied`, naming the policy and no ruler. A discount is the term's and asks nobody.
 
 ## 10. Each act's authority

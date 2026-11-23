@@ -77,7 +77,7 @@ def test_a_node_queued_twice_is_expanded_twice(backend):
     assert outcome.snap.result == ["a", "a"]
 
 
-def test_an_empty_queue_answers_before_any_step(backend):
+def test_an_empty_queue_answers_with_no_step(backend):
     rounds: list[Round[str, list[str], list[str]]] = []
 
     def spy(step: Round[str, list[str], list[str]]) -> Step[str, list[str]]:
@@ -90,7 +90,7 @@ def test_an_empty_queue_answers_before_any_step(backend):
     outcome = run(backend, program, Tree())
     assert outcome.snap.result == ["initial"]
     assert rounds == []
-    assert backend.checkpoint_keys(outcome.task) == []
+    assert backend.checkpoint_keys(outcome.task) == ["governed"]  # the record, and no step
 
 
 @pytest.mark.parametrize(

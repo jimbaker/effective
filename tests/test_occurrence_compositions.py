@@ -102,7 +102,7 @@ def test_the_engines_checkpoint_each_composed_repeat_the_recorder_records(backen
     backend.register(run_id, workflow, CountingDomain(), Fault(None), ())
     task_id = backend.spawn(run_id, run_id)
     assert backend.run_until_result(task_id).result == to_jsonable_python(result)
-    assert sorted(_engine_steps(backend, task_id)) == sorted(keys)
+    assert sorted(_engine_steps(backend, task_id)) == sorted(["governed", *keys])
 
 
 @op_layer
@@ -172,7 +172,7 @@ def test_a_layer_refusing_or_retrying_keeps_the_walks_agreeing(backend, workflow
     # a refused op leaves an entry on the recorder and no checkpoint on an engine
     answered = [entry.key.stored() for entry in recorder.trace if entry.error is None]
     assert len(answered) < len(recorder.trace) or flaky, "the layer refused nothing"
-    assert _engine_steps(backend, task_id) == answered
+    assert _engine_steps(backend, task_id) == ["governed", *answered]
 
 
 @op_layer
@@ -216,7 +216,7 @@ def test_an_op_a_layer_yields_is_placed_alike_on_every_walk(backend, workflow):
     backend.register(run_id, workflow, CountingDomain(), Fault(None), layers)
     task_id = backend.spawn(run_id, run_id)
     assert backend.run_until_result(task_id).result == to_jsonable_python(result)
-    assert sorted(_engine_steps(backend, task_id)) == sorted(keys)
+    assert sorted(_engine_steps(backend, task_id)) == sorted(["governed", *keys])
 
 
 @op_layer
@@ -268,7 +268,7 @@ def test_an_op_a_layer_yields_and_a_lower_layer_refuses_leaves_no_entry(backend)
     backend.register(run_id, asks_a_twice, CountingDomain(), Fault(None), layers)
     task_id = backend.spawn(run_id, run_id)
     assert backend.run_until_result(task_id).result == result
-    assert _engine_steps(backend, task_id) == keys
+    assert _engine_steps(backend, task_id) == ["governed", *keys]
 
 
 def test_a_retry_over_a_layers_op_places_alike_on_every_walk(backend):
@@ -284,7 +284,7 @@ def test_a_retry_over_a_layers_op_places_alike_on_every_walk(backend):
     backend.register(run_id, a_then_b, CountingDomain(flaky=True), Fault(None), layers)
     task_id = backend.spawn(run_id, run_id)
     assert backend.run_until_result(task_id).result == result
-    assert sorted(_engine_steps(backend, task_id)) == sorted(keys)
+    assert sorted(_engine_steps(backend, task_id)) == sorted(["governed", *keys])
 
 
 class _Fails(Mapping[str, Any]):
@@ -359,7 +359,7 @@ def test_a_reforward_places_alike_on_every_walk(backend, workflow, layers, fail)
     backend.register(run_id, workflow, domain, Fault(None), layers)
     task_id = backend.spawn(run_id, run_id)
     assert backend.run_until_result(task_id).result == to_jsonable_python(result)
-    assert sorted(_engine_steps(backend, task_id)) == keys
+    assert sorted(_engine_steps(backend, task_id)) == sorted(["governed", *keys])
     assert answers.asked == domain.asked
 
 
@@ -485,7 +485,7 @@ def test_a_resumed_run_keeps_the_walks_agreeing(backend, workflow):
         snapshot = backend.run_until_result(task_id)
     assert snapshot.result == to_jsonable_python(out)
     engine = [key for key in _engine_steps(backend, task_id) if "event;" not in key]
-    assert sorted(engine) == sorted(steps)
+    assert sorted(engine) == sorted(["governed", *steps])
 
 
 @pytest.mark.parametrize(

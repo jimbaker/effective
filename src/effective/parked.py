@@ -40,6 +40,7 @@ from uuid import UUID
 
 from effective.engines import wall_clock
 from effective.engines.sqlite import SqliteApp, connect
+from effective.govern import revocation_of
 from effective.graph.view import PARKED
 from effective.keys import Key, Segment, compose_key
 from effective.ruling import ruled_answer
@@ -310,6 +311,20 @@ def answer(app: SqliteApp | AbsurdEngine, park: ParkedTask, payload: Any, *, by:
     return park.wake_event
 
 
+def revoke(app: SqliteApp | AbsurdEngine, park: ParkedTask, *, by: Segment, reason: str) -> Key:
+    """Revoke the approval given, or still to be given, at the gate park you READ, and return the
+    name emitted (`govern.revocation_of`). The caller learns the verdict from the run: its op is
+    refused only if the revocation was on record when the gate checked, and on Absurd outside a
+    gather the gate checks one claim before the op runs.
+
+    A ruling by `by`, so on a store with a root `by` must be a ruler the root registers. First
+    write wins, as for `answer`: a revocation stands, and to approve again a new ask is needed. An
+    op already dispatched is not reached."""
+    name = revocation_of(Key.parse(park.wake_event))
+    app.emit_event(name, ruled_answer(name, {"reason": reason}, by=by))
+    return name
+
+
 __all__ = [
     "ParkedTask",
     "answer",
@@ -317,4 +332,5 @@ __all__ = [
     "read_absurd_parked",
     "read_sqlite_parked",
     "read_sqlite_parked_conn",
+    "revoke",
 ]

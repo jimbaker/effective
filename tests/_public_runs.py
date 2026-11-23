@@ -122,7 +122,7 @@ def _handler(ctx: Any, domain: Calls, gate: Any, params: dict[str, Any]) -> Dura
     by hand, through its own `cost.Contract`, and this tree reads its format from them."""
     match getattr(cost, "Contract", None):
         case None:
-            return DurableHandler(ctx, domain, ledger=None, op_layers=(gate,), params=params)
+            return DurableHandler(ctx, domain, ledger=None, op_layers=(gate,))
         case released:
             contract = released.from_params(params)
             # The release's handler takes `contract`, and its source is what runs here.

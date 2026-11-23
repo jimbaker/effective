@@ -82,7 +82,7 @@ def test_a_raw_spawn_at_depth_zero_is_refused_into_the_workflow(app):
 
     @app.register_task("parent")
     def parent(params, ctx):
-        return DurableHandler(ctx, spawning_domain(app), params=params).run(lambda: raw_spawn())
+        return DurableHandler(ctx, spawning_domain(app)).run(lambda: raw_spawn())
 
     snap = app.run_until_result(app.spawn("parent", {BUDGET_DEPTH_PARAM: 0}))
 
@@ -99,7 +99,7 @@ def test_a_spawned_childs_depth_is_stamped_below_its_parent(app, requested):
 
     @app.register_task("parent")
     def parent(params, ctx):
-        return DurableHandler(ctx, spawning_domain(app), params=params).run(
+        return DurableHandler(ctx, spawning_domain(app)).run(
             lambda: raw_spawn(**{BUDGET_DEPTH_PARAM: requested})
         )
 
@@ -136,7 +136,7 @@ def test_a_gather_branch_is_held_to_its_task_depth(app):
 
     @app.register_task("parent")
     def parent(params, ctx):
-        return DurableHandler(ctx, spawning_domain(app), params=params).run(
+        return DurableHandler(ctx, spawning_domain(app)).run(
             lambda: gather([raw_spawn, raw_spawn])
         )
 
@@ -153,7 +153,7 @@ def test_a_task_without_a_depth_spawns_unbounded(app):
 
     @app.register_task("parent")
     def parent(params, ctx):
-        return DurableHandler(ctx, spawning_domain(app), params=params).run(lambda: raw_spawn())
+        return DurableHandler(ctx, spawning_domain(app)).run(lambda: raw_spawn())
 
     snap = app.run_until_result(app.spawn("parent", {}))
 
@@ -173,9 +173,7 @@ def test_a_respawn_successor_keeps_its_depth_and_is_not_refused(app):
     @app.register_task("chain")
     def chain_task(params, ctx):
         chain = Chain.from_params(params, task="chain", schema=int, initial=0, run_id="r-chain")
-        return DurableHandler(ctx, spawning_domain(app), params=params).run(
-            lambda: respawn(step, chain)
-        )
+        return DurableHandler(ctx, spawning_domain(app)).run(lambda: respawn(step, chain))
 
     app.spawn("chain", {BUDGET_DEPTH_PARAM: 0})
     for _ in range(6):
@@ -216,7 +214,7 @@ def fork_of_a_spawning_base(tmp_path, *, base_depth, sweep_params):
     @app.register_task("base")
     def base(params, ctx):
         ledger = SqliteLedger(app.conn, "r-base", app.write_lock)
-        return DurableHandler(ctx, spawning_domain(app), ledger=ledger, params=params).run(
+        return DurableHandler(ctx, spawning_domain(app), ledger=ledger).run(
             lambda: spawning_base(mid)
         )
 
@@ -254,7 +252,7 @@ def fork_of_a_spawning_base(tmp_path, *, base_depth, sweep_params):
             )
             return (yield from join_fork(handle))
 
-        return DurableHandler(ctx, spawning_domain(app), params=params).run(workflow)
+        return DurableHandler(ctx, spawning_domain(app)).run(workflow)
 
     outcome = app.run_until_result(app.spawn("sweep", sweep_params), max_batches=256)
     app.close()
@@ -294,9 +292,7 @@ def test_a_spawned_child_cannot_carry_the_substrates_reserved_params(app):
 
     @app.register_task("parent")
     def parent(params, ctx):
-        return DurableHandler(ctx, spawning_domain(app), params=params).run(
-            lambda: raw_spawn(**forged)
-        )
+        return DurableHandler(ctx, spawning_domain(app)).run(lambda: raw_spawn(**forged))
 
     app.run_until_result(app.spawn("parent", {BUDGET_DEPTH_PARAM: 3}))
 
@@ -318,7 +314,7 @@ def test_the_spawn_capability_answers_only_its_reserved_name(app):
     def parent(params, ctx):
         # Named, so the only door left to refuse it is the capability's own name check.
         named = SpawnArgs(task_name="child", params={}, idempotency_key="chosen")
-        return DurableHandler(ctx, aliased, params=params).run(
+        return DurableHandler(ctx, aliased).run(
             lambda: call_tool("delegate", named.model_dump(), SpawnResult)
         )
 
@@ -335,7 +331,7 @@ def test_a_malformed_depth_is_a_refusal_not_a_crash(app, depth):
 
     @app.register_task("parent")
     def parent(params, ctx):
-        return DurableHandler(ctx, spawning_domain(app), params=params).run(lambda: raw_spawn())
+        return DurableHandler(ctx, spawning_domain(app)).run(lambda: raw_spawn())
 
     snap = app.run_until_result(app.spawn("parent", {BUDGET_DEPTH_PARAM: depth}))
 
@@ -364,7 +360,7 @@ def test_a_spawn_with_malformed_args_is_refused(app, args):
 
     @app.register_task("parent")
     def parent(params, ctx):
-        return DurableHandler(ctx, spawning_domain(app), params=params).run(workflow)
+        return DurableHandler(ctx, spawning_domain(app)).run(workflow)
 
     snap = app.run_until_result(app.spawn("parent", {}))
 
@@ -394,9 +390,7 @@ def test_a_respawn_successor_is_held_to_its_task_depth(app, chain_params):
             generation=carried.generation,
             params=chain_params,
         )
-        return DurableHandler(ctx, spawning_domain(app), params=params).run(
-            lambda: respawn(step, chain)
-        )
+        return DurableHandler(ctx, spawning_domain(app)).run(lambda: respawn(step, chain))
 
     app.spawn("chain", {BUDGET_DEPTH_PARAM: 0})
     for _ in range(6):

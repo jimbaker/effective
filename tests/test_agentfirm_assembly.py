@@ -13,6 +13,7 @@ from _month import ALICE, BOB, POLICIES, SUPERVISION, settled_as
 from effective import Usage
 from effective.keys import Segment
 from effective.parked import answer
+from effective.permission import ASKED, bindings
 from examples.agentfirm.ar import Round
 from examples.agentfirm.assembly import operations, register, resolution
 from examples.agentfirm.cases import SLA_CAP, Case
@@ -23,7 +24,6 @@ from examples.agentfirm.knowledge import NO_RULES, Pinned
 from examples.agentfirm.manifest import Manifest
 from examples.agentfirm.paper import AS_CLAIMED
 from examples.agentfirm.qtc.collect import WRITE_OFF, Collected
-from examples.agentfirm.resolve import ASKED, bindings
 from examples.agentfirm.settle import Settled
 from examples.agentfirm.sla.authority import APPROVE_CREDIT
 from examples.agentfirm.world import World

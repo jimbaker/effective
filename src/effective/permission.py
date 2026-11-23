@@ -22,28 +22,45 @@ from recorded state, with no captured continuation.
 ``.rationale``, so a domain's event model stays in the domain.
 """
 
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, assert_never
+from typing import Annotated, Any, Literal, assert_never
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic_core import to_jsonable_python
 
 from effective.govern import (
     Ask,
     GateState,
+    Park,
     Policy,
     Proceed,
     Refused,
     answers_for,
+    fuse_prompt,
+    govern,
     park,
     refuse,
     ruler_of,
 )
-from effective.handlers.base import effect_of, placed_key
-from effective.keys import AuthorityTag, Index, Key, Name, Scope, compose_key
-from effective.keys.grammar import KeySyntaxError, parse
+from effective.govern import Verdict as Gating
+from effective.handlers.base import effect_digest, effect_of, placed_key
+from effective.keys import (
+    QUALIFYING_TAGS,
+    AuthorityTag,
+    Index,
+    Key,
+    Name,
+    Run,
+    Scope,
+    Segment,
+    compose_key,
+)
+from effective.keys.frame import split_frames
+from effective.keys.grammar import KeySyntaxError, parse, render_terms
 from effective.layers import OpLayer, layer_run_state, op_layer
-from effective.ops import AwaitEvent, WorkflowOp, current_generation
+from effective.ops import AppendLedgerRow, AwaitEvent, LedgerRow, WorkflowOp, current_generation
+from effective.ruling import split_ruling
 
 APPROVE = AuthorityTag("approve", scope=Scope.SETTLEMENT)
 """The human-tier approval namespace — its names ARE the authorization.
@@ -481,3 +498,433 @@ def cascade(tiers: list[Tier], default: Verdict = FAIL_CLOSED) -> OpLayer[Any]:
                 assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
 
     return gate
+
+
+# --- mandates: who may rule on a ledger row, up to how much ---------------------------------
+#
+# A mandate is an approval policy over ledger rows of one kind: who proposed a row, how much it
+# measures, and each ruler's limit. A row measured at most `unasked`, which `within` admits,
+# proceeds unasked. Any other row that no ruler's limit covers is refused unasked, so a mandate
+# with no rulers never parks. The rest are ruled on:
+#
+# | the latest answer | its ruler               | the row                      |
+# |-------------------|-------------------------|------------------------------|
+# | none              |                         | parks                        |
+# | any               | the row's proposer      | parks again                  |
+# | any               | unnamed                 | parks again                  |
+# | any               | whose limit is below it | parks again                  |
+# | approve           | whose limit covers it   | proceeds                     |
+# | any other         | whose limit covers it   | is refused, naming the ruler |
+#
+# A park again says why in its ask's `detail["because"]`. The ruler is the name the host asserts;
+# authenticating it, and granting or withdrawing a mandate, are the host's. A ruling binds the
+# digest of the row it rules on, so it cannot approve another.
+
+NOT_APPROVED = "not approved"
+BEYOND_EVERY_MANDATE = "no ruler's mandate covers this amount"
+
+PROPOSERS_RULING = "its proposer's approval does not count"
+UNNAMED_RULING = "an unnamed ruling does not count"
+BEYOND_THE_RULERS = "the ruler's mandate does not cover it"
+"""Why a mandate parks again, as its ask's `detail["because"]`."""
+
+
+def _ruled(
+    policy: str,
+    ask: Ask,
+    state: GateState,
+    rulers: Mapping[str, int],
+    measured: int,
+    proposer: str,
+) -> Gating:
+    """The verdict on a ruled row whose `ask` names it: by the latest answer and its ruler."""
+
+    def again(because: str, **more: str) -> Gating:
+        detail = {**ask.detail, "because": because, **more}
+        return park(Ask(ask.policy, ask.prompt, detail, ask.binds))
+
+    match answers_for(state, policy), ruler_of(state, policy):
+        case [], _:
+            return park(ask)
+        case _, Segment() as ruler if ruler == proposer:
+            return again(PROPOSERS_RULING)
+        case _, None:
+            return again(UNNAMED_RULING)
+        case _, Segment() as ruler if ruler not in rulers or rulers[ruler] < measured:
+            held = {"limit": str(rulers[ruler])} if ruler in rulers else {}
+            return again(BEYOND_THE_RULERS, ruler=ruler, **held)
+        case [*_, {"decision": "approve"}], _:
+            return Proceed()
+        case _, ruler:
+            return refuse(NOT_APPROVED, policy=policy, by=ruler)
+
+
+class NotARulerTable(TypeError):
+    """A mandate's rulers given as something other than a mapping of ruler to limit, such as one
+    name, whose `in` would match any part of it."""
+
+    def __init__(self, given: str) -> None:
+        super().__init__(given)
+        self.given = given
+
+    def __str__(self) -> str:
+        return f"a mandate's rulers must map each ruler to a limit, not a {self.given}"
+
+
+def mandate(
+    policy: str,
+    kind: str,
+    *,
+    prompt: str,
+    measure: Callable[[Mapping[str, object]], int],
+    rulers: Mapping[str, int],
+    unasked: int,
+    terms: Callable[[Mapping[str, object]], dict[str, str]],
+    within: Callable[[Mapping[str, object]], bool] = lambda row: True,
+    proposer: Callable[[Mapping[str, object]], str] = lambda row: str(row.get("proposed_by", "")),
+) -> Policy:
+    """A policy over ledger rows of `kind`: a row whose `measure` is at most `unasked` and which
+    `within` admits proceeds; otherwise it parks for a ruler other than its `proposer`, by
+    default the row's `proposed_by`, whose limit in `rulers` covers the measure. A measure no
+    ruler's limit covers is refused unasked."""
+    if not isinstance(rulers, Mapping):
+        raise NotARulerTable(type(rulers).__name__)
+
+    def decide(op: WorkflowOp, state: GateState) -> Gating:
+        match op:
+            case AppendLedgerRow(row=row) if row.kind == kind:
+                pass
+            case _:
+                return Proceed()
+        fields = row.model_dump(mode="json")
+        measured, proposed = measure(fields), proposer(fields)
+        if measured <= unasked and within(fields):
+            return Proceed()
+        if not any(limit >= measured for limit in rulers.values()):
+            return refuse(BEYOND_EVERY_MANDATE, policy=policy)
+        ask = Ask(policy, prompt, terms(fields) | {"proposer": proposed}, effect_digest(op))
+        return _ruled(policy, ask, state, rulers, measured, proposed)
+
+    return decide
+
+
+# --- governance as data: what a run pins, and a spawned child rebuilds ---------------------
+
+
+def _named_apart(name: str) -> str:
+    """`name`, when it is one key segment that names a policy in the root's scope as well."""
+    policy = Name(name)
+    compose_key(t"root:{policy}")
+    return name
+
+
+type PolicyName = Annotated[str, AfterValidator(_named_apart)]
+"""A policy's name: one key segment, so it holds no `:`, which sets the root's policies apart
+(`conjoined`)."""
+
+
+class MandateConfig(BaseModel):
+    """A `mandate` as data, so a run can pin it and a child it spawns rebuild the same policy. It
+    is the policy: a gate calls it on each op."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["mandate"] = "mandate"
+    policy: PolicyName
+    row: str
+    """The kind of ledger row the mandate gates."""
+    prompt: str
+    measure: str | None = None
+    """The row's field whose whole number the rulers' limits cover; `None` measures a row as 1."""
+    rulers: dict[str, int]
+    unasked: int = 0
+    terms: tuple[str, ...]
+    """The row's fields the ruler is shown."""
+    evidence: tuple[str, ...] = ()
+    """The row's fields the ruler is shown when the row holds them."""
+    proposer: str | None = None
+    """Who proposed every row it gates; `None` reads each row's `proposed_by`."""
+
+    def __call__(self, op: WorkflowOp, state: GateState) -> Gating:
+        decide = mandate(
+            self.policy,
+            self.row,
+            prompt=self.prompt,
+            measure=self._measured,
+            rulers=self.rulers,
+            unasked=self.unasked,
+            terms=self._shown,
+            proposer=self._proposed_by,
+        )
+        return decide(op, state)
+
+    def _measured(self, row: Mapping[str, object]) -> int:
+        return 1 if self.measure is None else int(str(row[self.measure]))
+
+    def _proposed_by(self, row: Mapping[str, object]) -> str:
+        return str(row.get("proposed_by", "")) if self.proposer is None else self.proposer
+
+    def _shown(self, row: Mapping[str, object]) -> dict[str, str]:
+        held = (k for k in self.evidence if k in row)
+        return {k: str(row[k]) for k in self.terms} | {k: str(row[k]) for k in held}
+
+
+class PositiveConfig(BaseModel):
+    """A policy refusing a row of one of `rows` whose `field` is zero or less, as data; a gate
+    calls it on each op."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["positive"] = "positive"
+    policy: PolicyName
+    rows: frozenset[str]
+    field: str = "amount"
+    reason: str
+
+    def __call__(self, op: WorkflowOp, state: GateState) -> Gating:
+        match op:
+            case AppendLedgerRow(row=row) if row.kind in self.rows and (
+                int(row.get(self.field, 0)) <= 0
+            ):
+                return refuse(self.reason, policy=self.policy)
+            case _:
+                return Proceed()
+
+
+type PolicyConfig = Annotated[MandateConfig | PositiveConfig, Field(discriminator="kind")]
+
+
+class NamedTwice(ValueError):
+    """Two of one gate's policies under one name, so one ruling would answer both."""
+
+    def __init__(self, names: list[str]) -> None:
+        super().__init__(names)
+        self.names = names
+
+    def __str__(self) -> str:
+        return f"a gate's policies are each named once; named twice: {self.names}"
+
+
+def _gated(config: PolicyConfig) -> frozenset[tuple[str, str]]:
+    """`config`'s name beside each kind of ledger row it gates."""
+    match config:
+        case MandateConfig(policy=policy, row=row):
+            return frozenset({(policy, row)})
+        case PositiveConfig(policy=policy, rows=rows):
+            return frozenset((policy, row) for row in rows)
+        case unreachable:
+            assert_never(unreachable)
+
+
+class Governance(BaseModel):
+    """The gate a run's ops pass, as data: its name and its policies. A durable handler given it
+    builds the gate, and pins it in the params of each child it spawns, so the child's handler
+    builds the same gate."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    gate: str
+    policies: tuple[PolicyConfig, ...] = Field(min_length=1)
+
+    @field_validator("policies")
+    @classmethod
+    def _each_named_once(cls, policies: tuple[PolicyConfig, ...]) -> tuple[PolicyConfig, ...]:
+        names = [config.policy for config in policies]
+        if twice := sorted({name for name in names if names.count(name) > 1}):
+            raise NamedTwice(twice)
+        return policies
+
+    def names(self) -> frozenset[str]:
+        return frozenset(config.policy for config in self.policies)
+
+    def gates(self) -> frozenset[tuple[str, str]]:
+        """Each policy's name beside each kind of ledger row it gates."""
+        return frozenset().union(*map(_gated, self.policies))
+
+    def rulers(self) -> frozenset[str]:
+        """Everyone its mandates' ruler tables name."""
+        return frozenset().union(
+            *(config.rulers for config in self.policies if isinstance(config, MandateConfig))
+        )
+
+    def layer(self, run_id: str) -> OpLayer[Any]:
+        """The gate for `run_id`, writing each ask and ruling as an approval's rows."""
+        return govern(
+            *self.policies,
+            gate=self.gate,
+            run_id=run_id,
+            announce=announced,
+            ruled=ruled,
+            revocable=True,
+        )
+
+
+class RootScope(BaseModel):
+    """The governance a store holds over every run it admits, at one revision of the store's
+    append-only history of it. The store stamps the revision in force into each task it inserts
+    (`ROOT_PARAM`), and `None` when it holds none."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    revision: int
+    governance: Governance
+
+
+class Unregistered(PermissionError):
+    """A ruling from outside a run by someone the ruler tables of its store's root, at the
+    revision in force, do not name."""
+
+    def __init__(self, by: str, revision: int) -> None:
+        super().__init__(by, revision)
+        self.by, self.revision = by, revision
+
+    def __str__(self) -> str:
+        return f"{self.by} is in no ruler table of the root at revision {self.revision}"
+
+
+def refuse_an_unregistered_ruler(root: RootScope | None, payload: object) -> None:
+    """Raise `Unregistered` when `payload` is a ruling by someone outside `root`'s register: the
+    rulers its ruler tables name. A store with no root registers no one, and refuses no one."""
+    match root, split_ruling(payload):
+        case RootScope(governance=governance, revision=revision), (Segment() as by, _) if (
+            by not in governance.rulers()
+        ):
+            raise Unregistered(by, revision)
+        case _:
+            return
+
+
+def _rooted(root: Governance) -> tuple[PolicyConfig, ...]:
+    """`root`'s policies, each named in the root's scope: the root's `approve-write-off` asks, and
+    is answered, as `root:approve-write-off`. A policy's own name is one key segment, so it holds
+    no `:`, and the root's names are apart from every run's."""
+
+    def scoped(config: PolicyConfig) -> PolicyConfig:
+        policy = Name(config.policy)
+        return config.model_copy(update={"policy": compose_key(t"root:{policy}").stored()})
+
+    return tuple(map(scoped, root.policies))
+
+
+def conjoined(root: Governance | None, own: Governance | None) -> Governance | None:
+    """The one gate that holds `root`'s policies, named in the root's scope, and the run's `own`,
+    under the run's gate name, else the root's. Each scope's policies ask, and are answered, apart,
+    so the root and the run may each hold a policy of one name under rulers of their own."""
+    match root, own:
+        case Governance() as held, Governance() as given:
+            return given.model_copy(update={"policies": (*_rooted(held), *given.policies)})
+        case Governance() as held, None:
+            return held.model_copy(update={"policies": _rooted(held)})
+        case None, _:
+            return own
+
+
+class RecordedGovernance(BaseModel):
+    """What governs a run, as it records it on its tape when it is admitted: its own governance,
+    `None` for a run its root alone governs, and the run its gate's asks are written under. The
+    run's replay and a fork of it are governed by this record, whatever their registration says."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    governance: Governance | None
+    gate_run: str
+
+
+# --- the rows an approval writes: its ask before it parks, and who ruled -----------------------
+
+ASKED = "approval_asked"
+"""The kind of the ledger row that carries a park's ask to whoever answers it."""
+
+RULED = "approval_ruled"
+"""The kind of the ledger row that records who answered a park, and what."""
+
+
+def _approval_row(row: Literal["asked", "ruled"], state: GateState) -> Key:
+    """Where an approval's rows live: the gate, the run, its generation, the pass, and where the
+    gated op runs, its gather branch included; a gate no walk places names it by the park."""
+    gate, run, generation = Name(state.gate), Run(state.run_id), Index(state.generation)
+    passed = Index(state.pass_n)
+    where = state.park_name if state.placement is None else state.placement
+    match row:
+        case "asked":
+            return compose_key(
+                t"approval-asked:{gate},{run},generation={generation:default=0},"
+                t"pass-n={passed:default=0};{where:domain=any}"
+            )
+        case "ruled":
+            return compose_key(
+                t"approval-ruled:{gate},{run},generation={generation:default=0},"
+                t"pass-n={passed:default=0};{where:domain=any}"
+            )
+        case unreachable:
+            assert_never(unreachable)
+
+
+def announced(parked: Park, state: GateState) -> WorkflowOp:
+    """The park's ask as a ledger row, written before the run parks: the prompt, each ask's
+    detail and the effect it binds, so whoever answers reads the terms before ruling on them;
+    and the park, by its name and its frames.
+
+    A ledger's ids are unique across runs, so the row is named by the gate, the run, its
+    generation and the pass, and by where the gated op runs: two resolutions gathered in one run
+    write two rows, and two gates on one op a row each."""
+    return AppendLedgerRow(
+        row=LedgerRow(
+            event_id=_approval_row("asked", state),
+            kind=ASKED,
+            ask=fuse_prompt(parked),
+            detail=[dict(ask.detail) for ask in parked.asks],
+            binds={ask.policy: ask.binds for ask in parked.asks if ask.binds is not None},
+            park=state.park_name.stored(),
+            frames=[] if state.placement is None else split_frames(state.placement.stored())[0],
+        )
+    )
+
+
+def _asked(rows: Iterable[Mapping[str, Any]], wake_event: str) -> Mapping[str, Any]:
+    """The ask row of the park registered as `wake_event`, read from `rows`: the latest row naming
+    that park under the same frames. A fork's rename of the park is dropped first, since the ask
+    row holds the name the gate asked under, which the fork's wake event renames."""
+    parked = split_frames(_as_asked(wake_event))
+
+    def here(row: Mapping[str, Any]) -> bool:
+        frames, identity = split_frames(row["park"])
+        return parked == ((*row["frames"], *frames), identity)
+
+    (*_, row) = [row for row in rows if row["kind"] == ASKED and here(row)]
+    return row
+
+
+def _as_asked(wake_event: str) -> str:
+    """`wake_event` with a fork's leading rename (a term tagged by `QUALIFYING_TAGS`) dropped: the
+    park's name as its gate asked it. A name that opens with no such tag is returned as it is,
+    unparsed."""
+    if wake_event.partition(":")[0] not in QUALIFYING_TAGS:
+        return wake_event
+    key = Key.parse(wake_event)
+    terms = key.terms()
+    at = next((i for i, term in enumerate(terms) if term.tag not in QUALIFYING_TAGS), len(terms))
+    return render_terms(terms[at:], key.structure().occurrence) if at else wake_event
+
+
+def bindings(rows: Iterable[Mapping[str, Any]], wake_event: str) -> Mapping[str, Segment]:
+    """The digest each ask binds at the park registered as `wake_event`, by policy, read from the
+    ask rows in `rows`, the latest that names the park.
+
+    For a fork's park, pass its base's rows and then the fork's own, in that order: a fork asks in
+    its tail under the park name its base asked under, so its own ask must come last to be the
+    one read, and an ask in its prefix is found among the base's."""
+    row = _asked(rows, wake_event)
+    return {policy: Segment(digest) for policy, digest in row["binds"].items()}
+
+
+def ruled(parked: Park, state: GateState, by: Segment | None, answer: Any) -> WorkflowOp:
+    """Who ruled on a park, and what, as a ledger row under its ask's coordinates."""
+    return AppendLedgerRow(
+        row=LedgerRow(
+            event_id=_approval_row("ruled", state),
+            kind=RULED,
+            ruler=by,
+            answer=to_jsonable_python(answer),
+        )
+    )

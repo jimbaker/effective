@@ -212,13 +212,9 @@ def test_cancelling_a_parked_child_ends_it_and_raises_the_cancel_in_its_parent(e
         tools=make_tool_runner({}, agents={SPAWN_TOOL: spawn_tool(spawner)}),
     )
     engine.register_task("waits")(
-        lambda params, ctx: DurableHandler(ctx, NoDomain(), params=params).run(
-            lambda: waiting("child")
-        )
+        lambda params, ctx: DurableHandler(ctx, NoDomain()).run(lambda: waiting("child"))
     )
-    engine.register_task("parent")(
-        lambda params, ctx: DurableHandler(ctx, domain, params=params).run(supervises)
-    )
+    engine.register_task("parent")(lambda params, ctx: DurableHandler(ctx, domain).run(supervises))
 
     parent = engine.spawn("parent", {"run_id": "p"})
     engine.run_until_result(parent)
@@ -315,7 +311,7 @@ def test_a_parent_that_leaves_its_childs_cancel_uncaught_fails_on_the_attempt_it
             llm=lambda _op: ("", Usage()),
             tools=make_tool_runner({}, agents={SPAWN_TOOL: spawn_tool(spawner)}),
         )
-        return DurableHandler(ctx, domain, params=params).run(supervises)
+        return DurableHandler(ctx, domain).run(supervises)
 
     def never():
         return (yield from await_event("never", dict))

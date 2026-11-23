@@ -43,9 +43,17 @@ from effective.layers import op_layer
 from effective.ops import Addressing
 
 PROBES = frozenset(
-    {"_supports_peek", "_supports_await_until", "_race_capable", "race_clock", "race_time"}
+    {
+        "_supports_peek",
+        "_supports_await_until",
+        "_race_capable",
+        "race_clock",
+        "race_time",
+        "_refuse_a_deadline_in_a_forked_tail",
+    }
 )
-"""Functions that ask whether a capability exists, or that ARE the clock."""
+"""Functions that ask whether a capability exists, that walk the wrapper stack to a wrapper's own
+rule, or that ARE the clock."""
 
 WRAPPERS = frozenset(cls.__name__ for cls in durable._WRAPPERS)
 CTX_PARAMS = frozenset({"ctx", "at"})

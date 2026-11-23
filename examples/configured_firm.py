@@ -60,9 +60,11 @@ COUNTERS = ("rev", "successor")
 
 
 def named(node: Node) -> str:
-    """A step by its op, and a ledger row by its event with its place in its chain. Every row
-    belongs to the one settlement, `INV-BOB-2026-09` paid by `PAY-BOB-70`, so the drawing leaves
-    the settlement out."""
+    """A step by its op, a wait by the namespace it waits in, and a ledger row by its event with
+    its place in its chain. Every row belongs to the one settlement, `INV-BOB-2026-09` paid by
+    `PAY-BOB-70`, so the drawing leaves the settlement out."""
+    if node.kind == "await":
+        return node.key.partition(";")[2].partition(":")[0]
     if node.kind != "ledger":
         return node.key.rpartition(";")[2].removeprefix("tool:").partition("#")[0]
     tag, _, coordinates = node.key.partition(";")[2].partition(";")[0].partition(":")
@@ -149,9 +151,10 @@ def main_() -> None:
     links, marked = [], []
     for index, phase in enumerate(regroup(shown, of.__getitem__, dropped=()).nodes):
         held = [by_key[key] for key in phase.members]
-        steps = listed(named(node) for node in held if node.kind != "ledger")
+        steps = listed(named(node) for node in held if node.kind not in ("ledger", "await"))
+        waits = listed(named(node) for node in held if node.kind == "await")
         rows = listed(named(node) for node in held if node.kind == "ledger")
-        facts = (("steps", steps), ("records", rows))
+        facts = (("steps", steps), ("waits", waits), ("records", rows))
         links.append(Link(phase.key, tuple((name, text) for name, text in facts if text)))
         if any(node.key not in plain for node in held):
             marked.append(f"c{index}")

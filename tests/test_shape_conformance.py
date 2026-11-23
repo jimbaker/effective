@@ -247,7 +247,8 @@ def row(shape: str, budget: int) -> Shape:
         answer=partial(answer, shape, budget),
         ledger_ids=partial(expected_rows, shape=shape, budget=budget),
         count=lambda base: (
-            2 * len(leaves(shape, budget))
+            1  # the governance record
+            + 2 * len(leaves(shape, budget))
             + base.domain.calls.count("split")
             + base.domain.calls.count("join")
         ),
@@ -282,12 +283,14 @@ def test_the_nested_spelling_names_each_level_inside_its_parent(backend):
         "d:1;step;tool:leaf",
         "d:2;step;tool:leaf",
         "d:3;step;tool:leaf",
+        "governed",
     ]
     assert placed(backend, nested) == [
         "d:0;d:1;d:2;d:3;step;tool:leaf",
         "d:0;d:1;d:2;step;tool:leaf",
         "d:0;d:1;step;tool:leaf",
         "d:0;step;tool:leaf",
+        "governed",
     ]
 
 
@@ -408,7 +411,7 @@ SEARCH = Shape(
     domain=Tree,
     answer=lambda: SEARCH_ANSWER,
     ledger_ids=search_rows,
-    count=lambda _base: 2 * len(SEARCH_ROLLOUTS) + ROUNDS,
+    count=lambda _base: 1 + 2 * len(SEARCH_ROLLOUTS) + ROUNDS,  # the governance record first
 )
 """A search checkpoints each rollout and its row, and one join per round."""
 

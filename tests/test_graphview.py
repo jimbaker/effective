@@ -19,7 +19,7 @@ from _steps import placed_step
 from effective.api import append_ledger, ask_llm, await_event, call_tool, gather, scoped
 from effective.checkpoints import keys, read_sqlite_conn
 from effective.combinators import Answered, Deeper, descend, fixpoint, recurse
-from effective.cost import MeteredInterpreter, Usage, marked
+from effective.cost import MeteredInterpreter, Usage, admitted
 from effective.domain import CallTool
 from effective.engines.sqlite import SqliteApp, SqliteLedger
 from effective.graph.view import (
@@ -850,20 +850,22 @@ def test_experiment_legibility_at_three_scales(tmp_path, capsys, sqlite_app):
 
     by_name = {name: (unrolled, folded) for name, unrolled, folded in graphs}
     loop_unrolled, loop_folded = by_name["loop"]
-    assert len(loop_unrolled.nodes) == 300  # three ops x 100 iterations
-    assert len(loop_folded.nodes) == 3  # ...and three boxes with counts
+    # the governance record, then three ops x 100 iterations
+    assert len(loop_unrolled.nodes) == 1 + 300
+    assert len(loop_folded.nodes) == 1 + 3  # ...and the record and three boxes with counts
     assert loop_folded.cyclic is True
-    assert loop_folded.executions == 300  # the facts survive the fold
+    assert loop_folded.executions == 1 + 300  # the facts survive the fold
     assert len(to_mermaid(loop_folded)) < len(to_mermaid(loop_unrolled)) / 20
 
     fan_unrolled, fan_folded = by_name["fan"]
-    assert len(fan_unrolled.nodes) == 9  # 4 branches x (tool + ledger) + the join row
+    # the governance record, 4 branches x (tool + ledger) and the join row
+    assert len(fan_unrolled.nodes) == 1 + 9
     # SIX, the experiment's second finding. The branch COORDINATE folds (four
     # `gather:0,i;tool:fetch` become one `tool:fetch` x4), but each branch's ledger row carries
     # the branch as data in its id (`b:0,{subject}`…`b:3,{subject}`, a `Subject`), and the fold
     # works on the KEY. Data-dependent names are different nodes, because
     # as ledger rows they really are.
-    assert len(fan_folded.nodes) == 6
+    assert len(fan_folded.nodes) == 1 + 6  # and the governance record, which folds with nothing
     assert next(n.count for n in fan_folded.nodes if n.key == "gather:*,*;step;tool:fetch") == 4
 
     # The remedy already exists and is the same one cross-run alignment uses: canonicalize the
@@ -876,7 +878,7 @@ def test_experiment_legibility_at_three_scales(tmp_path, capsys, sqlite_app):
             "r-fan", list(canonical(keys_of(fan_unrolled), scrub=[f"b:{i}" for i in range(4)]))
         )
     )
-    assert len(scrubbed.nodes) == 3  # fetch, the branch row, the join row
+    assert len(scrubbed.nodes) == 1 + 3  # the record, fetch, the branch row, the join row
 
     small_unrolled, small_folded = by_name["small"]
     assert len(small_folded.nodes) == len(small_unrolled.nodes)  # nothing repeats: fold is a no-op
@@ -1153,7 +1155,7 @@ def test_a_parked_run_projects_a_pending_node_end_to_end_on_the_embedded_engine(
     (park,) = read_sqlite_parked_conn(app.conn, clock=app.clock)
     assert park.wake_event == "review:m-p"  # RAW, as the reader reports it
     recorded = list(keys(read_sqlite_conn(app.conn, task_id)))
-    assert recorded == [EXTRACT, "ledger;extracted:m-p"]
+    assert recorded == ["governed", EXTRACT, "ledger;extracted:m-p"]
 
     graph = from_keys("r-p", recorded, pending=pending_key(park))
     assert [n.key for n in graph.nodes] == [*recorded, "event;review:m-p"]
@@ -1178,6 +1180,7 @@ def test_a_parked_run_projects_a_pending_node_end_to_end_on_the_embedded_engine(
     )  # no park, so no pending node to synthesize
     after = list(keys(read_sqlite_conn(app.conn, task_id, exclude=())))
     assert after == [
+        "governed",
         EXTRACT,
         "ledger;extracted:m-p",
         "ledger;reviewed:m-p",
@@ -1215,6 +1218,7 @@ def test_the_run_you_look_at_is_a_run_you_can_fork(tmp_path, sqlite_app):
     base_keys = list(keys(read_sqlite_conn(app.conn, base_id)))
     seed = fork_seed(read_sqlite_conn(app.conn, base_id), through=f"ledger;extracted:{message_id}")
     assert [k.stored() for k in seed] == [
+        "governed",
         EXTRACT,
         f"ledger;extracted:{message_id}",
     ]  # the prefix, nothing more
@@ -1233,7 +1237,7 @@ def test_the_run_you_look_at_is_a_run_you_can_fork(tmp_path, sqlite_app):
             forked_at_event=f"extracted:{message_id}",
             fork_point=compose_key(t"review:{Segment(message_id)}"),
             delta={"decision": "approve"},
-            base_params=marked({}),
+            base_params=admitted({}, root=None),
         )
 
     answer_at = fork_event_name("r-fork", compose_key(t"review:{Segment(message_id)}"))
@@ -1262,7 +1266,8 @@ def test_the_run_you_look_at_is_a_run_you_can_fork(tmp_path, sqlite_app):
         key for key in keys(read_sqlite_conn(app.conn, child_id)) if key != delivery.stored()
     ]
     assert child_keys[: len(seed)] == base_keys[: len(seed)]
-    assert keys_of(from_keys("r-fork", child_keys))[:2] == [
+    assert keys_of(from_keys("r-fork", child_keys))[:3] == [
+        "governed",
         EXTRACT,
         f"ledger;extracted:{message_id}",
     ]

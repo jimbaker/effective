@@ -151,7 +151,8 @@ def test_the_same_row_through_a_cascaded_durable_handler_sits_under_one_guard(wi
         f"src/{DurableHandler.__module__.replace('.', '/')}.py",
         "DurableHandler._handle.<locals>.<lambda>",
     )
-    (checkpoint,) = of(witness, "checkpoint")
+    governed, checkpoint = of(witness, "checkpoint")
+    assert (governed["position"], governed["class"]) == ("outside", "governed")
     assert (checkpoint["position"], checkpoint["class"]) == ("stream, 1 guard", "ledger")
 
 
@@ -185,7 +186,8 @@ def test_a_tool_writing_the_ledger_inside_a_guarded_step_is_outside_beneath_it(w
     (side_door,) = of(witness, "ledger")
     assert (side_door["position"], side_door["beneath"]) == ("outside", "Step")
     assert where(side_door["writer"]) == here("# tool-side-door")
-    assert [r["position"] for r in of(witness, "checkpoint")] == ["stream, 1 guard"]
+    # the governance record is the run's own write, outside every guard; the step is guarded
+    assert [r["position"] for r in of(witness, "checkpoint")] == ["outside", "stream, 1 guard"]
 
 
 def test_a_checkpoint_in_another_tasks_store_during_a_step_is_outside_beneath_it(witness, app):
@@ -392,7 +394,10 @@ def test_a_resumed_run_records_checkpoint_hits_as_attempts(witness, app):
 
     (stored,) = app.conn.execute("SELECT count(*) FROM checkpoints").fetchone()
     assert len(of(witness, "checkpoint")) == stored
-    assert [r["identity"] for r in of(witness, "checkpoint", written=False)] == ["step;tool:t"]
+    assert [r["identity"] for r in of(witness, "checkpoint", written=False)] == [
+        "governed",
+        "step;tool:t",
+    ]
 
 
 def test_a_step_nested_in_a_step_on_one_store_is_two_writes(witness, app):
@@ -535,7 +540,7 @@ def test_a_durable_run_writes_rows_that_read_back(app, tmp_path):
     probe.pytest_sessionfinish(None, 0)
 
     rows = [json.loads(line) for line in (tmp_path / "rows.jsonl").read_text().splitlines()]
-    assert sorted(r["effect"] for r in rows) == ["checkpoint", "ledger"]
+    assert sorted(r["effect"] for r in rows) == ["checkpoint", "checkpoint", "ledger"]
     (ledger,) = [r for r in rows if r["effect"] == "ledger"]
     assert "DurableHandler._record_ledger" in {f["qualname"] for f in ledger["frames"]}
 

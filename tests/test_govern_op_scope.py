@@ -19,16 +19,21 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from _authority import ruled
-from _gate import at_spend
+from _gate import grants_once_for_the_run
 from _steps import called_step
 
 from effective import permission
 from effective.api import call_tool
-from effective.budget import MeasuredBudget
-from effective.budget import as_policy as budget_policy
 from effective.combinators import Again, Chain, Done, Turn, respawn
 from effective.cost import Usage
-from effective.govern import GateState, Proceed, govern
+from effective.govern import (
+    GateState,
+    Park,
+    Proceed,
+    Resolution,
+    govern,
+    run_answers_for,
+)
 from effective.handlers.durable import DurableHandler
 from effective.handlers.recording import RecordingHandler
 from effective.keys import Key
@@ -118,47 +123,39 @@ def test_a_budget_grant_outlives_the_op_it_was_granted_for():
     gate does not re-ask — and it now comes from run-scoped STATE rather than from two ops sharing
     a park name.
 
-    Driven at the policy/state level deliberately. A faithful durable version needs a
-    **replay-derived, positional** meter — the real handler re-derives spend as checkpoints replay,
-    so at op1's re-gate it reads what was spent *before op1*, not the run total. A test closure
-    that
-    accumulates is not that (it made op1 re-park on replay when I first wrote this), and faking it
-    would test the fake. The durable metered path is covered against the real engine in
-    `test_govern_durable.py`."""
-    from effective.govern import Park, Resolution
-
-    budget = MeasuredBudget(overall=0.005, run_id=RUN, on_exhaust="park")
-    over = 0.006  # already past the ceiling
-    policy = at_spend(over, budget_policy(budget))
+    Driven at the policy/state level deliberately: what is pinned is which answer scope a fresh
+    op's state carries, and an accumulating policy reads it."""
     op = next(call_tool("wire_transfer", {}, dict))
 
-    # op1's gate: over the ceiling, no grant yet -> park (the ask)
+    # op1's gate: no grant yet -> park (the ask)
     first = GateState(run_id=RUN, gate=GATE, op_key=called_step("charge_card"))
-    assert isinstance(policy(op, first), Park)
+    assert isinstance(grants_once_for_the_run(op, first), Park)
 
     # a grant is delivered and absorbed
     granted = first.absorb(Resolution(answers={"budget": {"add_dollars": 1.0}}))
 
     # op2's gate: a FRESH settlement view, but the grant is inherited through the run scope,
-    # so the raised ceiling still holds and the gate does NOT ask again
+    # so the gate does NOT ask again
     second = GateState(
         run_id=RUN,
         gate=GATE,
         op_key=called_step("wire_transfer"),
         run_answers=dict(granted.run_answers),
     )
-    assert isinstance(policy(op, second), Proceed), "the grant did not carry to the next op"
+    assert isinstance(grants_once_for_the_run(op, second), Proceed), (
+        "the grant did not carry to the next op"
+    )
 
     # and WITHOUT the run scope op2 would ask again: the run scope, not a shared park name,
     # carries the grant
     unscoped = GateState(run_id=RUN, gate=GATE, op_key=called_step("wire_transfer"))
-    assert isinstance(policy(op, unscoped), Park)
+    assert isinstance(grants_once_for_the_run(op, unscoped), Park)
 
 
 def test_the_two_answer_scopes_are_distinct():
     """`answers_for` is per-op (settlement); `run_answers_for` is per-run (accumulation). Absorbing
     folds into both; carrying to a NEW op keeps only the run scope."""
-    from effective.govern import Resolution, answers_for, run_answers_for
+    from effective.govern import Resolution, answers_for
 
     state = GateState(run_id=RUN, gate=GATE, op_key=called_step("a"))
     state = state.absorb(Resolution(answers={"budget": {"add_dollars": 1.0}}))

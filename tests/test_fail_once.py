@@ -220,7 +220,7 @@ def supervising(backend, child: str, max_attempts: int | None = None):
     parent = private("parent")
     backend.register_body(
         parent,
-        lambda params, ctx: DurableHandler(ctx, spawning(backend), params=params).run(supervises),
+        lambda params, ctx: DurableHandler(ctx, spawning(backend)).run(supervises),
     )
     return parent
 
@@ -273,7 +273,7 @@ def test_a_child_whose_measured_budget_trips_answers_its_parent_refused(backend)
     def child_body(params, ctx):
         budget = MeasuredBudget(overall=0.0015, run_id=params["run_id"], on_exhaust="fail")
         domain = MeteredInterpreter(llm=lambda _op: ("", Usage(cost=0.001)), tools=lambda _op: 0)
-        handler = DurableHandler(ctx, domain, params=params, budget=budget)
+        handler = DurableHandler(ctx, domain, budget=budget)
         return run_child(ctx, params, handler, overspends)
 
     def supervises():
@@ -286,7 +286,7 @@ def test_a_child_whose_measured_budget_trips_answers_its_parent_refused(backend)
     backend.register_body(child, child_body)
     backend.register_body(
         parent,
-        lambda params, ctx: DurableHandler(ctx, spawning(backend), params=params).run(supervises),
+        lambda params, ctx: DurableHandler(ctx, spawning(backend)).run(supervises),
     )
     kind, message = heard(backend, parent, child)
 
@@ -321,7 +321,7 @@ def test_a_child_parked_on_its_last_attempt_answers_its_value_once_woken(backend
         def waits():
             return (yield from await_event(wake, dict))
 
-        payload = DurableHandler(ctx, spawning(backend), params=params).run(waits)
+        payload = DurableHandler(ctx, spawning(backend)).run(waits)
         answer_parent(ctx, params, ChildAnswer(answer=Returned(value=payload)).model_dump())
         return payload
 
@@ -357,7 +357,7 @@ def notes_heard(backend, child: str) -> list[str]:
     parent = private("parent")
     backend.register_body(
         parent,
-        lambda params, ctx: DurableHandler(ctx, spawning(backend), params=params).run(supervises),
+        lambda params, ctx: DurableHandler(ctx, spawning(backend)).run(supervises),
     )
     parent_id = backend.spawn(parent, str(uuid4()))
     backend.run_until_result(parent_id)

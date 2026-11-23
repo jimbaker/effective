@@ -97,8 +97,9 @@ steps are checkpointed.
 **A branch may park.** A branch's `await_event` peeks (`peek_event`) and parks as a value, and a
 branch's sleep compares its wake time against the clock and parks the same way; after the barrier
 the run re-arms one real wait. A ctx without `peek_event` refuses an await inside a
-branch with `NotImplementedError`, and a wait that names a deadline is refused inside any branch
-(`refuse_a_bounded_wait_in_a_branch`, [`src/effective/ops.py`](../../src/effective/ops.py)).
+branch with `NotImplementedError`. A wait that names a deadline answers from its record inside a
+branch, and otherwise parks the branch with its event, its deadline and its record's name; the
+re-arm is then the engine's own bounded wait, so it decides as a wait outside a branch does.
 
 **The monitor shape is telemetry.** A worker runs as an ordinary op; an observer reads its spans,
 which live outside the engine and are off by default. The observer reads the disposable

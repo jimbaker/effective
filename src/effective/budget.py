@@ -21,27 +21,16 @@ replay-derived meter. Tokens, a cumulative breadth count and wall time are not b
 Only a field that is enforced belongs in a budget: a dead field is a silent lie.
 """
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Never, assert_never
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from effective.govern import (
-    Ask,
-    Exceeded,
-    GateState,
-    Policy,
-    Proceed,
-    park,
-    policies_of,
-    refuse,
-    run_answers_for,
-)
+from effective.govern import Exceeded
 from effective.keys import AuthorityTag, Index, Key, Run, Scope, compose_key
 from effective.keys.grammar import TAG_SEPARATOR, KeySyntaxError
-from effective.layers import OpLayer
-from effective.ops import CompositionRefused, WorkflowOp
+from effective.ops import CompositionRefused
 
 BUDGET_GRANT = AuthorityTag("budget-grant", scope=Scope.ACCRUAL)
 """The measured trip's grant namespace — its names ARE the authorization. `ACCRUAL` because a
@@ -310,9 +299,13 @@ class MeasuredBudget:
     ``run_id`` scopes the grant event: Absurd events are global per queue, the same rule
     ``human()`` and ``descend`` follow.
 
-    Measured spend is gated at sequential points only: two branches of a ``gather`` tripping in
-    one round would compute the same ``trip_n`` and so the same grant name, so a branch handler
-    carries no ``MeasuredBudget``.
+    A ``gather`` or race branch spends an equal share of what its frame had left when the
+    structure began (``govern.Share``), and once its own spend reaches its share its next model
+    call is refused in either mode. A branch never parks: two branches tripping in one round
+    would compute the same ``trip_n`` and so the same grant name. Once the barrier has folded the
+    branches' spend, the run's next sequential model call parks if that spend reached the ceiling.
+    A run spawned without ``cost.Feature.BUDGET_SHARES`` replays its branches as it was written:
+    their calls are not checked, and the barrier folds their spend.
 
     **Two ceilings, because a chain makes them different questions.** Once a run is a `respawn`
     chain, "may it spend more?" splits in two:
@@ -520,100 +513,7 @@ def enforce_generation(
     )
 
 
-# --- the measured trip as a `govern` policy -----------------------------------------------
-
-
-def _tripped(budget: MeasuredBudget, name: str) -> str:
-    """Which ceiling this park is about, read off the grant name's own tag.
-
-    The two families are distinguishable by construction (`budget-grant` vs
-    `generation-grant`), so the prompt does not need to be told — it can look."""
-    if name.startswith(f"{GENERATION_GRANT}:"):
-        return f"{budget.per_generation:.4f} for this generation"
-    return f"{budget.overall:.4f} overall" if budget.overall is not None else "the run's cap"
-
-
-def as_policy(budget: MeasuredBudget, *, name: str = "budget") -> Policy:
-    """The measured trip as a `govern` policy, driving the same `enforce_measured` as
-    `DurableHandler` and `fork.measured_drive`.
-
-    The spend is the gate's `GateState.meter`, the task's replay-derived spend.
-
-    The park name is the gate's. The trip's `budget-grant:{run_id},{trip}` names are only the
-    grant lookup keys, rebuilt positionally from the answers. Answers accrue across the run
-    (`run_answers_for`): a grant raises the run's ceiling and stays in force at the next op, where
-    a permission approval settles the one op it answered (`answers_for`)."""
-    return BudgetPolicy(budget, name)
-
-
-@dataclass(frozen=True)
-class BudgetPolicy:
-    """`as_policy`'s policy, a value so an assembly can tell a gate that drives a budget."""
-
-    budget: MeasuredBudget
-    name: str = "budget"
-
-    def __call__(self, op: WorkflowOp, state: GateState) -> Any:
-        budget, name = self.budget, self.name
-        grants = {
-            budget_grant_name(budget.run_id, i): _as_grant(answer)
-            for i, answer in enumerate(run_answers_for(state, name))
-        }
-        spent = self._spent(state)
-        match enforce_measured(spent, budget, 0.0, 0, grants):
-            case Cleared():
-                return Proceed()
-            case Parked():
-                return park(
-                    Ask(
-                        name,
-                        # The ceiling that tripped, named: with two ceilings, "of $X" alone is a
-                        # prompt a human cannot answer well.
-                        f"grant more budget? spent ${spent:.4f} of ${_tripped(budget, name)}",
-                        {
-                            "spent": spent,
-                            "overall": budget.overall,
-                            "per_generation": budget.per_generation,
-                            "trips": len(grants),
-                        },
-                    )
-                )
-            case Exceeded() as exceeded:
-                return refuse(exceeded.reason, policy=name, exceeded=exceeded)
-            case unreachable:
-                assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
-
-    def _spent(self, state: GateState) -> float:
-        match state.meter:
-            case None:
-                _refuse_unmetered(self.name)
-            case usage:
-                return usage.cost
-
-
-def refuse_two_drivers(budget: MeasuredBudget | None, layers: Sequence[OpLayer[Any]]) -> None:
-    """Refuse a handler `budget` beside a gate that holds a budget policy.
-
-    Each driver keeps its own grant book, so one overshoot parks twice and a grant answered to one
-    never raises the other's ceiling."""
-    if budget is None:
-        return
-    for name in _budget_policies(layers):
-        raise ValueError(
-            f"a handler `budget=` and the gate policy {name!r} both drive run "
-            f"{budget.run_id!r}'s budget, with two grant books. Keep one: pass "
-            "`budget=None` to the handler, or drop the budget policy from the gate."
-        )
-
-
-def refuse_an_unmetered_budget_gate(meters: bool, layers: Sequence[OpLayer[Any]]) -> None:
-    """Refuse a gate holding a budget policy on a handler that does not meter, before any op runs.
-
-    A wrapped policy is refused at its first gated op instead, by `BudgetPolicy` itself."""
-    if meters:
-        return
-    for name in _budget_policies(layers):
-        _refuse_unmetered(name)
+# --- the measured trip's composition refusals -------------------------------------------
 
 
 def refuse_an_unmetered_measured_budget(meters: bool, budget: MeasuredBudget | None) -> None:
@@ -624,42 +524,6 @@ def refuse_an_unmetered_measured_budget(meters: bool, budget: MeasuredBudget | N
             "a MeasuredBudget needs a domain that reports usage (`run_metered`); this handler's "
             "domain reports none, so its meter would read zero and the ceiling never trip"
         )
-
-
-def _budget_policies(layers: Sequence[OpLayer[Any]]) -> Iterator[str]:
-    """The name of each budget policy a gate in `layers` was handed. A budget policy wrapped
-    inside another callable is not among them."""
-    for layer in layers:
-        for policy in policies_of(layer):
-            match policy:
-                case BudgetPolicy(name=name):
-                    yield name
-                case _:
-                    pass
-
-
-def _refuse_unmetered(name: str) -> Never:
-    raise CompositionRefused(
-        f"budget policy {name!r} gates a run that does not meter. Run it on a durable handler "
-        "over a `MeteredDomain`."
-    )
-
-
-def _as_grant(answer: Any) -> Grant:
-    """A delivered answer as a `Grant` — the model itself, a posted mapping, or a bare number of
-    dollars (the one-field convenience an operator surface will actually send)."""
-    match answer:
-        case Grant():
-            return answer
-        case Mapping():
-            return Grant.model_validate(dict(answer))
-        case int() | float():
-            return Grant(add_dollars=float(answer))
-        case _:
-            raise TypeError(
-                f"a budget grant answer must be a Grant, a mapping, or a dollar amount; "
-                f"got {type(answer).__name__}"
-            )
 
 
 __all__ = [
@@ -673,6 +537,5 @@ __all__ = [
     "OnExhaust",
     "Parked",
     "TripOutcome",
-    "as_policy",
     "enforce_measured",
 ]

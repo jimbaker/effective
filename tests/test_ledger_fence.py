@@ -21,10 +21,11 @@ from absurd_sdk import CancelledTask, FailedTask
 
 from effective import ledger as pg_ledger
 from effective.api import append_ledger, await_event, claim_ledger
-from effective.cost import marked
+from effective.cost import admitted
 from effective.counterfactual import FORK_SEALED_KIND, FORKED_KIND
 from effective.engines.sqlite import LedgerClaimLost, SqliteLedger
 from effective.fork import run_fork
+from effective.handlers.durable import GOVERNED
 from effective.keys import Key, Run, compose_key
 from effective.ledger import PostgresLedger
 from effective.ops import LedgerRow, RunFence, Unretryable
@@ -245,14 +246,14 @@ def test_a_forks_own_rows_land_nothing_once_its_claim_is_lost(backend, kind, end
                 ctx,
                 workflow,
                 child_run_id=run_id,
-                seed={},
+                seed={GOVERNED: None},  # a base admitted ungoverned recorded that
                 hypothetical_ledger=LosesTheClaim(),
                 domain=None,
                 forked_from="base",
                 forked_at_event="decision",
                 fork_point=Key.parse("answer"),
                 delta={"answer": "yes"},
-                base_params=marked({}),
+                base_params=admitted({}, root=None),
             )
         finally:
             if isinstance(store, PostgresLedger):

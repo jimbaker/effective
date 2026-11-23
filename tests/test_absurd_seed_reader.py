@@ -30,7 +30,7 @@ from effective.bridge_absurd import (
     read_absurd_task,
 )
 from effective.checkpoints import keys
-from effective.cost import MeteredInterpreter, Usage, marked
+from effective.cost import MeteredInterpreter, Usage, admitted
 from effective.domain import AskLLM
 from effective.engines.absurd import ConcurrentAbsurdCtx
 from effective.fork import fork_seed
@@ -103,7 +103,7 @@ def _run(app, run_id: str) -> UUID:
         finally:
             ledger.close()
 
-    task_id = app.spawn(name, marked({"run_id": run_id}))
+    task_id = app.spawn(name, admitted({"run_id": run_id}, root=None))
     # A generous drain budget on purpose: the Absurd `default` queue is SHARED across the durable
     # test lane, so `work_batch` may claim another test's task before ours (the justfile's
     # one-queue note). Budget for that rather than assume an empty queue.
@@ -129,6 +129,7 @@ def test_the_seed_reader_keeps_what_the_measured_prefix_reader_drops(app, conn):
     measured, _ = export_measured_prefix(conn, task_id, rid)
 
     assert seed_keys == (
+        "governed",
         EXTRACT,
         "step;tool:lookup",
         _appended(_extracted(rid)),
@@ -150,7 +151,7 @@ def test_the_seed_reader_carries_raw_state_a_fork_can_seed_from(app, conn):
     seed = fork_seed(checkpoints, through=_appended(_extracted(rid)))
 
     assert sorted(k.stored() for k in seed) == sorted(
-        [EXTRACT, "step;tool:lookup", _appended(_extracted(rid))]
+        ["governed", EXTRACT, "step;tool:lookup", _appended(_extracted(rid))]
     )
     assert Key.parse(_appended(_reviewed(rid))) not in seed  # the tail is the fork's to re-decide
     envelope = seed[Key.parse(EXTRACT)]

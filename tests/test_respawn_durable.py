@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from effective.api import append_ledger, ask_llm, call_tool, gather, scoped
 from effective.budget import Budget, MeasuredBudget
 from effective.combinators import Again, Chain, Done, Turn, respawn
-from effective.cost import Usage, marked
+from effective.cost import Usage, admitted
 from effective.domain import SPAWN_TOOL, CallTool, DomainOp
 from effective.engines.sqlite import SqliteApp, SqliteLedger
 from effective.handlers.durable import DurableHandler
@@ -111,7 +111,7 @@ def _register(
         run_id = params["run_id"]
         chain = Chain.from_params(params, task="watch", schema=Watch, initial=Watch())
         ledger = SqliteLedger(app.conn, run_id, app.write_lock)
-        return DurableHandler(ctx, domain, ledger=ledger, params=params).run(
+        return DurableHandler(ctx, domain, ledger=ledger).run(
             lambda: respawn(watch_batch, chain, budget=budget or Budget(generations=generations))
         )
 
@@ -223,7 +223,7 @@ def test_again_at_a_final_turn_is_a_loud_error(tmp_path, sqlite_app):
     @app.register_task("bad")
     def task(params, ctx):
         chain = Chain.from_params(params, task="bad", schema=Watch, initial=Watch())
-        return DurableHandler(ctx, domain, ledger=None, params=params).run(
+        return DurableHandler(ctx, domain, ledger=None).run(
             lambda: respawn(never_done, chain, budget=Budget(generations=1))
         )
 
@@ -286,10 +286,9 @@ def test_the_measured_accrual_CROSSES_a_generation_boundary(tmp_path, sqlite_app
             domain,
             ledger=None,
             budget=budget,
-            params=params,
         ).run(lambda: respawn(spend_batch, chain, budget=Budget(generations=3)))
 
-    app.spawn("spend", marked({"run_id": "r1"}))
+    app.spawn("spend", admitted({"run_id": "r1"}, root=None))
     _drain(app)
 
     tasks = _tasks(app)
@@ -301,6 +300,45 @@ def test_the_measured_accrual_CROSSES_a_generation_boundary(tmp_path, sqlite_app
     assert seeded[0] == 0.0
     assert all(b > a for a, b in pairwise(seeded)), seeded
     assert seeded[-1] > 0.0, "a chain that never accrued cannot show a carry"
+
+
+def test_a_generation_starts_its_meter_at_the_spend_its_params_carry(sqlite_app):
+    """The handler reads the chain's accrual from the params the store holds, so a task body
+    that hands its handler nothing still starts where the previous generation left off."""
+    from effective.ops import ACCRUAL_PARAM
+
+    app = sqlite_app(":memory:")
+
+    @app.register_task("seeded")
+    def task(_params, ctx):
+        return DurableHandler(ctx, _SpendingDomain(app, cost=0.001), ledger=None).meter.cost
+
+    task_id = app.spawn(
+        "seeded", admitted({"run_id": "r1", ACCRUAL_PARAM: [0.5, 0.0, 0]}, root=None)
+    )
+    assert app.run_until_result(task_id).result == 0.5
+
+
+def test_a_branch_of_a_later_generation_counts_only_its_own_spend(sqlite_app):
+    """A branch's meter folds into its parent's at the barrier, so it starts at zero, whatever
+    the chain carried: the carry is counted once, at the task's root."""
+    from effective.ops import ACCRUAL_PARAM
+
+    app = sqlite_app(":memory:")
+
+    def asks_in_a_branch():
+        yield from gather([lambda: ask_llm("think", "x", str)])
+
+    @app.register_task("seeded")
+    def task(_params, ctx):
+        handler = DurableHandler(ctx, _SpendingDomain(app, cost=0.001), ledger=None)
+        handler.run(asks_in_a_branch)
+        return handler.meter.cost
+
+    task_id = app.spawn(
+        "seeded", admitted({"run_id": "r1", ACCRUAL_PARAM: [0.5, 0.0, 0]}, root=None)
+    )
+    assert app.run_until_result(task_id).result == pytest.approx(0.501)
 
 
 def _prior_accrual_of(app: SqliteApp, task_id: str) -> float:
@@ -344,10 +382,9 @@ def test_a_per_generation_ceiling_is_ACTUALLY_ENFORCED(tmp_path, sqlite_app):
             domain,
             ledger=None,
             budget=budget,
-            params=params,
         ).run(lambda: respawn(spend_twice, chain, budget=Budget(generations=1)))
 
-    app.spawn("pergen", marked({"run_id": "r1"}))
+    app.spawn("pergen", admitted({"run_id": "r1"}, root=None))
     _drain(app)
 
     state = _tasks(app)[0][1]
@@ -378,10 +415,9 @@ def test_a_per_generation_ceiling_is_ACTUALLY_ENFORCED(tmp_path, sqlite_app):
             domain2,
             ledger=None,
             budget=budget,
-            params=params,
         ).run(lambda: respawn(spend_once, chain, budget=Budget(generations=2)))
 
-    app2.spawn("pergen2", marked({"run_id": "r1"}))
+    app2.spawn("pergen2", admitted({"run_id": "r1"}, root=None))
     _drain(app2)
     # Each generation spends 0.001 under a 0.0015 per-generation ceiling and must SURVIVE, while
     # the chain total (0.002) already exceeds it.
@@ -424,7 +460,7 @@ def test_respawn_in_a_gather_branch_is_refused_BEFORE_the_spawn(tmp_path, sqlite
         def wf():
             return (yield from gather([respawning_branch, sibling]))
 
-        return DurableHandler(ctx, domain, ledger=None, params=params).run(wf)
+        return DurableHandler(ctx, domain, ledger=None).run(wf)
 
     app.spawn("branch", {"run_id": "r1"}, max_attempts=1)
     _drain(app)
@@ -470,7 +506,7 @@ def test_the_two_interpreters_agree_that_respawn_under_a_scope_travels_OUT(tmp_p
     @app.register_task("scoped-chain")
     def task(params, ctx):
         chain = Chain.from_params(params, task="scoped-chain", schema=Watch, initial=Watch())
-        return DurableHandler(ctx, domain, ledger=None, params=params).run(
+        return DurableHandler(ctx, domain, ledger=None).run(
             lambda: scoped(
                 compose_key(t"s:{0}"),
                 lambda: respawn(body, chain, budget=Budget(generations=3)),

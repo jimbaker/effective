@@ -12,22 +12,25 @@ an upgrade that moves one fails by name.
 
 import json
 import math
+import os
 import threading
 import weakref
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pydantic_core import to_jsonable_python
 
-from effective.cost import RecordedFormat, marked
+from effective.cost import RecordedFormat, admitted
 from effective.engines import REPARK_MARGIN, Failure, TaskFn, TaskSnapshot, TaskState, drain
 from effective.handlers.base import Attempt
 from effective.keys import Key
 from effective.ops import DONE_EVENT_PARAM, RunFence, WaitOutcome, emitted_name, settled_wait
 from effective.parked import ParkedTask, read_absurd_parked
+from effective.permission import Governance, RootScope, refuse_an_unregistered_ruler
 from effective.ruling import wire_payload
 from effective.spawning import cancelled_payload
 
@@ -224,6 +227,30 @@ def sdk_spend_wake(sdk: Any, name: Key) -> None:
     sdk._task["wake_event"] = None
 
 
+def sdk_deadline_woke(sdk: Any) -> str | None:
+    """The stored name of the event whose wait's deadline woke this claim, or `None`.
+
+    The SDK's own timeout test: the run's `wake_event` names the event and no payload came with
+    the wake. An emit clears `wake_event` (`absurd.emit_event`), so an event's wake answers
+    `None`, and a spent wake (`sdk_spend_wake`) does too. The text as stored, unparsed: the wake
+    may be a task's own SDK wait under a name that is no `Key`, and a caller compares spellings."""
+    task = sdk._task
+    woke = task.get("wake_event")
+    return woke if woke and task.get("event_payload") is None else None
+
+
+def sdk_repark(sdk: Any, name: str) -> None:
+    """Park so the task re-queues a margin ahead, burning no attempt (the optional `repark`
+    capability in `TaskContext`'s docstring). Public SDK surface only: `sleep_until` checkpoints
+    the wake time under `name`, schedules the run, and raises `SuspendTask`, the sleeping park.
+
+    The margin is required: a wake time already passed makes the SDK return WITHOUT parking, and
+    the caller falls through to `GatherWakeRace`. So does a `name` whose checkpoint already holds
+    a passed wake time, which is why `name` must be deterministic, unforgeable by author step
+    names, and touched at most once (`_join`'s condition-qualified names)."""
+    sdk.sleep_until(name, sdk_clock() + REPARK_MARGIN)
+
+
 class ClaimSteps:
     """The SDK's step handles for one claim, one per checkpoint name.
 
@@ -316,7 +343,7 @@ class SdkCtx:
     def __init__(self, ctx: Any) -> None:
         self._ctx = ctx
         self._steps = ClaimSteps.of(ctx)
-        self._recorded_format: RecordedFormat | None = None
+        self._spawned: Mapping[str, Any] | None = None
 
     @property
     def ledger_fence(self) -> RunFence:
@@ -353,15 +380,25 @@ class SdkCtx:
     def settle(self, name: Key, value: Any, /) -> Any:
         return sdk_settle(self._ctx, name, value)
 
+    def deadline_woke(self) -> str | None:
+        return sdk_deadline_woke(self._ctx)
+
+    def repark(self, name: str, /) -> None:
+        sdk_repark(self._ctx, name)
+
     @property
     def attempt(self) -> Attempt:
         return sdk_attempt(self._ctx)
 
     def recorded_format(self) -> RecordedFormat:
-        """Read once, as `SqliteTaskContext.recorded_format` is."""
-        if self._recorded_format is None:
-            self._recorded_format = sdk_recorded_format(self._ctx)
-        return self._recorded_format
+        """Read from the stored params, as `SqliteTaskContext.recorded_format` is."""
+        return RecordedFormat.from_params(self.recorded_params())
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        """Read once, as `SqliteTaskContext.recorded_params` is."""
+        if self._spawned is None:
+            self._spawned = sdk_params(self._ctx)
+        return self._spawned
 
     def emit_event(self, name: str | Key, payload: Any, /) -> None:
         wire = emitted_name(name).stored()
@@ -487,11 +524,11 @@ def claimable_runs(
     return row[0]
 
 
-def sdk_recorded_format(sdk: Any) -> RecordedFormat:
-    """The format an SDK ctx's task was spawned under, read from the store: the claim's own
-    params are the dict handed to the task body, which the body can change."""
+def sdk_params(sdk: Any) -> Mapping[str, Any]:
+    """The params an SDK ctx's task was spawned with, read from the store: the claim's own params
+    are the dict handed to the task body, which the body can change."""
     claim = sdk_claim(sdk)
-    return RecordedFormat.from_params(read_absurd_params(claim.conn, claim.task_id, claim.queue))
+    return MappingProxyType(read_absurd_params(claim.conn, claim.task_id, claim.queue))
 
 
 def sdk_signals() -> tuple[type[Exception], ...]:
@@ -590,7 +627,7 @@ class ConcurrentAbsurdCtx:
         self.write_lock = write_lock or threading.Lock()
         self.concurrent_safe = True
         self._steps = ClaimSteps.of(ctx)
-        self._recorded_format: RecordedFormat | None = None
+        self._spawned: Mapping[str, Any] | None = None
 
     @property
     def ledger_fence(self) -> RunFence:
@@ -662,16 +699,23 @@ class ConcurrentAbsurdCtx:
         with self.write_lock:
             return sdk_settle(self._ctx, name, value)
 
+    def deadline_woke(self) -> str | None:
+        return sdk_deadline_woke(self._ctx)
+
     @property
     def attempt(self) -> Attempt:
         return sdk_attempt(self._ctx)
 
     def recorded_format(self) -> RecordedFormat:
-        """Read once, as `SqliteTaskContext.recorded_format` is."""
+        """Read from the stored params, as `SqliteTaskContext.recorded_format` is."""
+        return RecordedFormat.from_params(self.recorded_params())
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        """Read once, as `SqliteTaskContext.recorded_params` is."""
         with self.write_lock:
-            if self._recorded_format is None:
-                self._recorded_format = sdk_recorded_format(self._ctx)
-            return self._recorded_format
+            if self._spawned is None:
+                self._spawned = sdk_params(self._ctx)
+            return self._spawned
 
     def emit_event(self, name: str | Key, payload: Any, /) -> None:
         """Emit an event from inside a running task, under the write lock like every other
@@ -687,29 +731,66 @@ class ConcurrentAbsurdCtx:
             self._ctx.emit_event(wire, wire_payload(wire, payload))
 
     def repark(self, name: str, /) -> None:
-        """Park so the task re-queues ~immediately, burning no attempt (the
-        optional capability in ``TaskContext``'s docstring). Public SDK surface
-        only: ``sleep_until`` checkpoints the wake time under ``name``,
-        schedules the run, and raises ``SuspendTask``, the *sleeping* park, so
-        the attempt counter is untouched.
-
-        The margin is required: a ``wake_at <= now`` makes the
-        SDK return WITHOUT parking (its stale/past-time path), and the caller
-        would fall through to ``GatherWakeRace``. The same return-not-park
-        happens if ``name``'s checkpoint already exists with a past wake time,
-        which is why the caller keeps its loud fallback, and why ``name`` must
-        be deterministic, UNFORGEABLE by author step names, and touched at most
-        once per name (see ``_join``: the condition-qualified name guarantees
-        this, keeping the occurrence counters clean: ``name`` occupies its
-        own counter key, never shifting a ``$awaitEvent:`` or step name)."""
         with self.write_lock:
-            self._ctx.sleep_until(name, self.clock() + REPARK_MARGIN)
+            sdk_repark(self._ctx, name)
 
     def __getattr__(self, attr: str) -> Any:
         # Read-only attribute delegation (e.g. concurrent_safe, task_id). Writes go through the
         # locked methods above, and nothing on the gather path reaches the ctx by another route,
         # so this delegation never bypasses the write lock.
         return getattr(self._ctx, attr)
+
+
+_ADMISSIONS: dict[tuple[int, str], tuple[psycopg.Connection[Any], threading.Lock]] = {}
+"""Each process's admission connection by database. Keyed by the process too: a forked child
+inherits its parent's entries, whose connection and lock are the parent's, and opens its own;
+the parent's are left alone, since closing one from the child would end the parent's session."""
+
+_ADMISSIONS_GUARD = threading.Lock()
+
+
+def _reguard() -> None:
+    global _ADMISSIONS_GUARD
+    _ADMISSIONS_GUARD = threading.Lock()
+
+
+# A child forked while another thread held the guard would wait on it forever.
+os.register_at_fork(after_in_child=_reguard)
+
+
+def _admission(dsn: str) -> tuple[psycopg.Connection[Any], threading.Lock]:
+    """The connection this process admits tasks and sets roots on for `dsn`, and the lock that
+    takes turns on it: one per process and database however many engines the process holds,
+    and apart from the SDK's, whose transactions a worker holds while its task runs. A
+    connection that closed is opened again.
+
+    Its transactions are READ COMMITTED whatever the database defaults to, so the root an
+    admission reads after its lock is granted is the one committed when it was: a snapshot taken
+    before the wait, as REPEATABLE READ takes, would read the revision the lock waited out."""
+    import psycopg
+
+    key = (os.getpid(), dsn)
+    with _ADMISSIONS_GUARD:
+        match _ADMISSIONS.get(key):
+            case (conn, lock) if not conn.closed:
+                return conn, lock
+            case _:
+                conn = psycopg.connect(dsn, autocommit=True)
+                conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
+                _ADMISSIONS[key] = (conn, threading.Lock())
+                return _ADMISSIONS[key]
+
+
+def _root_on(conn: psycopg.Connection[Any], queue: str) -> RootScope | None:
+    """The root in force on `queue`, read on `conn`, `None` when the queue holds none."""
+    newest = conn.execute(
+        t"SELECT revision, governance FROM root_scope WHERE queue = {queue} "
+        t"ORDER BY revision DESC LIMIT 1"
+    ).fetchone()
+    if newest is None:
+        return None
+    revision, stored = newest
+    return RootScope(revision=revision, governance=Governance.model_validate(stored))
 
 
 CLAIM_TIMEOUT_SECONDS = 120
@@ -762,22 +843,76 @@ class AbsurdEngine:
         max_attempts: int | None = None,
         *,
         idempotency_key: str | None = None,
+        queue: str | None = None,
+        retry_strategy: Any = None,
     ) -> UUID:
-        """Enqueue a task on this engine's queue, which another process may be the one to run."""
+        """Enqueue a task on `queue`, this engine's by default, which another process may be the
+        one to run, stamped with the root that queue holds in force.
+
+        The read and the insert are one transaction on the process's admission connection
+        (`_admission`), under a shared lock on the queue's root that `set_root` takes exclusively:
+        a task is stamped with the root in force when it is inserted, and a worker's transaction
+        on the SDK's connection holds neither. The insert is the SDK's own `absurd.spawn_task`,
+        with the options its `spawn` prepares; the SDK's `before_spawn` hook, which this engine
+        does not set, is not run."""
         if max_attempts is not None and max_attempts < 1:
             raise ValueError(f"a task runs at least once; max_attempts was {max_attempts}")
-        spawned = self.app.spawn(
+        from psycopg.types.json import Jsonb
+
+        actual_queue, options = self.app._prepare_spawn(
             name,
-            to_jsonable_python(marked(params)),
             max_attempts=max_attempts,
+            retry_strategy=retry_strategy,
+            queue=queue or self.queue,
             idempotency_key=idempotency_key,
-            queue=self.queue,
         )
-        return UUID(str(spawned["task_id"]))
+        conn, lock = _admission(self.dsn)
+        with lock, conn.transaction():
+            # Shared with every admission, exclusive to a revision (`set_root`).
+            conn.execute(
+                t"SELECT pg_advisory_xact_lock_shared("
+                t"hashtextextended('effective.root_scope:' || {actual_queue}, 0))"
+            )
+            stamped = to_jsonable_python(admitted(params, root=_root_on(conn, actual_queue)))
+            ((task_id,),) = conn.execute(
+                t"SELECT task_id FROM absurd.spawn_task("
+                t"{actual_queue}, {name}, {Jsonb(stamped)}, {Jsonb(options)})"
+            ).fetchall()
+        return UUID(str(task_id))
+
+    def set_root(self, governance: Governance, *, by: str) -> RootScope:
+        """Put `governance` in force over every run this queue admits from now on, as the next
+        revision of its root, set by `by`. A run already inserted keeps the root it carries."""
+        from psycopg.types.json import Jsonb
+
+        stored = Jsonb(governance.model_dump(mode="json"))
+        conn, lock = _admission(self.dsn)
+        with lock, conn.transaction():
+            conn.execute(
+                t"SELECT pg_advisory_xact_lock("
+                t"hashtextextended('effective.root_scope:' || {self.queue}, 0))"
+            )
+            ((revision,),) = conn.execute(
+                t"INSERT INTO root_scope (queue, revision, governance, set_by) "
+                t"SELECT {self.queue}, coalesce(max(revision), 0) + 1, {stored}, {by} "
+                t"FROM root_scope WHERE queue = {self.queue} RETURNING revision"
+            ).fetchall()
+        return RootScope(revision=revision, governance=governance)
+
+    def root(self) -> RootScope | None:
+        """The root in force over the runs this queue admits, `None` when it holds none."""
+        conn, lock = _admission(self.dsn)
+        with lock:
+            return _root_on(conn, self.queue)
 
     def emit_event(self, name: str | Key, payload: Any) -> None:
+        """Deliver an event from outside a run. A ruling by someone the root in force does not
+        register is `Unregistered`; a revision appended between the read and the emit applies
+        from the next ruling."""
         wire = emitted_name(name).stored()
-        self.app.emit_event(wire, to_jsonable_python(wire_payload(wire, payload)))
+        stored = to_jsonable_python(wire_payload(wire, payload))
+        refuse_an_unregistered_ruler(self.root(), payload)
+        self.app.emit_event(wire, stored)
 
     def cancel(self, task_id: UUID) -> None:
         """Cancel a task that has not finished, and deliver `Cancelled` to the parent that spawned

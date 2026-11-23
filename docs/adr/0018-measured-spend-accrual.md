@@ -6,13 +6,13 @@
   replay-derived meter with per-branch subtotals folded at the gather barrier, the sequential
   trip and park (`MeasuredBudget`, `enforce_measured` in [`src/effective/budget.py`](../../src/effective/budget.py), driven by
   `DurableHandler._enforce_measured`), the accrual carry across a `respawn`, conformance on both
-  engines. Unbuilt: the cross-task pool (§6), the ledger half of the dual write, per-branch
-  sub-budgets inside a `gather`, the per-generation ceiling's enforcement (§5), and carrying a
-  `govern` gate's grants across a `respawn` (§8).
+  engines, and equal per-branch shares inside a `gather` or race (§4, §5) for runs spawned with
+  the `budget.shares` feature (§2). Unbuilt: the cross-task pool (§6), the ledger half of the dual
+  write, and the per-generation ceiling's enforcement (§5). The handler is the one driver (§8).
 - **Relates to:** [ADR-0002](0002-harness-layer-stack.md) (harness layers: `metered` is a `@domain_layer`), [ADR-0008](0008-dynamic-workflows-as-ops-applicative-parallelism.md) (applicative
   `gather` and structural checkpoint keying), [ADR-0009](0009-durable-backend-two-regimes-taskcontext.md) (one `TaskContext`, no SQLite-specific
-  handler), [ADR-0016](0016-formalization-and-operational-semantics.md) (the serialization-injectivity family), [ADR-0019](0019-govern-serve-composition-combinators.md) (the measured trip as a
-  `govern` policy, `as_policy`).
+  handler), [ADR-0016](0016-formalization-and-operational-semantics.md) (the serialization-injectivity family), [ADR-0019](0019-govern-serve-composition-combinators.md) (why a `govern` gate does not
+  drive the budget, §6).
 
 ## Context
 
@@ -105,6 +105,7 @@ The format grows additively, and a change that cannot is a new format:
 | a record says what it is | the format is in the params under a key no earlier release wrote; a stored answer is a ruling around its payload |
 | a reader is strict about shape | it refuses a shape it does not know by name (`UnreadFormat`, `RecordedValueRejected`, `UnruledAnswer`), and ignores an optional key it does not know |
 | a change is additive | a new field is optional, and its default reads an older record as it was written; an optional field of a ruling goes inside `__ruling__` |
+| a change of behavior inside a format is a feature | a run's params record the features it runs under (`__recorded_features__`) as a JSON object from each `cost.Feature`'s dotted name to a boolean, read as an `effective.config` `Config` over `cost.BEFORE`, the base that binds each feature to the behavior runs had before it; a run whose params bind none replays as it was written, and one naming a feature this release does not know is `UnreadFeatures`. A fork runs under its base's features. A revision number inside a format would be a second format version under another name, so there is none |
 | a change that is not additive is a new format | the release refuses a run under the older format by name before its walk, and an operator finishes such runs under the release that spawned them |
 | each sync proves it | runs banked under the released tree resume under the new one as they did there, or fail by name where the format broke (`tests/fixtures/public-runs/`) |
 
@@ -129,8 +130,8 @@ owned by `DurableHandler`.
 - The handler drives the domain's `run_metered`, which returns `(result, usage)` without
   `metered`'s unwrap. The handler writes the envelope, unwraps above the checkpoint, and the
   workflow still receives the bare result, so workflow code is unchanged.
-- The replay-derived meter is exposed read-only to op layers and grantors (`current_meter`): a
-  park reads recorded state, never a live side channel.
+- The trip reads the handler's replay-derived meter: a park reads recorded state, never a live
+  side channel.
 - `MeteredInterpreter.meter` is live telemetry and not an enforcement bookkeeper. Kept as
   telemetry, it is constructed with `budget=None`, since a `CostBudget` makes its pre-forward
   `exceeded()` refusal a second enforcement point racing the handler's trip. In the tree the
@@ -142,14 +143,15 @@ owned by `DurableHandler`.
 
 | design | verdict | evidence |
 |---|---|---|
-| per-branch subtotal, folded at the gather barrier in branch-index order | confluent on every schedule, lock-free by construction | Lean `Effective.Budget.operational_run_eq_executedB` (a conservation law) and its corollary `operational_confluent`; Quint `budget_confluence.qnt` `confluent` |
+| per-branch subtotal, folded at the gather barrier in branch-index order | confluent on every schedule, lock-free by construction (proved for a flat gather of fixed op lists under a fixed branch-local limit) | Lean `Effective.Budget.operational_run_eq_executedB` (a conservation law) and its corollary `operational_confluent`; Quint `budget_confluence.qnt` `confluent` |
 | one shared meter gated mid-branch | the trip fires at a schedule-dependent op, so replay diverges | Lean `shared_gate_order_dependent`; the `sharedMeter = true` tooth in [`scripts/formal_checks.sh`](../../scripts/formal_checks.sh) |
 | a shared meter behind a lock | still non-confluent: a lock cures lost updates, not the trip's schedule dependence | Lean `shared_lock_insufficient`; the Quint model is atomic and still violates confluence |
 
 Each branch handler accrues into its own subtotal, single-threaded within the branch, and the
-parent sums them at the barrier. For enforcement in the middle of a fan-out the design is
-per-branch sub-budgets, deterministic within each branch's own op order and the same shape as a
-successive-halving allocation; that partition is unbuilt. The locks on `CostBudget.add` and
+parent sums them at the barrier. Enforcement in the middle of a fan-out is a per-branch share,
+fixed when the structure begins and checked against the branch's own subtotal, so each branch's
+refusals follow from its own op order and the confluence above, proved for fixed branch-local
+limits, still holds (§5). The locks on `CostBudget.add` and
 `MeteredInterpreter._accrue` keep the telemetry totals correct under concurrent accrual and play
 no part in enforcement.
 
@@ -169,17 +171,41 @@ A positive `Grant.add_dollars` refills and re-checks. `trip` counts recorded pri
 deterministic and a grant name never answers a later trip. The run id is in the name because
 durable event names are global. `on_exhaust="fail"` serves an unattended batch.
 
-The trip is a pre-check: it refuses or parks the next call once spend has crossed the ceiling, and
-a call's cost is unknown until it runs. So the bound is
-**`spend ≤ overall + Σ grants + one in-flight call`**, bounded and non-compounding. Lean states it
+The trip is a pre-check: it refuses or parks the next call once spend has reached the ceiling, and
+a call's cost is unknown until it runs. The handler is its one driver: it checks before each
+metered model `Step` that reaches dispatch, after every op layer, so a model step a layer injects
+is checked too, and it parks on `budget-grant:{run_id},{trip}`. A free tool call spends nothing
+and is not checked. For spend whose usage is checkpointed, in a sequential run, the bound is
+**`spend ≤ overall + Σ grants + one in-flight call`**, bounded and non-compounding. A call billed
+before it failed, and each retry of it, is outside that spend (Consequences). Lean states it
 as `run_bounded_by_limit_grants_and_one_call` with `run_overshoot_is_tight` in
 `EnforceMeasured.lean`; the conformance pin is
 `test_measured_trip_just_sufficient_grant_respects_the_overshoot_bound`.
 
-Measured spend is gated at sequential points only. Two branches of a `gather` tripping in one
-round would compute the same `trip` from the same recorded state and so the same grant name, so a
-branch handler carries no `MeasuredBudget`. Branch-level measured parks would need the branch
-frame in the grant name.
+In a run spawned with the `budget.shares` feature (`cost.Feature`), a `gather` or race of `n`
+branches gives each an equal share of what its frame had left when it began (`govern.Share`): a
+branch may spend `fraction * (ceiling - base)` of its own. `fraction` is the product of the `1/n`
+down the nesting. `base` is the frame's spend counted as the run's, defined by the recurrence
+`child.base = parent.base + parent.spent / parent.fraction` from a root of zero, so a nested branch
+splits what its parent had left. The ceiling is the limit and the grants the trip takes at
+`start`, the run's own spend when the outermost structure around the branch began, from the
+answers the run held then, so an answer arriving inside a branch cannot enlarge its share. A
+branch's next model call is refused once its own spend reaches its share. A flat gather whose
+branches make sequential calls spends at most what was left plus one call per branch
+(`gather_within_room_and_one_call_per_branch` in `EnforceMeasured.lean`); a nested one overshoots
+by up to one call for every branch it holds, nested branches included, which is not proved.
+
+The share check is branch-local: a branch's refusals follow from its share, fixed when the
+structure began, and its own recorded spend. The barrier folds the branches' subtotals in index
+order, a round that raised included when no branch parked, and a share a branch leaves unspent
+returns to the run there. A race's stored choice and horizon constrain how a replay stops its
+losers. Branches never park for budget, in either mode: the next sequential trip point after the
+barrier drives the run's one grant sequence, which may park again when a grant falls short, and
+the handler's grant name, which carries no branch frame, stays one per trip. Equal shares are the
+one split; a weighted split or redistribution is deferred. A run spawned without the feature
+replays as it was written: its branches' calls are not checked, and the barrier folds their
+spend. Deep research, whose tasks a budget gate held before the feature, refuses such a task
+before it asks anything (`QueuedBeforeShares`).
 
 Across a `respawn` chain the two ceilings ask different questions: `overall` caps the run across
 every generation, and `per_generation` is an allowance that re-arms. The handler carries its
@@ -206,18 +232,16 @@ to both engines. The pins in [`tests/test_conformance.py`](../../tests/test_conf
 (`test_measured_trip_survives_worker_death`), the overshoot bound, `trip` re-derived across
 replays with several grants, and a concurrent runaway inside a `gather`
 (`test_measured_concurrent_gather_runaway_trips_deterministically`, with its worker-death twin).
+Branch shares are pinned on both engines in
+[`tests/test_gate_meter.py`](../../tests/test_gate_meter.py) (`test_each_branch_spends_an_equal_share_of_what_the_run_has_left`).
 
-### 8. A `govern` gate's grants and a `respawn`
+### 8. One driver, so a `respawn` carries every grant
 
-A `govern` budget gate ([ADR-0019](0019-govern-serve-composition-combinators.md)) keeps its answers in a per-attempt run scope, re-derived from
-the event store on replay, and a `respawn` successor starts that scope empty. The handler's own
-accrual carries (§5), and the gate's answers do not, so a gate-driven successor parks again under
-a ceiling its predecessor's grant raised. The decision is to carry the gate's **answer history**
-across the respawn beside the spend, with `govern` owning a read of its run-scoped answers and a
-seed for the successor's; `BudgetPolicy`'s fold is unchanged and sees every generation's answers,
-and a `stop` carries. Rejected: a cell the policy writes back to (a policy that writes stops being
-a function of its `GateState`), and a recompute at respawn (the handler would have to know which
-layers drive a budget). Unbuilt.
+The budget has one driver, the handler, whose spend, grants and trips carry across a `respawn`
+(§5), so a successor keeps the ceiling its predecessor's grants raised. A `govern` gate does not
+drive a budget ([ADR-0019](0019-govern-serve-composition-combinators.md) §6): a gate sees only the ops above it, so a model step a layer
+below it injects would pass, and a gate's answers live in a per-attempt run scope a successor
+starts empty.
 
 ## The `at` index convention
 
@@ -250,5 +274,11 @@ below them; a Lean boundary law waits until the crossing has more than one site.
   run's recorded format from its task context, so no argument names it.
 - `CallTool` cost is out of scope until a tool reports usage; only model-call `Usage` is
   enveloped. Tokens ride the same `Usage`.
-- Bench cost totals read the handler-owned meter or a ledger projection; `MeteredInterpreter.meter`
-  is telemetry.
+- A caller that wraps a failure after it obtained usage raises `cost.Billed`: the telemetry meter
+  and the call's error span count that usage, and the handler's meter, which reads checkpoints,
+  does not, so the recorded spend can be below what was paid.
+- A grant reaches the budget only as the answer to its own trip's park,
+  `budget-grant:{run_id},{trip}`, so a ruling on another policy's park cannot grant. Who may
+  answer that park is not checked: whoever can emit the event grants.
+- The benches (`agent/eval.py`, `agent/skillsbench.py`) report `MeteredInterpreter.meter`, the
+  telemetry total, which counts billed failures; the handler's meter is the enforcement total.

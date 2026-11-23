@@ -18,6 +18,7 @@ import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, nullcontext
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Any, assert_never
 from uuid import UUID, uuid4
 
@@ -43,7 +44,7 @@ from effective.coding.states import (
 from effective.coding.transition import transition
 from effective.coding.verdicts import mechanical_judges
 from effective.combinators import Answered, Deeper, descend, recurse
-from effective.cost import MeteredInterpreter, RecordedFormat, Usage, marked
+from effective.cost import MeteredInterpreter, RecordedFormat, Usage
 from effective.domain import CallTool, DomainOp
 from effective.engines import TaskSnapshot, open, wall_clock
 from effective.engines.absurd import AbsurdEngine
@@ -66,6 +67,7 @@ from effective.machine.spec import Ctx, Evidence, Report, StateSpec
 from effective.machine.specs import build_specs, fuse
 from effective.machine.trampoline import run_machine, stop_record
 from effective.ops import Addressing, LedgerRow, Writer
+from effective.permission import Governance
 from effective.spawning import Refusal, run_child
 
 PG_DSN = os.environ.get(
@@ -1404,6 +1406,9 @@ class FaultCtx:
     def recorded_format(self) -> RecordedFormat:
         return self._ctx.recorded_format()
 
+    def recorded_params(self) -> Mapping[str, Any]:
+        return self._ctx.recorded_params()
+
     def __init__(self, ctx: Any, fault: Fault) -> None:
         self._ctx = ctx
         self._f = fault
@@ -1646,6 +1651,7 @@ class SqliteBackend:
         fresh: Callable[[], Any] | None = None,
         admitted: bool = False,
         hypothetical: bool = False,
+        governance: Governance | None = None,
     ) -> None:
         app = self.app
 
@@ -1671,6 +1677,8 @@ class SqliteBackend:
                 ledger=ledger,
                 op_layers=layers,
                 budget=budget,
+                governance=governance,
+                gate_run=rid,
             ).run(lambda: factory(params if admitted else rid))
 
     def spawn(
@@ -1705,6 +1713,12 @@ class SqliteBackend:
 
         # `read_sqlite_conn`, not `read_sqlite_task`: an `:memory:` store has no path to reopen.
         return list(keys(read_sqlite_conn(self.app.conn, task_id)))
+
+    def params(self, task_id: UUID) -> dict[str, Any]:
+        """The params `task_id` was spawned with, as its store holds them."""
+        from effective.engines.sqlite import read_sqlite_params
+
+        return read_sqlite_params(self.app.conn, task_id)
 
     def checkpoint_states(self, task_id: UUID) -> dict[Key, Any]:
         from effective.checkpoints import read_sqlite_conn
@@ -1782,7 +1796,14 @@ class SqliteBackend:
         self.app.register_task(name, default_max_attempts=3)(body)
 
     def register_child(
-        self, name: str, run_id: str, factory, domain, fault: Fault, fault_for=None
+        self,
+        name: str,
+        run_id: str,
+        factory,
+        domain,
+        fault: Fault,
+        fault_for=None,
+        requires: Mapping[str, str] = MappingProxyType({}),
     ) -> None:
         """A spawned task answering its parent through `run_child`: `factory(params)` runs under a
         handler holding the task's own params, writing the ledger of `run_id`. `fault_for(params,
@@ -1793,7 +1814,7 @@ class SqliteBackend:
             chosen = fault if fault_for is None else fault_for(params, ctx)
             faulted = FaultCtx(ctx, chosen)
             ledger = SqliteLedger(self.app.conn, run_id, self.app.write_lock)
-            handler = DurableHandler(faulted, domain, ledger=ledger, params=params)
+            handler = DurableHandler(faulted, domain, ledger=ledger, requires=requires)
             return run_child(faulted, params, handler, lambda: factory(params))
 
     def spawner(
@@ -1837,7 +1858,6 @@ class AbsurdBackend:
         # Any: the SDK types retry_strategy/spawn strictly, and the dict-shaped IMMEDIATE_RETRY
         # is the established test convention.
         self.app: Any = opened.app
-        self._spawner_app: Any = None
 
     @property
     def mutation_error(self) -> type[Exception]:
@@ -1859,6 +1879,7 @@ class AbsurdBackend:
         fresh: Callable[[], Any] | None = None,
         admitted: bool = False,
         hypothetical: bool = False,
+        governance: Governance | None = None,
     ) -> None:
         from effective.engines.absurd import ConcurrentAbsurdCtx
         from effective.ledger import PostgresLedger
@@ -1886,6 +1907,8 @@ class AbsurdBackend:
                     ledger=ledger,
                     op_layers=layers,
                     budget=budget,
+                    governance=governance,
+                    gate_run=rid,
                 ).run(lambda: factory(params if admitted else rid))
             finally:
                 ledger.close()
@@ -1928,15 +1951,26 @@ class AbsurdBackend:
         with psycopg.connect(PG_DSN) as conn:
             return list(keys(read_absurd_task(conn, task_id, queue=self.queue)))
 
-    def checkpoint_states(self, task_id: UUID) -> dict[Key, Any]:
+    def params(self, task_id: UUID) -> dict[str, Any]:
+        """The params `task_id` was spawned with, as its store holds them."""
         import psycopg
 
-        from effective.bridge_absurd import read_absurd_task
+        from effective.engines.absurd import read_absurd_params
+
+        with psycopg.connect(PG_DSN) as conn:
+            return read_absurd_params(conn, task_id, self.queue)
+
+    def checkpoint_states(self, task_id: UUID) -> dict[Key, Any]:
+        """Every committed checkpoint by name. A mapping has no order, so this reads the rows
+        directly rather than through the seed reader, which refuses two commits the held clock
+        stamped at one instant (`read_absurd_task`)."""
+        import psycopg
+
+        from effective.bridge_absurd import _committed
 
         with psycopg.connect(PG_DSN) as conn:
             return {
-                c.key: c.state
-                for c in read_absurd_task(conn, task_id, queue=self.queue, exclude=())
+                Key.parse(name): state for name, state, _ in _committed(conn, task_id, self.queue)
             }
 
     def parked(self, task_id: UUID) -> list[Any]:
@@ -2111,7 +2145,14 @@ class AbsurdBackend:
         )
 
     def register_child(
-        self, name: str, run_id: str, factory, domain, fault: Fault, fault_for=None
+        self,
+        name: str,
+        run_id: str,
+        factory,
+        domain,
+        fault: Fault,
+        fault_for=None,
+        requires: Mapping[str, str] = MappingProxyType({}),
     ) -> None:
         """A spawned task answering its parent through `run_child`: `factory(params)` runs under a
         handler holding the task's own params, writing the ledger of `run_id`. `fault_for(params,
@@ -2126,7 +2167,7 @@ class AbsurdBackend:
             faulted = FaultCtx(inner, chosen)
             ledger = PostgresLedger(PG_DSN, workflow_run_id=run_id)
             try:
-                handler = DurableHandler(faulted, domain, ledger=ledger, params=params)
+                handler = DurableHandler(faulted, domain, ledger=ledger, requires=requires)
                 return run_child(faulted, params, handler, lambda: factory(params))
             finally:
                 ledger.close()
@@ -2140,25 +2181,18 @@ class AbsurdBackend:
         *,
         max_attempts: int | None = None,
     ) -> str:
-        """The `effective.interpreters.tools.Spawner` a spawn tool enqueues through on this engine,
-        on its own app so an enqueue from inside a running task does not share the worker's
-        connection."""
-        if self._spawner_app is None:
-            from absurd_sdk import Absurd
-
-            self._spawner_app = Absurd(PG_DSN, queue_name=self.queue)
-        # Any, as `self.app` is: the dict-shaped IMMEDIATE_RETRY is the test convention.
-        app: Any = self._spawner_app
-        spawned = app.spawn(
-            task_name,
-            # The SDK enqueues params as given, so this spawner marks them as the engine would.
-            marked(params),
-            idempotency_key=idempotency_key,
-            max_attempts=max_attempts,
-            queue=queue,
-            retry_strategy=IMMEDIATE_RETRY,
+        """The `effective.interpreters.tools.Spawner` a spawn tool enqueues through on this engine:
+        its admission, whose connection is apart from the one a running task's worker holds."""
+        return str(
+            self.engine.spawn(
+                task_name,
+                params,
+                max_attempts,
+                idempotency_key=idempotency_key,
+                queue=queue,
+                retry_strategy=IMMEDIATE_RETRY,
+            )
         )
-        return str(spawned["task_id"])
 
     def enqueued(self, name: str) -> list[tuple[UUID, dict[str, Any]]]:
         """The id and params of every task enqueued under `name`, in enqueue order."""
@@ -2172,8 +2206,6 @@ class AbsurdBackend:
             ).fetchall()
 
     def close(self) -> None:
-        if self._spawner_app is not None:
-            self._spawner_app.close()
         self.app.close()
 
 

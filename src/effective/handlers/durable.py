@@ -40,6 +40,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import cache
+from types import MappingProxyType
 from typing import Any, Never, Protocol, assert_never
 
 from pydantic import TypeAdapter, ValidationError
@@ -55,9 +56,7 @@ from effective.budget import (
     MeasuredBudget,
     Parked,
     enforce_measured,
-    refuse_an_unmetered_budget_gate,
     refuse_an_unmetered_measured_budget,
-    refuse_two_drivers,
 )
 from effective.cancel import Cancelled, ReservedShape, dump_cancelled, load_cancelled
 from effective.choice import (
@@ -68,7 +67,8 @@ from effective.choice import (
     endings_from_stored,
     stored_endings,
 )
-from effective.cost import MeteredDomain, RecordedFormat, Usage, marked
+from effective.config.combinator import Config
+from effective.cost import Feature, MeteredDomain, RecordedFormat, Usage, has, marked
 from effective.counterfactual import ForkedDeadline, ForkedPrefixAwait, ForkedSleep
 from effective.domain import (
     SPAWN_TOOL,
@@ -80,7 +80,14 @@ from effective.domain import (
     SpawnResult,
 )
 from effective.engines.absurd import _adapt_ctx, sdk_signals
-from effective.govern import REFUSALS, BudgetRefused, all_refusals, delivered
+from effective.govern import (
+    REFUSALS,
+    WHOLE,
+    BudgetRefused,
+    Share,
+    all_refusals,
+    delivered,
+)
 from effective.handlers.admission import (
     Cursor,
     Halt,
@@ -103,7 +110,6 @@ from effective.handlers.base import (
     Stopping,
     TaskContext,
     Unrecorded,
-    _walk_run,
     artifact_id,
     barrier_errors,
     branch_scope,
@@ -127,6 +133,7 @@ from effective.handlers.base import (
     served_refusal,
     settled,
     transient_errors,
+    walk_run,
 )
 from effective.keys import (
     RECORDED,
@@ -161,11 +168,16 @@ from effective.ops import (
     ACCRUAL_PARAM,
     CARRY_PARAM,
     DONE_EVENT_PARAM,
+    FEATURES_PARAM,
     GENERATION_PARAM,
+    GOVERNANCE_PARAM,
+    ON_RECORD,
+    ROOT_PARAM,
     SUBSTRATE_PARAMS,
     AppendLedgerRow,
     Arrived,
     AwaitEvent,
+    CompositionRefused,
     Expired,
     Gather,
     LedgerFence,
@@ -189,14 +201,14 @@ from effective.ops import (
     awaits_an_absolute_name,
     leaves,
     mark_rederived,
-    refuse_a_bounded_wait_in_a_branch,
     refuse_a_park_in_a_race_branch,
     refuse_absolute_await_in_branch,
     refuse_absolute_await_under_a_rename,
     refuse_respawn_in_branch,
     refuse_respawn_under_a_rename,
+    settled_wait,
 )
-from effective.permission import Refused
+from effective.permission import Governance, RecordedGovernance, Refused, RootScope, conjoined
 from effective.ruling import load_answer
 from effective.steering import SteeringCtx
 from effective.telemetry import Sink, event
@@ -367,13 +379,11 @@ def fork_event_prefix(child_run_id: str) -> str:
     return f"{head.render()}{TERM_SEPARATOR}"
 
 
-def _prior_accrual(params: Mapping[str, Any] | None) -> tuple[float, float, int]:
+def _prior_accrual(params: Mapping[str, Any]) -> tuple[float, float, int]:
     """`(spent, granted, trips)` carried from earlier generations, or a zero start.
 
     The substrate's own carry (`ops.ACCRUAL_PARAM`), written by `_respawn` and read here. It is
     a plain triple rather than a model because it crosses as JSON and has exactly one reader."""
-    if params is None:
-        return (0.0, 0.0, 0)
     carried = params.get(ACCRUAL_PARAM)
     if not carried:
         return (0.0, 0.0, 0)
@@ -526,6 +536,49 @@ def _supports_await_until(ctx: Any) -> bool:
     while isinstance(ctx, _WRAPPERS):
         ctx = ctx._ctx
     return callable(getattr(ctx, "await_until", None))
+
+
+def _unframed(placed: Key, ctx: Any) -> Key:
+    """`placed`, a fully placed name, in `ctx`'s coordinates: the name `ctx` frames back into it.
+    `Key.prefixed` is concatenation, so taking the frames' prefix off is its exact inverse."""
+    prefix, spelled = getattr(ctx, "prefix", ""), placed.stored()
+    assert spelled.startswith(prefix), (spelled, prefix)
+    return Key.parse(spelled.removeprefix(prefix))
+
+
+def _refuse_a_deadline_in_a_forked_tail(ctx: Any, name: Key, deadline: datetime) -> None:
+    """A fork's rule for a deadline (`SeedingCtx.refuse_a_deadline_in_the_tail`), asked wherever
+    in the wrapper stack the fork's ctx sits."""
+    node = ctx
+    while isinstance(node, _WRAPPERS):
+        if isinstance(node, SeedingCtx):
+            node.refuse_a_deadline_in_the_tail(name, deadline.timestamp())
+        node = node._ctx
+
+
+AWAIT_ARM = "event"
+"""The arm `op_key(AwaitEvent)` opens with: a bounded wait's record is placed under it."""
+
+
+def _is_a_wait_record(name: Key) -> bool:
+    """Whether `name` is a bounded wait's record: a placed `event;` key, frames and all.
+
+    A race branch's gate and refusal records (`gated;…`, `refusal;…`) wrap a placed name and can
+    carry an `event` term too, but none reaches a fork's ctx: a race reads its choice before any
+    branch runs (`_run_race`), and `SeedingCtx` refuses that read."""
+    return any(term.tag == AWAIT_ARM for term in name.terms())
+
+
+def _require_await_until(at: Any, name: Key, deadline: datetime) -> None:
+    """Refuse a wait with a deadline on a ctx that waits on an event alone, by name, rather than
+    meet an `AttributeError` several frames down; dropping the deadline would park for good."""
+    if not _supports_await_until(at):
+        raise NotImplementedError(
+            f"this ctx ({type(at).__name__}) waits on an event alone, so it cannot "
+            f"answer the deadline {deadline.isoformat()} that {name.display()!r} named. "
+            "Await the event without a deadline, or run on an engine whose ctx offers "
+            "`await_until` (the embedded SQLite engine and the Absurd SDK both do)."
+        )
 
 
 def _attempt_of(ctx: Any) -> Unrecorded[int | None]:
@@ -751,6 +804,9 @@ class _PrefixedCtx:
     def recorded_format(self) -> RecordedFormat:
         return self._ctx.recorded_format()
 
+    def recorded_params(self) -> Mapping[str, Any]:
+        return self._ctx.recorded_params()
+
     def __getattr__(self, attr: str) -> Any:
         return getattr(self._ctx, attr)
 
@@ -841,6 +897,9 @@ class RenamedAwaitCtx:
     def recorded_format(self) -> RecordedFormat:
         return self._ctx.recorded_format()
 
+    def recorded_params(self) -> Mapping[str, Any]:
+        return self._ctx.recorded_params()
+
     def __getattr__(self, attr: str) -> Any:
         return getattr(self._ctx, attr)
 
@@ -867,6 +926,19 @@ class Live:
 
 
 type Phase = Seeding | Live
+
+
+_BASE_MARKS = frozenset({FEATURES_PARAM, GOVERNANCE_PARAM, ROOT_PARAM, ACCRUAL_PARAM})
+"""The spawn params a fork takes from its base rather than from its own task: it replays its
+base's run, so it runs under the base's features, pin and root, and starts from what the base's
+chain had spent."""
+
+
+def over_base(own: Mapping[str, Any], base: Mapping[str, Any]) -> dict[str, Any]:
+    """A fork task's `own` params with its base's `_BASE_MARKS` in place of its own: the params
+    the fork runs under."""
+    kept = {k: v for k, v in own.items() if k not in _BASE_MARKS}
+    return {**kept, **{k: v for k, v in base.items() if k in _BASE_MARKS}}
 
 
 class SeedingCtx:
@@ -921,11 +993,14 @@ class SeedingCtx:
         seed: Mapping[Key, Any],
         *,
         fork_point: Key,
+        base_params: Mapping[str, Any] = MappingProxyType({}),
         transplanted: frozenset[Key] = frozenset(),
     ) -> None:
         self._ctx = ctx
         self._seed = seed
         self._fork_point = fork_point
+        # The base's: a fork replays the base's record, so it runs under what the base did.
+        self._base_params = base_params
         self._transplanted = transplanted
         self.consumed: set[Key] = set()
         self._phase: Phase = Seeding()
@@ -933,10 +1008,7 @@ class SeedingCtx:
     def step(self, name: Key, thunk: Callable[[], Any], /) -> Any:
         match self._phase, name in self._seed:
             case Live(), True:  # a tail op is seeded — the seed reached past the fork point
-                raise SeedBoundaryError(
-                    f"seed key {name!r} matched a TAIL op (past the fork point "
-                    f"{self._fork_point!r}) — `fork_seed`'s `through` reached into the tail."
-                )
+                self._refuse_a_seeded_tail(name)
             case Seeding(), True:  # replay the base; the domain thunk is dead
                 self.consumed.add(name)
                 value = owned(self._seed[name])  # the base's RAW checkpoint state, undecoded
@@ -961,6 +1033,13 @@ class SeedingCtx:
                 )
             case _:  # Live and unseeded — the tail, running live as it should
                 return self._ctx.step(name, thunk)
+
+    def _refuse_a_seeded_tail(self, name: Key) -> Never:
+        """A tail op or wait the seed holds: the seed reached past the fork point."""
+        raise SeedBoundaryError(
+            f"seed key {name!r} matched a TAIL op (past the fork point "
+            f"{self._fork_point!r}) — `fork_seed`'s `through` reached into the tail."
+        )
 
     def unconsumed(self) -> frozenset[Key]:
         """Seed keys the child never reached — a leftover means the child diverged from the base
@@ -1034,17 +1113,30 @@ class SeedingCtx:
         return self._ctx.await_event(name)
 
     def await_until(self, name: Key, deadline: float, decided: Key, /) -> WaitOutcome[Any]:
-        """`sleep_until`'s rule for the other clock: a deadline in the forked TAIL is refused.
+        """`sleep_until`'s rule for the other clock: a deadline in the forked TAIL is refused,
+        except `ON_RECORD`'s, which asks only what is on record. In the PREFIX the base's record
+        of the wait answers, as a seeded step does.
 
         A bounded wait IS a clock wearing an event's name, so the phase split below is the same
         one, for the same reason. Without this arm the refusal would reach the two in-process
         drivers (`sandbox.inspect_only`) and miss the durable one."""
+        self.refuse_a_deadline_in_the_tail(name, deadline)
+        if (seeded := self._seeded_wait(decided)) is not None:
+            return settled_wait(seeded)
+        inner: Any = self._ctx
+        return inner.await_until(name, deadline, decided)
+
+    def refuse_a_deadline_in_the_tail(self, name: Key, deadline: float) -> None:
+        """Refuse a wait with a deadline once the fork has crossed into its tail, except
+        `ON_RECORD`'s: the rule `await_until` keeps here, and a gather branch's wait asks before
+        it reads its record."""
         match self._phase:
-            case Live():
+            case Live() if deadline > ON_RECORD.timestamp():
                 raise ForkedDeadline(name, datetime.fromtimestamp(deadline, tz=UTC))
-            case Seeding():
-                inner: Any = self._ctx
-                return inner.await_until(name, deadline, decided)
+            case Live() | Seeding():
+                # `ON_RECORD` asks only what is on record now, so the answer does not depend on
+                # when the fork runs; a prefix wait happened in reality.
+                return None
             case unreachable:
                 assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
 
@@ -1069,14 +1161,43 @@ class SeedingCtx:
             case unreachable:
                 assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
 
-    def peek_step(self, name: Key, /) -> Never:
-        refuse_a_settled_checkpoint_under("SeedingCtx")
+    def peek_step(self, name: Key, /) -> tuple[bool, Any]:
+        """A wait's record, read: the base's in the prefix, the child's own in the tail. Any other
+        settled checkpoint, a race's choice, is refused: the fork can neither seed nor steer it."""
+        if not _is_a_wait_record(name):
+            refuse_a_settled_checkpoint_under("SeedingCtx")
+        if (seeded := self._seeded_wait(name)) is not None:
+            return True, seeded
+        inner: Any = self._ctx
+        return inner.peek_step(name)
 
-    def settle(self, name: Key, value: Any, /) -> Never:
-        refuse_a_settled_checkpoint_under("SeedingCtx")
+    def settle(self, name: Key, value: Any, /) -> Any:
+        """A wait's record, written to the child's own; any other settled checkpoint is refused."""
+        if not _is_a_wait_record(name):
+            refuse_a_settled_checkpoint_under("SeedingCtx")
+        inner: Any = self._ctx
+        return inner.settle(name, value)
+
+    def _seeded_wait(self, name: Key) -> Any:
+        """The base's record of the wait settled at `name`, written into the child's and counted
+        consumed, in the prefix; `None` where the seed holds none or the fork is in its tail."""
+        match self._phase, name in self._seed:
+            case Live(), True:
+                self._refuse_a_seeded_tail(name)
+            case Seeding(), True:
+                self.consumed.add(name)
+                inner: Any = self._ctx
+                return inner.settle(name, owned(self._seed[name]))
+            case _:
+                return None
 
     def recorded_format(self) -> RecordedFormat:
         return self._ctx.recorded_format()
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        """The fork task's own params, its depth among them, with its base's features, pin and
+        carried spend in place of its own: the fork replays its base's record."""
+        return over_base(self._ctx.recorded_params(), self._base_params)
 
     def clock(self) -> float:
         return self._ctx.clock()
@@ -1233,6 +1354,82 @@ def enveloped(inner: DomainOp[Any]) -> bool:
             assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
 
 
+GOVERNED = compose_key(t"governed")
+"""The checkpoint a run writes when it is admitted: its `RecordedGovernance`, or `None` for a run
+no gate governs."""
+
+
+_RECORDED = TypeAdapter(RecordedGovernance | None)
+"""A run's record of its governance: `None` for a run admitted ungoverned."""
+
+
+class Unrooted(CompositionRefused):
+    """A run marked for a root scope whose params hold none: a store stamps every task it inserts
+    (`cost.admitted`), so these params were written by something else."""
+
+    def __str__(self) -> str:
+        return "this run records a root scope, and its params hold no stamp from its store"
+
+
+def _root_of(spawned: Mapping[str, Any], features: Config) -> Governance | None:
+    """The root a run's store stamped at its insert. A run spawned before the root replays
+    without one."""
+    if not has(features, Feature.ROOT_SCOPE):
+        return None
+    if ROOT_PARAM not in spawned:
+        raise Unrooted()
+    match spawned[ROOT_PARAM]:
+        case None:
+            return None
+        case stamped:
+            return RootScope.model_validate(stamped).governance
+
+
+def refuse_an_unrooted_task(spawned: Mapping[str, Any]) -> None:
+    """Refuse a task whose params mark a root scope and hold no stamp from its store, as
+    `Unrooted`."""
+    _root_of(spawned, Feature.from_params(spawned))
+
+
+def _governance_of(spawned: Mapping[str, Any], built: Governance | None) -> Governance | None:
+    """The gate a new run is admitted under: the one its spawner pinned in the params the store
+    holds, else its registration's, `built`.
+
+    | the run                    | governed by                                                |
+    |----------------------------|------------------------------------------------------------|
+    | one that recorded its gate | its record (`governed`); a fork reads its base's           |
+    | a new run                  | this                                                       |
+    | a gather or race branch    | its parent's record (`DurableHandler._child`)              |
+    | a respawn's successor      | its predecessor's record, pinned as a spawn pins it        |
+    """
+    match spawned.get(GOVERNANCE_PARAM):
+        case None:
+            return built
+        case pinned:
+            return Governance.model_validate(pinned)
+
+
+class Ungoverned(CompositionRefused):
+    """A task whose kind requires policies its gate does not hold: each policy's name, beside
+    the kind of ledger row it must gate."""
+
+    def __init__(self, missing: Mapping[str, str]) -> None:
+        super().__init__(sorted(missing.items()))
+        self.missing = dict(missing)
+
+    def __str__(self) -> str:
+        wanted = sorted(f"{policy} over {row}" for policy, row in self.missing.items())
+        return f"this task requires the policies {wanted}, which its gate lacks"
+
+
+def _refuse_ungoverned(requires: Mapping[str, str], *governances: Governance | None) -> None:
+    """Refuse a task whose gate holds no policy of a name it requires over the row kind it names:
+    a policy of that name over another kind of row gates nothing the task requires."""
+    held = frozenset().union(*(g.gates() for g in governances if g is not None))
+    if missing := {policy: row for policy, row in requires.items() if (policy, row) not in held}:
+        raise Ungoverned(missing)
+
+
 def meters(domain: object) -> bool:
     """Whether a handler accrues spend: a domain that reports usage. A handler that does not keeps
     a `Usage` that stays zero."""
@@ -1248,9 +1445,12 @@ class DurableHandler:
         op_layers: Sequence[OpLayer[Any]] = (),
         in_gather: bool = False,
         budget: MeasuredBudget | None = None,
-        params: Mapping[str, Any] | None = None,
         stop: Stop = NO_RACE,
         sink: Sink | None = None,
+        share: Share = WHOLE,
+        governance: Governance | None = None,
+        gate_run: str | None = None,
+        requires: Mapping[str, str] = MappingProxyType({}),
     ) -> None:
         # What the engine raises to end the walk at an op, which no layer sees.
         self._signals = (EngineSignal, *sdk_signals())
@@ -1283,6 +1483,8 @@ class DurableHandler:
         self._root_ctx = self.ctx
         self._domain = domain
         self.ledger = ledger
+        # The layers a workflow's ops pass, as given; the run's gate is not among them
+        # (`_dispatch`).
         self.op_layers: tuple[OpLayer[Any], ...] = tuple(op_layers)
         check_seam("op", self.op_layers)  # a domain layer here would see the live pass only
         # A run whose record this release cannot read is refused here, before any effect.
@@ -1293,8 +1495,27 @@ class DurableHandler:
                 "this handler's context does not answer its run's recorded format"
             ) from missing
         read_format()
-        refuse_two_drivers(budget, self.op_layers)
-        refuse_an_unmetered_budget_gate(meters(domain), self.op_layers)
+        spawned = self.ctx.recorded_params()
+        # A run spawned before a feature replays without it, as it was written.
+        self._features = Feature.from_params(spawned)
+        # The gate its spawner pinned in the stored params, else the one it was built with; the
+        # gate runs after every layer given (`op_layers`), and every child this task spawns is
+        # pinned to it. A run that records its governance is governed by the record from its
+        # walk's start (`_record_governance`).
+        governed = _governance_of(spawned, governance)
+        self._requires = requires
+        self._gate_run = gate_run
+        # The root its store stamped at its insert, conjoined with its own in one gate when its
+        # walk starts (`_record_governance`). A child is pinned to its own alone: its store
+        # stamps the child's root.
+        self._root_scope = _root_of(spawned, self._features)
+        self._governance = (
+            None
+            if governed is None and self._root_scope is None
+            else RecordedGovernance(governance=governed, gate_run=self._gate_run_named())
+        )
+        self._run_gate: OpLayer[Any] | None = None
+        self._shares = has(self._features, Feature.BUDGET_SHARES)
         refuse_an_unmetered_measured_budget(meters(domain), budget)
         # The handler-owned, replay-derived meter. Accrual sits ABOVE `ctx.step` (this
         # instance folds each v1 AskLLM's usage AFTER the checkpoint returns, so replay
@@ -1302,21 +1523,22 @@ class DurableHandler:
         # into the parent at the barrier in branch-index order: the confluent shape
         # (`Effective.Budget.operational_run_eq_executedB`). This is the enforcement
         # bookkeeper; `MeteredInterpreter.meter` is telemetry only.
-        # Seeded from the chain's accrual when this task is generation *n>0*, so `overall` binds
-        # ACROSS generations instead of re-arming inside each one. `params` is optional and its
-        # absence means a zero start, which is right for a fresh run and for every non-chained
-        # task, and WRONG for a chain whose task function forgot to pass it. That is what
-        # `test_carrier_audit.py` measures, so the omission is caught rather than assumed.
-        prior_spend = _prior_accrual(params)
-        self._spawn_budget = Budget.from_spawn_params(params or {})
+        # Seeded from the chain's accrual in the stored params when this task is generation
+        # *n>0*, so `overall` binds ACROSS generations instead of re-arming inside each one. A
+        # branch starts at zero: its subtotal folds into its parent's meter at the barrier.
+        prior_spend = (0.0, 0.0, 0) if in_gather else _prior_accrual(spawned)
+        self._spawn_budget = Budget.from_spawn_params(spawned)
         self._meter = Usage(cost=prior_spend[0])
         # The measured (dollar) ceiling. Enforced ABOVE `ctx.step` against the replay-derived
-        # meter, at SEQUENTIAL points only, so a branch handler carries none (two branches
-        # tripping in one round would compute the same trip_n, so the same grant name).
-        # `_grants` accumulates granted dollars, `_trips` counts the parks so far; both
-        # re-derive on replay (the meter does), so the grant event name
-        # `budget-grant:{run_id},{trip}` is deterministic.
-        self._budget = None if in_gather else budget
+        # meter. At a sequential point it parks or refuses; a branch handler checks its own spend
+        # against its `Share` and only refuses, since two branches parking in one round would
+        # compute the same trip_n, so the same grant name. `_grants` accumulates granted
+        # dollars, `_trips` counts the parks so far; both re-derive on replay (the meter does),
+        # so the grant event name `budget-grant:{run_id},{trip}` is deterministic.
+        self._budget = budget
+        # This handler's part of the budget, its spend left out: the whole of it at a task's
+        # root, an equal part of its parent's remainder in a gather or race branch.
+        self._shared = share
         # Seeded from the chain's accrual when this task is generation *n>0* — so `overall`
         # binds ACROSS generations rather than re-arming inside each one. Absent (a fresh run,
         # or a non-chained task) means a zero start, which is what every pre-chain run had.
@@ -1369,6 +1591,57 @@ class DurableHandler:
         self._domain_refusals: list[BaseException] = []
         self._inputs: list[Any | None] = []
         self._children: list[DurableHandler] = []
+
+    def _dispatch(self, op: WorkflowOp) -> Any:
+        """An op the op layers forward, through the run's gate to `_handle`.
+
+        The gate is the handler's own and runs here, after every op layer and once the op is
+        placed, so it decides on the op the handler runs, under that op's own placement: an op a
+        layer injects is asked under its own name, and one a layer forwards again under the name
+        it was first asked under. What the gate yields (its ask, its await, its ruling's row)
+        goes to `_handle` directly, read by no layer."""
+        if self._run_gate is None:
+            return self._handle(op)
+        with placement_scope(self._slot(op)):
+            return drive_through((self._run_gate,), op, self._handle, escapes=self._signals)
+
+    def _record_governance(self) -> None:
+        """Record the run's governance on its tape when it is admitted, `None` included, and govern
+        it by the record: a replay reads its own back, and a fork its base's from the seed. A run
+        spawned before the record is governed by its registration. Either way, a run whose kind
+        requires a policy its gate lacks is refused here."""
+        if has(self._features, Feature.RECORDED_GOVERNANCE):
+            candidate = self._governance
+
+            def admitted() -> Any:
+                return _RECORDED.dump_python(candidate, mode="json")
+
+            self._governance = _RECORDED.validate_python(self.ctx.step(GOVERNED, admitted))
+        self._run_gate = self._gate_layer()
+        _refuse_ungoverned(self._requires, self._root_scope, self._own())
+
+    def _own(self) -> Governance | None:
+        """The run's own governance, as its record or registration holds it."""
+        return None if self._governance is None else self._governance.governance
+
+    def _conjoined(self) -> Governance | None:
+        """The run's own governance and its root's, as one."""
+        return conjoined(self._root_scope, self._own())
+
+    def _gate_layer(self) -> OpLayer[Any] | None:
+        """The gate the run's ops pass: its own and its root's policies, writing its asks under
+        its record's run."""
+        match self._conjoined(), self._governance:
+            case None, _:
+                return None
+            case Governance() as fused, None:
+                return fused.layer(self._gate_run_named())
+            case Governance() as fused, RecordedGovernance(gate_run=gate_run):
+                return fused.layer(gate_run)
+
+    def _gate_run_named(self) -> str:
+        """The run a gate's asks are written under: the one given, else this task's."""
+        return self._gate_run or str(self.ctx.task_id)
 
     @property
     def domain(self) -> DomainInterpreter:
@@ -1429,9 +1702,9 @@ class DurableHandler:
     def run_task[T](self, program: Callable[[], Effect[T]]) -> Finished | Continued:
         """``run`` for a task body that must tell a finished walk from a generation boundary: a
         child answers its parent only when its walk finished."""
-        spend = (lambda: self._meter) if meters(self.domain) else None
-        with _walk_run(spend):
+        with walk_run(features=self._features):
             try:
+                self._record_governance()
                 return self._run(program)
             except Exception as raised:
                 _mark(raised, self._replays(raised))
@@ -1490,10 +1763,16 @@ class DurableHandler:
         if rename := getattr(self._root_ctx, "event_rename", ""):
             refuse_respawn_under_a_rename(rename, op.task)
         key = respawn_name(op.run_id, op.generation)
+        # The workflow's own params, and of the substrate's only what the store holds for this
+        # task: the parent it answers, and the gate its record pins.
+        authored = {k: v for k, v in op.params.items() if k not in SUBSTRATE_PARAMS}
+        answers = {k: v for k, v in self.ctx.recorded_params().items() if k == DONE_EVENT_PARAM}
         params = self._spawn_budget.stamp(
             marked(
                 {
-                    **op.params,
+                    **authored,
+                    **answers,
+                    **self._pin(),
                     GENERATION_PARAM: op.generation,
                     CARRY_PARAM: op.state,
                     # The substrate's own carry, added HERE rather than by the combinator: an
@@ -1659,7 +1938,7 @@ class DurableHandler:
             return drive_through(
                 self.op_layers,
                 op,
-                self._handle,
+                self._dispatch,
                 escapes=self._signals,
                 forwarding=reforwards.entering,
             )
@@ -1681,7 +1960,7 @@ class DurableHandler:
             value = drive_racing(
                 self.op_layers,
                 op,
-                self._handle,
+                self._dispatch,
                 new_work=self._new_work,
                 stopped=(Stopping, RefusalDiverged, *self._signals),
                 forwarding=forwarding,
@@ -1977,7 +2256,7 @@ class DurableHandler:
             case None, Writer() as placed:
                 name, done_event = idempotency_key_for(placed), spawn_done_name(placed)
         authored = {k: v for k, v in args.params.items() if k not in SUBSTRATE_PARAMS}
-        stamped = marked({**authored, DONE_EVENT_PARAM: done_event.stored()})
+        stamped = marked({**authored, DONE_EVENT_PARAM: done_event.stored(), **self._pin()})
         request = args.model_copy(
             update={
                 "params": self._spawn_budget.descend_one().stamp(stamped),
@@ -1986,14 +2265,29 @@ class DurableHandler:
         )
         return request.call(), done_event
 
+    def _pin(self) -> dict[str, Any]:
+        """The spawn param that governs a task this run starts by its record's own governance:
+        none for a run that has none, since the child's store stamps its root."""
+        match self._governance:
+            case RecordedGovernance(governance=Governance() as own):
+                return {GOVERNANCE_PARAM: own.model_dump(mode="json")}
+            case _:
+                return {}
+
     def _enforce_measured(self, op: Step[Any]) -> None:
-        """The measured-spend trip, checked before a sequential v1 model call: a
+        """The measured-spend trip, checked before a v1 model call: a
         driver of `budget.enforce_measured`. `Cleared` advances the accrual, `Exceeded` raises
         `BudgetRefused` at `op`, and `Parked` parks on the named grant, which binds by name on
-        resume, then re-drives with the grant folded. A branch handler holds no budget, so this
-        does nothing inside a gather."""
+        resume, then re-drives with the grant folded. In a gather or race branch the call is
+        refused once the branch's spend reaches its share of the ceiling, and nothing parks."""
         b = self._budget
         if b is None:
+            return
+        if self._in_gather:
+            if b.overall is not None and (
+                exceeded := self.share().exceeded(b.overall + self._grants)
+            ):
+                raise BudgetRefused(op, exceeded)
             return
         # `self._grants`/`self._trips` stay FIXED across the parking loop; the local `grants`
         # dict grows and the transition RE-FOLDS from entry each park — which is exactly what
@@ -2105,7 +2399,7 @@ class DurableHandler:
             return _load_answer(name, schema, self._await_absolute(name))
         if op.deadline is not None:
             if self._in_gather:
-                refuse_a_bounded_wait_in_a_branch(op, getattr(self.ctx, "prefix", ""))
+                return self._branch_await_until(op, name, op.deadline)
             return self._await_bounded(op, name, op.deadline, self.ctx)
         if self._in_gather:
             return self._branch_await(name, schema)
@@ -2125,16 +2419,59 @@ class DurableHandler:
         `await_until` is an optional ctx capability, so a ctx without one is told what it lacks
         here rather than meeting an `AttributeError` several frames down. The deadline crosses as
         epoch seconds, which is what both engines compare against their own clock."""
-        if not _supports_await_until(at):
-            raise NotImplementedError(
-                f"this ctx ({type(at).__name__}) waits on an event alone, so it cannot "
-                f"answer the deadline {deadline.isoformat()} that {name.display()!r} named. "
-                "Await the event without a deadline, or run on an engine whose ctx offers "
-                "`await_until` (the embedded SQLite engine and the Absurd SDK both do)."
-            )
+        _require_await_until(at, name, deadline)
         inner: Any = at
         outcome: WaitOutcome[Any] = inner.await_until(name, deadline.timestamp(), self._slot(op))
         match outcome:
+            case Arrived(payload=payload):
+                return Arrived(_load_answer(name, op.schema, payload))
+            case Expired():
+                return Expired()
+            case unreachable:
+                assert_never(unreachable)
+
+    def _branch_await_until(
+        self, op: AwaitEvent[Any], name: Key, deadline: datetime
+    ) -> WaitOutcome[Any]:
+        """A gather branch's bounded wait, decided as the reference decides it, without
+        suspending mid-round.
+
+        | the wait                                      | the branch                          |
+        |-----------------------------------------------|-------------------------------------|
+        | is settled                                    | answers what it settled             |
+        | its own deadline woke this claim              | parks: the barrier's to spend       |
+        | is open, its event is stored                  | settles `Arrived`                   |
+        | is open, no event, the deadline has passed    | settles `Expired`                   |
+        | is open, no event, the deadline is ahead      | parks on both                       |
+
+        The second row is the one a branch must not decide. The reference raises its timeout from
+        the run's wake before it reads the events table, so a wait its timer woke answers
+        `Expired` even when its event has landed since, and only the engine's own `await_until`
+        spends that wake; the barrier makes that call under this record's name (`_rearm`). In
+        every other row the reference's answer is fixed by what is stored now: Absurd, past the
+        deadline with no event, parks and answers `Expired` on the next claim, which the branch
+        answers at once (`formal/quint/branch_bounded_wait.qnt`, `branchDecides`)."""
+        _require_await_until(self.ctx, name, deadline)
+        _refuse_a_deadline_in_a_forked_tail(self.ctx, name, deadline)
+        decided = _unframed(self._slot(op), self.ctx)
+        inner: Any = self.ctx
+        settled, stored = inner.peek_step(decided)
+        if not settled and _supports_peek(self.ctx):
+            deadline_woke = getattr(self.ctx, "deadline_woke", None)
+            woke = deadline_woke() if callable(deadline_woke) else None
+            if woke != name.prefixed(getattr(self.ctx, "prefix", "")).stored():
+                found, payload = inner.peek_event(name)
+                if found:
+                    settled, stored = True, inner.settle(decided, ["arrived", payload])
+                elif inner.clock() >= deadline.timestamp():
+                    settled, stored = True, inner.settle(decided, ["expired"])
+        if not settled:
+            raise _GatherPark(
+                event=name.prefixed(self._scope_path),
+                until=deadline,
+                name=decided.prefixed(self._scope_path),
+            )
+        match settled_wait(stored):
             case Arrived(payload=payload):
                 return Arrived(_load_answer(name, op.schema, payload))
             case Expired():
@@ -2192,26 +2529,34 @@ class DurableHandler:
             return None
         raise _GatherPark(until=when, name=name)
 
-    def _branch_handler(self, g: int, i: int) -> DurableHandler:
-        """A child handler for branch *i* of gather *g*, over a ``gather:{g},{i};`` ctx."""
-        return self._child(gather_prefix(g, i), self._stop)
+    def _branch_handler(self, g: int, i: int, n: int) -> DurableHandler:
+        """A child handler for branch *i* of gather *g*'s *n*, over a ``gather:{g},{i};`` ctx."""
+        return self._child(gather_prefix(g, i), self._stop, n)
 
-    def _child(self, prefix: str, stop: Stop) -> DurableHandler:
-        """A child handler for a gather or race branch over `prefix`. It carries its OWN
-        per-branch meter subtotal, folded into this parent at the barrier in
-        index order, and stops as `stop` says."""
+    def share(self) -> Share:
+        """This handler's share of the measured budget, with what it has spent."""
+        return replace(self._shared, spent=self._meter.cost)
+
+    def _child(self, prefix: str, stop: Stop, n: int) -> DurableHandler:
+        """A child handler for one of `n` gather or race branches, over `prefix`. It carries its
+        OWN per-branch meter subtotal, folded into this parent at the barrier in index order, an
+        equal part of what this handler has left of its share, and the grants so far, and stops
+        as `stop` says. It runs under this handler's record, its features and its gate, and reads
+        neither again."""
         child = DurableHandler(
             _PrefixedCtx(self.ctx, prefix),
             self.domain,
             ledger=self.ledger,
             op_layers=self.op_layers,
             in_gather=True,
-            params=None
-            if self._spawn_budget.depth is None
-            else {BUDGET_DEPTH_PARAM: self._spawn_budget.depth},
             stop=stop,
             sink=self._sink,
+            budget=self._budget if self._shares else None,
+            share=self.share().split(n),
         )
+        child._grants, child._trips = self._grants, self._trips
+        child._governance, child._run_gate = self._governance, self._run_gate
+        child._features, child._shares = self._features, self._shares
         child._fresh = self._fresh
         child._unreplayed = _Unreplayed(self._unreplayed)
         if self._cursor is not None:
@@ -2296,7 +2641,7 @@ class DurableHandler:
         durability either way.
         """
         g = self._position.next_gather()
-        children = [self._branch_handler(g, i) for i in range(len(branches))]
+        children = [self._branch_handler(g, i, len(branches)) for i in range(len(branches))]
         try:
             if getattr(self.ctx, "concurrent_safe", False):
                 slots = asyncio.run(self._gather_concurrent(children, branches))
@@ -2308,6 +2653,11 @@ class DurableHandler:
             self._retire(children)
         parked = any(isinstance(slot, BranchParked) for slot in slots)
         if (raised := barrier_errors(slots, parked=parked)) is not None:
+            if self._shares and not parked:
+                # The round completed, so what its branches spent before they raised is spent:
+                # a workflow that catches the refusals goes on from it.
+                for child in children:
+                    self._meter = self._meter + child._meter
             raise raised
         if any(isinstance(slot, BranchStopped) for slot in slots):
             # A race loser holding this gather stopped inside it. The round completed, so its
@@ -2356,6 +2706,14 @@ class DurableHandler:
             return slots
         if self._in_gather:
             i, bp = parked[0]
+            frame = self._scope_path + gather_prefix(g, i)
+            if bp.event is not None and bp.until is not None:  # a bounded wait: all three
+                assert bp.name is not None
+                raise _GatherPark(
+                    event=bp.event.prefixed(frame),
+                    until=bp.until,
+                    name=bp.name.prefixed(frame),
+                )
             if bp.event is not None:
                 # `_scope_path` for the same reason `_branch_await` carries it: a park travels
                 # outward as a VALUE, and each frame it crosses must re-add its own prefix or the
@@ -2375,13 +2733,7 @@ class DurableHandler:
                 if bp.name is None
                 else bp.name.prefixed(self._scope_path + gather_prefix(g, i)),
             )
-        for i, bp in parked:
-            branch_ctx = _PrefixedCtx(self.ctx, gather_prefix(g, i))
-            if bp.event is not None:
-                branch_ctx.await_event(bp.event)  # unsatisfied → the engine parks the task
-            else:
-                assert bp.until is not None
-                branch_ctx.sleep_until(bp.until, name=self._sleep_name(bp.name))  # undue → parks
+        self._rearm(g, parked)
         # The wake race. _join re-arms only at top level, so self.ctx is the raw
         # (unprefixed) ctx here; repark is optional (getattr, peek_event's pattern).
         # The name puts `wake-race` in the SECOND segment — unforgeable: a top-level
@@ -2398,7 +2750,12 @@ class DurableHandler:
             # `compose_key` call sites), so the gate that would have caught a mis-translated
             # expectation could not see the key it was about; and the sleep arm spliced an
             # `isoformat()`, composing a name the grammar refuses. Both close here.
-            if bp.event is not None:
+            if bp.event is not None and bp.until is not None:
+                # By its record, not its event: two bounded waits on one event in one branch
+                # race apart, where one name would find the first race's checkpoint stale.
+                assert bp.name is not None
+                name = wake_race_on_event(g, i, bp.name)
+            elif bp.event is not None:
                 name = wake_race_on_event(g, i, bp.event)
             else:
                 assert bp.until is not None
@@ -2416,6 +2773,38 @@ class DurableHandler:
             "at the re-arm; re-queueing so replay resolves the branches from the "
             "durable record (see GatherWakeRace)"
         )
+
+    def _rearm(self, g: int, parked: list[tuple[int, BranchParked]]) -> None:
+        """The top-level barrier's one real wait: each parked branch's condition in turn, until one
+        is unsatisfied and the engine parks the task. It returns when every one is satisfied."""
+        # The wait whose deadline woke this claim is re-armed FIRST. The run holds one wake, and
+        # parking on any other wait first would overwrite it: that wait's timer would then be
+        # lost, and a late event would answer it `Arrived` where the reference answers `Expired`.
+        # An optional capability, read through the wrappers (`getattr`, `repark`'s pattern below).
+        deadline_woke = getattr(self.ctx, "deadline_woke", None)
+        woke = deadline_woke() if callable(deadline_woke) else None
+
+        def armed_first(entry: tuple[int, BranchParked]) -> bool:
+            i, bp = entry
+            if woke is None or bp.event is None or bp.until is None:
+                return False
+            event = bp.event.prefixed(_PrefixedCtx(self.ctx, gather_prefix(g, i)).prefix)
+            return event.stored() == woke  # spellings: a wake need not parse as a `Key`
+
+        for i, bp in sorted(parked, key=lambda entry: not armed_first(entry)):
+            branch_ctx = _PrefixedCtx(self.ctx, gather_prefix(g, i))
+            if bp.event is not None and bp.until is not None:
+                # A bounded wait: the engine's own call decides it, into the record the branch
+                # reads (`_branch_await_until`). `await_until` frames the address and leaves the
+                # record's name as given, so it gets the branch's name in full.
+                assert bp.name is not None
+                decided = bp.name.prefixed(branch_ctx.prefix)
+                branch_ctx.await_until(bp.event, bp.until.timestamp(), decided)  # open → parks
+            elif bp.event is not None:
+                branch_ctx.await_event(bp.event)  # unsatisfied → the engine parks the task
+            else:
+                assert bp.until is not None
+                branch_ctx.sleep_until(bp.until, name=self._sleep_name(bp.name))  # undue → parks
 
     async def _gather_concurrent(
         self, children: list[DurableHandler], branches: tuple[Callable[[], Any], ...]
@@ -2450,7 +2839,8 @@ class DurableHandler:
             dict(stored.get("horizon", {})) if found else {},
         )
         tree = self._stop.tree_lock()
-        children = [self._racer(state, tree, r, i) for i in range(len(op.branches))]
+        n = len(op.branches)
+        children = [self._racer(state, tree, r, i, n) for i in range(n)]
         for child in children:
             child._fresh = self._fresh and not found
 
@@ -2549,9 +2939,11 @@ class DurableHandler:
                 for bound in child._cursor.bounds:
                     bound.race.retire(child._cursor)
 
-    def _racer(self, state: RaceState, tree: threading.Lock, r: int, i: int) -> DurableHandler:
-        """Branch `i` of race `r`'s handler, its cursor enrolled in `state`."""
-        child = self._child(race_prefix(r, i), NO_RACE)
+    def _racer(
+        self, state: RaceState, tree: threading.Lock, r: int, i: int, n: int
+    ) -> DurableHandler:
+        """Branch `i` of race `r`'s `n`, its handler's cursor enrolled in `state`."""
+        child = self._child(race_prefix(r, i), NO_RACE, n)
         frame = getattr(child.ctx, "prefix", "")
         with tree:
             if child._cursor is None:

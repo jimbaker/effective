@@ -1,7 +1,7 @@
 """The AR firm's resolutions driven from a manifest on either engine, approved by a controller,
 for the suites that read what a resolution read, wrote and cost."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from uuid import UUID, uuid4
@@ -13,24 +13,59 @@ from effective.cost import MeteredInterpreter, Usage
 from effective.govern import GateState, Policy, Proceed, Verdict, govern, rulers_for
 from effective.handlers.durable import DurableHandler
 from effective.keys import Segment
+from effective.ops import AppendLedgerRow, WorkflowOp
 from effective.parked import ParkedTask, answer
+from effective.permission import announced, bindings, mandate, ruled
 from effective.viewing import ViewingCtx
-from examples.agentfirm.ar import REMIND, Round
+from examples.agentfirm.ar import REMIND, TERMS, Round
 from examples.agentfirm.cases import SLA_CAP, Case
 from examples.agentfirm.engage import CritiqueWire
 from examples.agentfirm.knowledge import NO_RULES, Pinned
 from examples.agentfirm.manifest import Manifest
 from examples.agentfirm.paper import AS_CLAIMED
-from examples.agentfirm.resolve import (
-    APPROVAL,
-    admitted,
-    announced,
-    approval,
-    bindings,
-    ruled,
-    terms_of,
-)
+from examples.agentfirm.resolve import APPROVAL, admitted
 from examples.agentfirm.world import World
+
+
+def _terms(row: Mapping[str, object]) -> dict[str, str]:
+    return {
+        "invoice": str(row.get("invoice", "")),
+        "amount": str(row.get("credit", "")),
+        "deducted": str(row.get("deducted", "unknown")),
+    }
+
+
+def _breaks_nothing(row: Mapping[str, object]) -> bool:
+    return row.get("broken") == []
+
+
+def terms_of(op: WorkflowOp) -> dict[str, str] | None:
+    """The terms a settlement's claim commits the firm to, or `None` for any op the approval does
+    not gate: a claim of a case that breaks no invariant, and every op that is not a claim."""
+    match op:
+        case AppendLedgerRow(row=row) if row.kind == TERMS:
+            fields = row.model_dump(mode="json")
+            return None if _breaks_nothing(fields) else _terms(fields)
+        case _:
+            return None
+
+
+def approval(proposer: Segment, approvers: Set[Segment]) -> Policy:
+    """The settlement's approval in these suites, as a mandate: a claim of a case that breaks an
+    invariant parks for one of `approvers` other than `proposer`; a claim whose case breaks none
+    proceeds unasked. A claim that does not say which invariants it breaks is gated."""
+    return mandate(
+        APPROVAL,
+        TERMS,
+        prompt="approve this settlement?",
+        measure=lambda row: 1,
+        rulers=dict.fromkeys(map(str, approvers), 1),
+        unasked=1,
+        terms=_terms,
+        within=_breaks_nothing,
+        proposer=lambda row: str(proposer),
+    )
+
 
 PROPOSER, CONTROLLER = Segment("ar-clerk"), Segment("controller")
 REVIEWER = Segment("reviewer")

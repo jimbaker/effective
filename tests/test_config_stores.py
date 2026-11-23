@@ -187,7 +187,8 @@ def test_one_run_through_two_stores_writes_one_tape(monkeypatch, mounted, tmp_pa
         books.append(held.posted)
         app.close()
     assert tapes[0] == tapes[1]
-    assert [checkpoint.state for checkpoint in tapes[0]] == [{"posted": 30}, {"posted": 5}]
+    # the governance record of an ungoverned run holds `None`, ahead of the two postings
+    assert [checkpoint.state for checkpoint in tapes[0]] == [None, {"posted": 30}, {"posted": 5}]
     assert books == [[30, 5], [30, 5]]
     written = b"".join(path.read_bytes() for path in tmp_path.glob("*.db*"))
     assert CANARY.encode() not in written

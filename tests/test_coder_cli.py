@@ -1,7 +1,7 @@
 """The coder's command line, with the model and the suite answered in process.
 
-ROLE: journey. `main` assembles the run a user starts: a spend gate over the handler's
-own meter, each `--skill` activated once, and a report of how the run stopped.
+ROLE: journey. `main` assembles the run a user starts: the handler's measured budget, each
+`--skill` activated once, and a report of how the run stopped.
 """
 
 from typing import Any
@@ -76,14 +76,27 @@ def test_the_store_a_run_leaves_opens_in_the_run_view(asked, project, capsys):
     assert (view.files, view.changed) == (("mod.py",), ())
 
 
-def test_a_run_past_its_budget_is_refused_at_the_next_op(asked, project, monkeypatch):
-    """The first answer spends past the budget, so the gate refuses the suite that would judge
-    it, the suite never runs, no second answer is asked, and the run's task fails."""
-    suites: list[Any] = []
-    monkeypatch.setattr(tools, "run_suite", lambda tree, tier: suites.append(tier))
-    code = cli.main([str(project), "keep it green", "--budget", str(COST / 2), "--visits", "1"])
+def test_a_run_its_suite_passes_completes_past_its_budget(asked, project):
+    """The budget is checked before each model call, so an answer that spent past it and passes
+    the suite ends the run as it would within budget."""
+    code = cli.main([str(project), "keep it green", "--budget", str(COST / 2), "--visits", "3"])
+    assert (code, len(asked)) == (0, 1)
 
-    assert (code, len(asked), suites) == (1, 1, [])
+
+def test_a_run_past_its_budget_is_refused_at_the_next_model_call(asked, project, monkeypatch):
+    """The first answer spends past the budget. The suite judging it spends nothing, so it runs;
+    the next answer is refused before it is asked, and the run's task fails."""
+    suites: list[Any] = []
+
+    def run_suite(tree: Any, tier: Any) -> CommandRun:
+        suites.append(tier)
+        return CommandRun(exit_code=1)
+
+    monkeypatch.setattr(tools, "run_suite", run_suite)
+    argv = [str(project), "keep it green", "--budget", str(COST / 2), "--visits", "3"]
+    code = cli.main(argv)
+
+    assert (code, len(asked), len(suites)) == (1, 1, 1)
     (run,) = runread.runs(project / ".coder" / "runs.db")
     assert run.state == "failed"
 

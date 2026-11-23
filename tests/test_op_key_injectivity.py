@@ -54,14 +54,15 @@ wrapping a value.
 
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from effective.code import _action_key, _segment_key
-from effective.cost import NEWEST_FORMAT, RecordedFormat
+from effective.cost import NEWEST_FORMAT, RecordedFormat, admitted
 from effective.domain import CallTool
 from effective.govern import GateState
 from effective.handlers.base import op_key, step_key
@@ -815,6 +816,9 @@ def test_an_author_cannot_forge_a_frame_on_the_await_axis():
 
         def recorded_format(self) -> RecordedFormat:
             return NEWEST_FORMAT
+
+        def recorded_params(self) -> Mapping[str, Any]:
+            return admitted({}, root=None)
 
         def __init__(self) -> None:
             self.seen: list[str] = []

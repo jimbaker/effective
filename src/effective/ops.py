@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Never, assert_never
 from uuid import UUID
@@ -346,6 +346,15 @@ the ctx adapting the SDK turns it into an ``Expired``.
 """
 
 
+ON_RECORD = datetime(1970, 1, 1, tzinfo=UTC)
+"""The deadline of a wait that asks only what is on record now: the epoch, behind every clock.
+
+A wait with it answers `Arrived` for an event already stored and `Expired` otherwise; it never
+waits for anything to happen. So a fork's tail and the in-process drivers answer it, where they
+refuse any other deadline (`ForkedDeadline`): its answer does not depend on when the fork runs.
+The gate's revocation check is its one caller (`govern._unrevoked`)."""
+
+
 def settled_wait(stored: Any) -> WaitOutcome[Any]:
     """Read back what a bounded wait settled: the durable form both engines write.
 
@@ -488,8 +497,27 @@ DONE_EVENT_PARAM = "done_event"
 FORMAT_PARAM = "__recorded_format__"
 """The version of a run's recorded format (`cost.RecordedFormat`), fixed at spawn."""
 
+FEATURES_PARAM = "__recorded_features__"
+"""The features a run records under (`cost.Feature`), fixed at spawn."""
+
+GOVERNANCE_PARAM = "__governed_by__"
+"""The gate a spawned child's ops pass (`permission.Governance`), pinned by its parent."""
+
+ROOT_PARAM = "__root__"
+"""The root scope a task was inserted under (`permission.RootScope`, `None` for none), stamped by
+its store at the insert."""
+
 SUBSTRATE_PARAMS = frozenset(
-    {GENERATION_PARAM, CARRY_PARAM, ACCRUAL_PARAM, DONE_EVENT_PARAM, FORMAT_PARAM}
+    {
+        GENERATION_PARAM,
+        CARRY_PARAM,
+        ACCRUAL_PARAM,
+        DONE_EVENT_PARAM,
+        FORMAT_PARAM,
+        FEATURES_PARAM,
+        GOVERNANCE_PARAM,
+        ROOT_PARAM,
+    }
 )
 """The spawn params only the substrate writes. A spawn a workflow yields may not carry them."""
 
@@ -622,6 +650,21 @@ def noted[E: BaseException](leaf: E, raised: BaseException) -> E:
 class UnreadFormat(ValueError, Unretryable):
     """A run whose params mark no recorded format this release reads. It is refused where its
     handler is built, before the walk, so nothing it would do runs or is written."""
+
+
+class UnreadFeatures(UnreadFormat):
+    """A run whose params mark features this release does not know, refused as an unread format
+    is."""
+
+    def __init__(self, unknown: Sequence[str]) -> None:
+        super().__init__(*unknown)
+        self.unknown = tuple(unknown)
+
+    def __str__(self) -> str:
+        return (
+            f"a run spawned with features {list(self.unknown)}, which this release does not "
+            "read; finish it under the release that spawned it"
+        )
 
 
 class RecordedValueRejected(ValueError, Unretryable):
@@ -1143,20 +1186,6 @@ def refuse_a_park_in_a_race_branch(op: WorkflowOp, frame: str) -> Never:
         f"{type(op).__name__} cannot run inside the race branch {frame!r}: a race branch may "
         "not park, since a race over parked branches is not built yet. Await or sleep before "
         "the race, or race branches that do not wait."
-    )
-
-
-def refuse_a_bounded_wait_in_a_branch(op: WorkflowOp, frame: str) -> Never:
-    """The one refusal every interpreter raises for a deadlined wait inside a gather branch.
-
-    A branch resolves its wait by PEEKING — a park is a value the barrier re-arms, and the peek
-    surface reads the event alone. A deadline needs the engine's own clock-and-event wait, which
-    is the suspend machinery a branch must not touch mid-round. Decided by the op's kind, so the
-    same program is refused whether or not the event has arrived."""
-    raise CompositionRefused(
-        f"a wait naming a deadline cannot run inside the gather branch {frame!r}: a branch peeks "
-        "rather than parking, and a peek reads the event alone. Wait on the deadline before the "
-        "gather, or gather branches that wait on their events alone."
     )
 
 

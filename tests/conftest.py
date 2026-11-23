@@ -199,6 +199,20 @@ def backend(request):
     b.close()
 
 
+@pytest.fixture
+def rooted(backend):
+    """`backend`, whose root does not outlive the test: a root left on a Postgres queue would gate
+    every later test's runs on it. Truncated, since the store refuses a revision's removal."""
+    yield backend
+    from _conformance import PG_DSN, SqliteBackend
+
+    if not isinstance(backend, SqliteBackend):
+        import psycopg
+
+        with psycopg.connect(PG_DSN) as conn:
+            conn.execute("TRUNCATE root_scope")
+
+
 @pytest.fixture(params=["sqlite", "postgres"])
 def held_backend(request):
     """The cross-engine sweep with one clock held for the engine a minute past real time, as
@@ -291,7 +305,7 @@ def _clear_claimable_tasks(conn) -> int:
             f"{_dbname(DSN)!r} is marked disposable and has no Absurd queue ({missing}); "
             "run `just pgt-up` or `just db-setup`."
         ) from missing
-    for table in ("ledger", *(configured("app_tables", "test") or ())):
+    for table in ("ledger", "root_scope", *(configured("app_tables", "test") or ())):
         found = conn.execute(t"SELECT to_regclass({table})").fetchone()
         if found is not None and found[0] is not None:
             conn.execute(t"TRUNCATE {table:i} CASCADE")

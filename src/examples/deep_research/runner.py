@@ -14,12 +14,13 @@ from openai import OpenAI
 from typesafe_sdk import TypeSafeClient
 
 from effective.api import Effect
-from effective.budget import MeasuredBudget, as_policy
+from effective.budget import MeasuredBudget
 from effective.cache import Answerable, Cache, FileStore
-from effective.cost import LLMCall, MeteredInterpreter
+from effective.cost import Feature, LLMCall, MeteredInterpreter, has
 from effective.domain import AskLLM, CallTool, Judge
+from effective.engines.absurd import _adapt_ctx
 from effective.engines.sqlite import SqliteApp, TaskSnapshot
-from effective.govern import BudgetRefused, Exceeded, govern
+from effective.govern import BudgetRefused, Exceeded
 from effective.handlers.durable import DurableHandler
 from effective.interpreters.cli import ClaudePrint
 from effective.interpreters.jev import Jev
@@ -35,6 +36,7 @@ from effective.interpreters.web import (
 )
 from effective.layers import op_layer
 from effective.ops import SUBSTRATE_PARAMS, WorkflowOp
+from effective.refusals import Unretryable
 from effective.spend import TokenBudget, TokenBudgetExhausted
 from effective.telemetry import otlp_jsonl_sink, sidecar_spans, traced
 from examples.deep_research import reconciler
@@ -67,12 +69,21 @@ SPANS = "spans.jsonl"
 def capped(op: WorkflowOp) -> Generator[WorkflowOp, Any, Any]:
     """`op`, refused as the dollar budget refuses it when a service's cap refuses it, so the
     research stops there as it does at its budget. The request the cap refuses is not sent.
-    The cap is kept outside the task's checkpoints, so a task retried after a cap refused it asks
-    the cap again."""
+    The cap is kept outside the task's checkpoints, so a task runs in one attempt (`Retried`)."""
     try:
         return (yield op)
     except TokenBudgetExhausted as spent:
         raise BudgetRefused(op, Exceeded(spent.spent, spent.limit), str(spent)) from spent
+
+
+def budget_of(refusal: BudgetRefused) -> str:
+    """The budget that made `refusal`: a service's cap, as its refusal says, or the dollar
+    `budget`."""
+    match refusal.__cause__:
+        case TokenBudgetExhausted() as spent:
+            return str(spent)
+        case _:
+            return "budget"
 
 
 RUN = "run"
@@ -96,13 +107,14 @@ def investigate(
     validate keeps none, having no settings to record. A write that fails leaves the outcome as
     it was, and for its own run, completed or failed, the process tries the write once more.
 
-    The dollar gate reads the run's cost as folded where a step's leads join after acting and
-    where their scores join, so a step admitted under `asked.budget` finishes acting on its
-    leads, every read and, when it reconciles, every judgment; if acting brought the cost to the
-    budget, the scores after it are refused. That step's cost past the budget has no bound but
-    its own size. The report then holds the evidence of the steps before the refusal, and that
-    step's reads when only its scores were refused, and says it stopped for the budget. A
-    service's cap that runs out refuses its call the same way (`capped`)."""
+    The measured budget holds each of a step's leads to an equal share of what the run had left of
+    `asked.budget` when the step began, each of a lead's reads to an equal share of the lead's,
+    and each of a read's judgments to a share of the read's, so a step spends at most what was
+    left plus one call per read and judgment. A judgment refused leaves its claim unjudged; if
+    acting brought the cost to the budget, the scores after it are refused. The report then holds
+    the evidence of the steps before the refusal, and that step's reads when only its scores or
+    judgments were refused, and says it stopped for the budget. A service's cap that runs out
+    refuses its call the same way (`capped`)."""
     name = task_name(asked)
     root = store.parent
 
@@ -157,11 +169,32 @@ def governed(
 ) -> dict[str, Any]:
     """`workflow`'s report as the task `run`, answered by `answer()` under a dollar budget of
     `budget` and the services' caps (`capped`), keeping in `root` the record `recording` makes
-    when it ends, completed or failed."""
+    when it ends, completed or failed. The task runs in its first attempt only, whatever it was
+    queued with (`Retried`), and an attempt after it keeps the first's record. A task queued
+    before branch shares asks nothing (`QueuedBeforeShares`). A report that
+    stopped for the budget names the budget whose refusal stopped it (`refused`)."""
+    adapted = _adapt_ctx(ctx)
+    if (attempt := adapted.attempt.number) > 1:
+        raise Retried(attempt)
+    refusals: list[BudgetRefused] = []
+
+    @op_layer
+    def noted(op: WorkflowOp) -> Generator[WorkflowOp, Any, Any]:
+        try:
+            return (yield op)
+        except BudgetRefused as refusal:
+            refusals.append(refusal)
+            raise
+
     try:
+        if not has(Feature.from_params(adapted.recorded_params()), Feature.BUDGET_SHARES):
+            raise QueuedBeforeShares()
         measured = MeasuredBudget(run_id=run, overall=budget, on_exhaust="fail")
-        spend = govern(as_policy(measured), gate="spend", run_id=run)
-        report = DurableHandler(ctx, answer(), op_layers=[spend, capped]).run(workflow)
+        ran = DurableHandler(ctx, answer(), op_layers=[noted, capped], budget=measured).run(
+            workflow
+        )
+        stopping = refusals[-1:] if ran["stopped"] == "budget" else []
+        report = {**ran, "refused": next(map(budget_of, stopping), None)}
     except Exception as failed:
         unless_unwritable(root, recording(reason(failed), spans_of(root, run)))
         raise
@@ -179,7 +212,9 @@ def awaited(
 ) -> dict[str, Any]:
     """Register `task` as `name` in `store`, queue `params` as the run `run_id`, in one attempt,
     run the store's tasks of that name until it ends, and return its report. When its task left
-    no record that reads back, keep the one `recording` makes from what this process saw."""
+    no record that reads back, or one that disagrees with the store on whether it failed, keep
+    the one `recording` makes from what this process saw: a worker can stop after the task keeps
+    its record and before the store commits the task."""
     app = SqliteApp(str(store))
     root = store.parent
     try:
@@ -187,25 +222,36 @@ def awaited(
         spawned = app.spawn(name, {**params, RUN: run_id}, idempotency_key=run_id, max_attempts=1)
         match app.run_until_result(spawned):
             case TaskSnapshot(state="completed", result=report):
-                once_more(root, run_id, partial(recording, report))
+                once_more(root, run_id, partial(recording, report), failed=False)
                 return report
-            case other:
-                failed = Incomplete(other)
-                once_more(root, run_id, partial(recording, str(failed)))
+            case TaskSnapshot(state="failed" | "cancelled") as ended:
+                failed = Incomplete(ended)
+                once_more(root, run_id, partial(recording, str(failed)), failed=True)
                 raise failed
+            case other:
+                # Not ended: another worker may hold it still, so its record stays its own.
+                raise Incomplete(other)
     finally:
         app.close()
 
 
 def once_more(
-    root: Path, run_id: str, recording: Callable[[Sequence[dict[str, Any]]], dict[str, Any]]
+    root: Path,
+    run_id: str,
+    recording: Callable[[Sequence[dict[str, Any]]], dict[str, Any]],
+    *,
+    failed: bool,
 ) -> None:
-    """Keep the run `run_id`'s record, as `recording` makes it from its spans, when its task left
-    none that reads back."""
+    """Keep the run `run_id`'s record, as `recording` makes it from its spans, unless its task
+    left one that reads back, says how the run stopped, and says, as the store does, whether it
+    `failed`."""
     try:
-        kept_record(root, run_id)
+        stopped = kept_record(root, run_id).get("stopped")
+        if stopped is not None and (stopped == "failed") == failed:
+            return
     except OSError, ValueError:
-        unless_unwritable(root, recording(spans_of(root, run_id)))
+        pass
+    unless_unwritable(root, recording(spans_of(root, run_id)))
 
 
 def unless_unwritable(root: Path, run: dict[str, Any]) -> None:
@@ -226,6 +272,27 @@ def _messages(failed: BaseException) -> Iterator[str]:
             yield from _messages(cause)
     else:
         yield str(failed)
+
+
+class Retried(Unretryable):
+    """A research task's attempt after its first. A service's cap keeps no checkpoint, so a later
+    attempt would ask it again and could find room where the first was refused."""
+
+    def __init__(self, attempt: int) -> None:
+        super().__init__(attempt)
+        self.attempt = attempt
+
+    def __str__(self) -> str:
+        return f"a research task runs in one attempt, and this is attempt {self.attempt}"
+
+
+class QueuedBeforeShares(Unretryable):
+    """A research task queued by a release before branch shares (`cost.Feature.BUDGET_SHARES`).
+    That release held its gathers to the budget with a gate this release does not have, so the
+    task would run its gathers past its budget."""
+
+    def __init__(self) -> None:
+        super().__init__("this research task was queued before branch shares; queue it again")
 
 
 class Incomplete(RuntimeError):

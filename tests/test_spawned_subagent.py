@@ -104,7 +104,7 @@ def _register_parent(
             llm=_boom_llm, tools=make_tool_runner({}, agents={SPAWN_TOOL: spawn_tool(spawner)})
         )
         run_ctx = FaultCtx(ctx, fault) if fault is not None else ctx
-        handler = DurableHandler(run_ctx, domain, params=params)
+        handler = DurableHandler(run_ctx, domain)
         return handler.run(lambda: run_agent("go", decide=decide, act=act))
 
 
@@ -243,7 +243,7 @@ def test_a_parent_that_needs_the_escape_spawns_a_child_returning_its_ending():
             domain = MeteredInterpreter(
                 llm=lambda _op: (Cancelled(partial="half"), U), tools=make_tool_runner({})
             )
-            handler = DurableHandler(ctx, domain, params=params)
+            handler = DurableHandler(ctx, domain)
             return run_child(ctx, params, handler, lambda: run_agent(params["task"], max_iters=3))
 
         @app.register_task(pname)
@@ -261,7 +261,7 @@ def test_a_parent_that_needs_the_escape_spawns_a_child_returning_its_ending():
                     },
                 ),
             )
-            return DurableHandler(ctx, domain, params=params).run(reads_the_ending)
+            return DurableHandler(ctx, domain).run(reads_the_ending)
 
         snap = app.run_until_result(app.spawn(pname, {"mid": mid}))
 

@@ -43,7 +43,7 @@ flowchart TD
 | AR clerk | a model that proposes a credit, citing the case's documents | `models.proposer`; the proposer `ar-clerk` |
 | reviewer | a second model that checks the clerk's proposal against the contract | `critic`, `models.critic`; [`engage.py`](engage.py) |
 | contract | computes the credit; neither model sets the amount | [`sla/contract.py`](sla/contract.py), [`sla/claim.py`](sla/claim.py) |
-| controller | approves the credit within an approval limit, and is never its proposer | `approvers`; a ruler and its mandate ([`mandate.py`](mandate.py)), held by `effective.govern` |
+| controller | approves the credit within an approval limit, and is never its proposer | `approvers`; a ruler and its mandate (`effective.permission.mandate`), held by `effective.govern` |
 | ERP | the general ledger the credit memo posts to | the port [`erp/port.py`](erp/port.py); Odoo in [`erp/odoo.py`](erp/odoo.py) |
 | collector | works the balance still owed, escalating it when overdue | the task `collect` ([`qtc/collect.py`](qtc/collect.py)); the balance is an `Obligation` ([`qtc/obligation.py`](qtc/obligation.py)) |
 | close | reworks every open case until nothing moves, and reports what stays open | `firm`, a `fixpoint` ([`firm.py`](firm.py)) |
@@ -112,6 +112,9 @@ FIRM = cfg.union(
     cfg.given("models.critic", "scripted"),
     cfg.given("approvers", [str(CONTROLLER)]),
     cfg.given("budget", None, cfg.optional(cfg.FLOAT)),
+    cfg.given("odoo.url", "http://127.0.0.1:18069"),
+    cfg.given("odoo.db", "spike"),
+    cfg.given("odoo.user", "admin"),
     cfg.given("odoo.password", ODOO_PASSWORD),
 )
 ...
@@ -150,8 +153,8 @@ to two values are refused rather than ordered:
 ```text
 NO_CRITIC = cfg.over(FIRM, cfg.given("critic", False), layer="no-critic")
 cfg.history(NO_CRITIC, 'critic') -> ('no-critic',)
-cfg.digest(FIRM)      -> 93e9afd9be512fa9
-cfg.digest(NO_CRITIC) -> a5fb28507c69d5ae
+cfg.digest(FIRM)      -> deeae4e0214511b1
+cfg.digest(NO_CRITIC) -> f57cb647a6f27035
 cfg.union(FIRM, cfg.given("critic", False)) -> Conflict: critic is True in one part and False in another
 ```
 <!-- /output -->
@@ -171,9 +174,12 @@ $ python -m examples.agentfirm sla-cap --no-critic --show
 | `erp`             | `"scripted"`                                          | base   |
 | `models.critic`   | `"scripted"`                                          | base   |
 | `models.proposer` | `"scripted"`                                          | base   |
+| `odoo.db`         | `"spike"`                                             | base   |
 | `odoo.password`   | `{"scope": "firm", "name": "odoo", "purpose": "erp"}` | base   |
+| `odoo.url`        | `"http://127.0.0.1:18069"`                            | base   |
+| `odoo.user`       | `"admin"`                                             | base   |
 
-digest `a5fb28507c69d5ae`
+digest `f57cb647a6f27035`
 <!-- /output -->
 
 ## What a run records
@@ -181,7 +187,9 @@ digest `a5fb28507c69d5ae`
 The run's record, as `effective.graph` projects it. `restrict` hides the ledger reads, the run
 checking what it holds before it moves, and contracts the edges through them; `regroup` then folds
 the steps and records into the case's phases. Each phase lists the steps it ran, tool and model
-calls by op, and the records it wrote to the ledger, by event. Every record belongs to Bob's case,
+calls by op; the waits it recorded, by namespace (`revoke`, the gate checking that the approval
+still stands before the credit posts); and the records it wrote to the ledger, by event. Every
+record belongs to Bob's case,
 which the labels leave out. The run writes the balance's revisions 0 and 5 (`obligation`,
 `obligation rev 5`); the collector, a task of its own, writes 1 to 4 between them: two offers to
 collections, each lapsed. The dashed phase holds the reviewer's step, `llm:engage`, which only the
@@ -190,11 +198,11 @@ run with the reviewer takes:
 <!-- output: examples/configured_firm.py#run -->
 ```mermaid
 graph TD
-  c0["open the case<br/>steps: knowledge:main, claimant<br/>records: settlement, settlement-attempt"]
+  c0["open the case<br/>steps: governed, knowledge:main, claimant<br/>records: settlement, settlement-attempt"]
   c1["apply cash<br/>steps: apply-cash, statement, statement<br/>records: obligation, dispute"]
   c2["start the collector<br/>steps: claimant, spawn:collect<br/>records: obligation-supervisor,<br/>obligation-supervised"]
   c3["propose and review a credit<br/>steps: llm:explain, llm:engage<br/>records: settlement-decision"]
-  c4["approve<br/>records: claim, approval-asked,<br/>approval-ruled, credit rev 1"]
+  c4["approve<br/>waits: revoke<br/>records: claim, approval-asked,<br/>approval-ruled, credit rev 1"]
   c5["post<br/>steps: post-credit, apply-credit<br/>records: sla-generation rev 1,<br/>sla-posted rev 1"]
   c6["record what is owed<br/>steps: statement<br/>records: obligation rev 5, dispute-resolved,<br/>notice"]
   c7["replace the collector and end the settlement<br/>steps: task-state, claimant, spawn:collect<br/>records: obligation-supervisor successor 1,<br/>obligation-supervised successor 1,<br/>settlement-attempt-ended,<br/>settlement-ended"]

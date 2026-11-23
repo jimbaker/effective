@@ -16,13 +16,14 @@ ordinal fault per touch it counted.
 | unarmed, at either position        | counts what that position can arm         | nothing    |
 """
 
+from collections.abc import Mapping
 from contextlib import suppress
 from typing import Any
 
 import pytest
 from _conformance import Fault, FaultCtx, FaultInjected, FaultPosition, at_every_op
 
-from effective.cost import NEWEST_FORMAT, RecordedFormat
+from effective.cost import NEWEST_FORMAT, RecordedFormat, admitted
 
 
 class _Store:
@@ -30,6 +31,9 @@ class _Store:
 
     def recorded_format(self) -> RecordedFormat:
         return NEWEST_FORMAT
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return admitted({}, root=None)
 
     def __init__(self) -> None:
         self.committed: list[str] = []

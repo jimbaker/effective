@@ -29,7 +29,7 @@ QUEUE_TABLE_PREFIXES = ("t_", "c_", "e_", "r_")
 """Absurd's per-queue tables: tasks, checkpoints, events, runs (`absurd.sql`). One set per queue,
 so the list has to be discovered rather than hard-coded."""
 
-APP_TABLES = ("ledger", *(configured("app_tables", "test") or ()))
+APP_TABLES = ("ledger", "root_scope", *(configured("app_tables", "test") or ()))
 """The substrate's canonical record, and the projections a tree builds from it, declared in
 `[tool.effective.test].app_tables`. They are truncated together: a ledger without its projection
 is a state no rebuild produces."""

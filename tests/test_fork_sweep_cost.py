@@ -46,7 +46,7 @@ from test_fork_sweep import new_message_id
 
 from effective.api import append_ledger, ask_llm, await_event, scoped
 from effective.checkpoints import read_sqlite_conn
-from effective.cost import Usage, marked
+from effective.cost import Usage, admitted
 from effective.engines.sqlite import SqliteApp, SqliteLedger
 from effective.fork import fork_seed, run_fork
 from effective.handlers.durable import DurableHandler, fork_event_name
@@ -122,7 +122,7 @@ def _run_sweep(app: SqliteApp, db: str, prefix_ops: int, forks: int) -> tuple[in
     # `SeedingCtx` refuses it. So the ledger row is seeded too: the lever moves the whole
     # boundary and skips no op inside it.
     seed = fork_seed(read_sqlite_conn(app.conn, base_id), through=f"ledger;extracted:{message_id}")
-    assert len(seed) == prefix_ops + 1
+    assert len(seed) == 1 + prefix_ops + 1  # the governance record, the prefix, its ledger row
 
     total_rows = total_bytes = 0
     for i in range(forks):
@@ -142,7 +142,7 @@ def _run_sweep(app: SqliteApp, db: str, prefix_ops: int, forks: int) -> tuple[in
                 forked_at_event=f"extracted:{message_id}",
                 fork_point=compose_key(t"review:{Segment(message_id)}"),
                 delta={"decision": "approve"},
-                base_params=marked({}),
+                base_params=admitted({}, root=None),
             )
 
         fid = app.spawn(f"fork-{i}", {"run_id": rid})

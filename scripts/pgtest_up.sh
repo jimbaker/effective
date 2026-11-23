@@ -44,6 +44,10 @@ REF="${IMAGE}@${DIGEST}"
 # "pg_wal/xlogtemp": No space left on device` and left it unable to restart. A tmpfs only occupies
 # the RAM it actually uses, so the ceiling costs nothing until it is needed.
 #
+# Connections are sized the same way: each worker holds the SDK's, the ledger's, the readers' and
+# the one a process admits tasks on (`engines.absurd._admission`), and twenty workers came to
+# the default ceiling of 100, so the ceiling is 200.
+#
 # PGDATA is a SUBDIRECTORY of the tmpfs mount, not the mount itself: the image refuses a mount
 # point as PGDATA, and initdb needs to create the directory itself to get 0700 on it.
 echo "==> (re)create container ${NAME} from ${REF} (tmpfs PGDATA, fsync off)"
@@ -53,7 +57,8 @@ podman run -d --name "${NAME}" \
   -e PGDATA=/var/lib/postgresql/data/pgdata \
   --tmpfs "/var/lib/postgresql/data:rw,size=${PGTEST_TMPFS_SIZE:-4g},mode=0777" \
   -p "127.0.0.1:${PORT}:5432" \
-  "${REF}" -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
+  "${REF}" -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+  -c max_connections=200 >/dev/null
 
 echo -n "==> wait for readiness"
 ready=0

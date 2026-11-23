@@ -73,7 +73,7 @@ def converse(backend, domain: Scripted, fault: Fault) -> tuple[Any, int]:
 
     def body(params: dict[str, Any], ctx: Any) -> Any:
         chain = Chain.from_params(params, task=name, schema=Conversation, initial=Conversation())
-        handler = DurableHandler(FaultCtx(ctx, fault), domain, ledger=None, params=params)
+        handler = DurableHandler(FaultCtx(ctx, fault), domain, ledger=None)
         return handler.run(lambda: smol(chain, interrupt=tool_interrupt(EVERY_PHASE)))
 
     domain.spawn = spawn_tool(backend.spawner)
@@ -218,7 +218,7 @@ def test_an_event_payload_shaped_like_a_cancel_is_refused_by_its_schema(backend)
 
     def body(params: dict[str, Any], ctx: Any) -> Any:
         chain = Chain.from_params(params, task=name, schema=Conversation, initial=Conversation())
-        return DurableHandler(ctx, domain, ledger=None, params=params).run(lambda: smol(chain))
+        return DurableHandler(ctx, domain, ledger=None).run(lambda: smol(chain))
 
     domain.spawn = spawn_tool(backend.spawner)
     backend.register_body(name, body)

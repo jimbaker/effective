@@ -21,6 +21,7 @@ from pydantic_core import to_jsonable_python
 
 from effective.api import Effect
 from effective.choice import Answer, answer, stored_endings
+from effective.cost import RELEASE, holding
 from effective.domain import OpKind, op_kind
 from effective.govern import all_refusals, delivered
 from effective.handlers.admission import ChoiceBox, drive_racing
@@ -90,7 +91,6 @@ from effective.ops import (
     Writer,
     awaits_an_absolute_name,
     chain_held,
-    refuse_a_bounded_wait_in_a_branch,
     refuse_a_park_in_a_race_branch,
     refuse_absolute_await_in_branch,
     refuse_placed_writer_collision,
@@ -156,8 +156,9 @@ class Suspended[T]:
         return self._continue(answer)
 
     def _continue(self, sent: Any, throw: BaseException | None = None) -> T | Suspended[T]:
-        """Drive the parked generator on, at the chain position it parked at."""
-        with chain_held(self.chain):
+        """Drive the parked generator on, at the chain position it parked at, under this
+        release's features: a recorder is its own run, whatever walk resumes it."""
+        with chain_held(self.chain), holding(RELEASE):
             return self.handler._drive(self.gen, sent, throw=throw)
 
 
@@ -241,6 +242,7 @@ class GatherSuspended[T](Suspended[T]):
             if isinstance(slot, Suspended):
                 self.awaiting = _qualified(slot)
                 self.schema = slot.schema
+                self.deadline = slot.deadline
                 return self
         return None
 
@@ -326,6 +328,7 @@ class ScopedSuspended[T](Suspended[T]):
                 self.inner = out
                 self.awaiting = _qualified(out)
                 self.schema = out.schema
+                self.deadline = out.deadline
                 return self
         # The body returned. Its value is what the parent's `yield from scoped(...)` evaluates
         # to — continue the parent OUTSIDE the scope, since the scope ended with the body.
@@ -575,8 +578,6 @@ class RecordingHandler:
                     deadline=awaited.deadline,
                 )
             )
-        if awaited.deadline is not None and self._in_gather:
-            refuse_a_bounded_wait_in_a_branch(awaited, self._prefix)
         match self._canned(name.stored()):
             case (True, response):
                 answered = AwaitEvent(name, schema, deadline=awaited.deadline)
@@ -711,6 +712,7 @@ class RecordingHandler:
                     handler=self,
                     inner=out,
                     prefix=prefix,
+                    deadline=out.deadline,
                 )
         return out
 
@@ -786,6 +788,7 @@ class RecordingHandler:
                 schema=lowest.schema,
                 handler=self,
                 children=children,
+                deadline=lowest.deadline,
             )
         return self._merge_children(children)
 

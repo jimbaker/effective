@@ -7,9 +7,9 @@ shapes against both engines.
 """
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any, get_args, get_origin, get_type_hints
+from typing import Any, cast, get_args, get_origin, get_type_hints
 from uuid import uuid4
 
 import pytest
@@ -18,16 +18,17 @@ from _conformance import review_name
 from _shapes import run
 from _steps import placed_step
 
-from effective.api import Effect, await_until, call_tool, gather
+from effective.api import Effect, await_event, await_until, call_tool, gather
 from effective.api import sleep_until as api_sleep_until
-from effective.cost import NEWEST_FORMAT, RecordedFormat
+from effective.cost import NEWEST_FORMAT, RecordedFormat, admitted
 from effective.domain import DomainOp
 from effective.engines.sqlite import SqliteApp
 from effective.handlers.durable import DurableHandler
 from effective.handlers.recording import RecordingHandler
 from effective.handlers.replay import ReplayHandler
-from effective.keys import Key
+from effective.keys import Key, gather_prefix
 from effective.ops import (
+    ON_RECORD,
     Addressing,
     Arrived,
     AwaitEvent,
@@ -203,12 +204,9 @@ def test_a_deadline_free_wait_still_answers_with_its_payload() -> None:
     assert RecordingHandler(responses={"ev:x": {"n": 3}}).run(wf) == {"n": 3}
 
 
-def test_a_bounded_wait_inside_a_gather_branch_is_refused() -> None:
-    """A branch resolves its wait by peeking, and a peek reads the event alone.
-
-    Decided by the op's kind, so the same program is refused whether or not the event has
-    arrived: the canned answer below would satisfy a deadline-free await.
-    """
+def test_a_bounded_wait_inside_a_gather_branch_answers_as_it_does_outside() -> None:
+    """The recorder answers a branch's bounded wait from its canned response, as it does a wait in
+    the workflow, and parks the branch on both the event and the deadline without one."""
 
     def branch():
         return (yield from await_until(NAME, dict, deadline=AHEAD))
@@ -216,14 +214,107 @@ def test_a_bounded_wait_inside_a_gather_branch_is_refused() -> None:
     def wf():
         return (yield from gather([branch]))
 
-    handler = RecordingHandler(responses={"ev:x": Arrived({"n": 1})})
-    # A branch's refusal arrives inside an `ExceptionGroup` (the L5 shape), and the CLASS is
-    # what makes it an answer a caller can relay rather than a crash.
-    with pytest.raises(BaseExceptionGroup) as raised:
-        handler.run(wf)
-    leaves = [leaf for leaf in raised.value.exceptions]
-    assert [type(leaf) for leaf in leaves] == [CompositionRefused], leaves
-    assert "cannot run inside the gather branch" in str(leaves[0])
+    assert RecordingHandler(responses={"gather:0,0;ev:x": Arrived({"n": 1})}).run(wf) == [
+        Arrived({"n": 1})
+    ]
+
+
+@pytest.mark.parametrize("first_branch_unbounded", [False, True], ids=["alone", "after a sibling"])
+def test_the_recorder_parks_a_branch_on_its_deadline(first_branch_unbounded) -> None:
+    """With no canned answer, the recorder's gather park carries the parked branch's deadline,
+    including after a resume moves it from an unbounded sibling to the bounded one."""
+
+    def unbounded():
+        return (yield from await_event(Key.parse("first"), dict))
+
+    def bounded():
+        return (yield from await_until(NAME, dict, deadline=AHEAD))
+
+    def wf():
+        return (yield from gather([unbounded, bounded] if first_branch_unbounded else [bounded]))
+
+    parked = RecordingHandler().run(wf)
+    if first_branch_unbounded:
+        assert parked.deadline is None
+        parked = parked.resume({})
+    assert (parked.awaiting, parked.deadline) == (
+        NAME.prefixed(gather_prefix(0, 1 if first_branch_unbounded else 0)),
+        AHEAD,
+    )
+
+
+@pytest.mark.parametrize("scope_around_the_gather", [True, False], ids=["around", "inside"])
+def test_the_recorder_keeps_a_branch_deadline_through_a_scope(scope_around_the_gather) -> None:
+    """A scope around the gather, or around the wait inside its branch, carries the deadline."""
+    from effective.api import scoped
+
+    scope = Key.parse("phase:outer")
+
+    def wait():
+        return (yield from await_until(NAME, dict, deadline=AHEAD))
+
+    def round_():
+        branch = wait if scope_around_the_gather else (lambda: scoped(scope, wait))
+        return (yield from gather([branch]))
+
+    def wf():
+        if scope_around_the_gather:
+            return (yield from scoped(scope, round_))
+        return (yield from round_())
+
+    assert RecordingHandler().run(wf).deadline == AHEAD
+
+
+def test_the_recorder_refreshes_a_scopes_deadline_when_its_body_parks_again() -> None:
+    """A scoped body that parks on an unbounded wait and then a bounded one carries the second
+    wait's deadline once resumed past the first."""
+    from effective.api import scoped
+
+    def body():
+        yield from await_event(Key.parse("first"), dict)
+        return (yield from await_until(NAME, dict, deadline=AHEAD))
+
+    def wf():
+        return (yield from scoped(Key.parse("phase:outer"), body))
+
+    parked = RecordingHandler().run(wf)
+    assert parked.deadline is None
+    assert parked.resume({}).deadline == AHEAD
+
+
+def test_a_branch_wait_in_a_forks_tail_is_refused_for_its_deadline(tmp_path) -> None:
+    """A fork spends no time, so a deadline in its tail is refused as `ForkedDeadline`, in a
+    gather branch as in the workflow, before the branch reads its record."""
+    from effective.counterfactual import ForkedDeadline
+    from effective.engines.sqlite import SqliteTaskContext
+    from effective.handlers.durable import SeedingCtx
+    from effective.ops import leaves
+
+    app = SqliteApp(str(tmp_path / "fork.db"))
+    try:
+        app.register_task("fork")(lambda _params, _ctx: None)
+        ctx = SqliteTaskContext(app.conn, app.spawn("fork", {}), clock=app.clock)
+        fork_point = Key.parse("fork-point")
+        ctx.emit_event(fork_point, {})
+        seeded = SeedingCtx(
+            ctx,
+            {Key.parse("governed"): None},
+            fork_point=fork_point,
+            base_params=ctx.recorded_params(),
+        )
+
+        def branch():
+            return (yield from await_until(NAME, dict, deadline=AHEAD))
+
+        def wf():
+            yield from await_event(fork_point, dict)
+            return (yield from gather([branch]))
+
+        with pytest.raises(BaseExceptionGroup) as raised:
+            DurableHandler(seeded, _Tool()).run(wf)
+        assert [type(error) for error in leaves(raised.value)] == [ForkedDeadline], raised.value
+    finally:
+        app.close()
 
 
 def test_a_ctx_that_waits_on_an_event_alone_refuses_by_name() -> None:
@@ -234,6 +325,9 @@ def test_a_ctx_that_waits_on_an_event_alone_refuses_by_name() -> None:
 
         def recorded_format(self) -> RecordedFormat:
             return NEWEST_FORMAT
+
+        def recorded_params(self) -> Mapping[str, Any]:
+            return admitted({}, root=None)
 
         def step(self, name: Key, thunk: Any, /) -> Any:
             return thunk()
@@ -332,6 +426,9 @@ def test_the_capability_probe_reads_past_every_ctx_wrapper() -> None:
         def recorded_format(self) -> RecordedFormat:
             return NEWEST_FORMAT
 
+        def recorded_params(self) -> Mapping[str, Any]:
+            return admitted({}, root=None)
+
         def step(self, name: Key, thunk: Any, /) -> Any:
             return thunk()
 
@@ -366,6 +463,9 @@ def test_a_fork_childs_bounded_wait_parks_in_its_own_event_world() -> None:
     class _Recording:
         def recorded_format(self) -> RecordedFormat:
             return NEWEST_FORMAT
+
+        def recorded_params(self) -> Mapping[str, Any]:
+            return admitted({}, root=None)
 
         def step(self, name: Key, thunk: Any, /) -> Any:
             return thunk()
@@ -470,6 +570,9 @@ def test_a_viewer_reads_a_settled_wait_and_reports_an_open_one() -> None:
         def recorded_format(self) -> RecordedFormat:
             return NEWEST_FORMAT
 
+        def recorded_params(self) -> Mapping[str, Any]:
+            return admitted({}, root=None)
+
         def __init__(self, settled: Any) -> None:
             self._settled = settled
 
@@ -553,7 +656,7 @@ def test_an_authored_wait_settles_under_its_own_name(tmp_path) -> None:
         app.emit_event(NAME, {"n": 1})
         app.run_until_result(task)
         names = [r[0] for r in app.conn.execute("SELECT name FROM checkpoints").fetchall()]
-        assert names == ["event;ev:x"], f"the first ask settled at {names}"
+        assert sorted(names) == ["event;ev:x", "governed"], f"the first ask settled at {names}"
     finally:
         app.close()
 
@@ -571,6 +674,9 @@ def test_a_durable_forks_tail_refuses_a_wait_that_names_a_deadline() -> None:
     class _Engine:
         def recorded_format(self) -> RecordedFormat:
             return NEWEST_FORMAT
+
+        def recorded_params(self) -> Mapping[str, Any]:
+            return admitted({}, root=None)
 
         def step(self, name: Key, thunk: Any, /) -> Any:
             return thunk()
@@ -591,8 +697,24 @@ def test_a_durable_forks_tail_refuses_a_wait_that_names_a_deadline() -> None:
     assert child.await_until(NAME, 0.0, Key.parse("event;ev:x")) == Expired()  # the prefix
 
     child._phase = Live()
-    with pytest.raises(ForkedDeadline, match="explores a decision, not a clock"):
-        child.await_until(NAME, 0.0, Key.parse("event;ev:x"))
+    for deadline in (time.time() + 3600, time.time() - 3600):  # ahead, or already passed
+        with pytest.raises(ForkedDeadline, match="explores a decision, not a clock"):
+            child.await_until(NAME, deadline, Key.parse("event;ev:x"))
+    # `ON_RECORD` asks only what is on record now, so the tail answers it whenever it runs.
+    assert child.await_until(NAME, ON_RECORD.timestamp(), Key.parse("event;ev:x#2")) == Expired()
+
+
+def test_a_forks_tail_refuses_a_wait_its_seed_holds() -> None:
+    """A wait in the tail is the child's own, so a seed holding its record reached past the fork
+    point, as a seeded tail step does."""
+    from effective.handlers.durable import Live, SeedBoundaryError, SeedingCtx
+
+    record = Key.parse("event;ev:x")
+    # The refusal comes before the engine is touched, so no engine is needed beneath it.
+    child = SeedingCtx(cast(Any, object()), {record: ["expired"]}, fork_point=NAME)
+    child._phase = Live()
+    with pytest.raises(SeedBoundaryError, match="matched a TAIL op"):
+        child.peek_step(record)
 
 
 def _arm(outcome: Any) -> str:

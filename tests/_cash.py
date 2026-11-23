@@ -18,12 +18,13 @@ from effective.api import Effect
 from effective.cost import MeteredInterpreter
 from effective.domain import SPAWN_TOOL
 from effective.govern import GateState, Policy, Proceed, Verdict, govern, rulers_for
-from effective.handlers.durable import DurableHandler
+from effective.handlers.durable import GOVERNED, DurableHandler
 from effective.interpreters.tools import spawn_tool
 from effective.keys import Segment
 from effective.keys.frame import split_frames
 from effective.ops import AppendLedgerRow
 from effective.parked import answer
+from effective.permission import ASKED, RULED, announced, bindings, ruled
 from effective.viewing import ViewingCtx
 from examples.agentfirm.__main__ import CONTROLLER, PROPOSER
 from examples.agentfirm.ar import Round
@@ -37,7 +38,6 @@ from examples.agentfirm.knowledge import Pinned
 from examples.agentfirm.manifest import Manifest
 from examples.agentfirm.paper import AS_CLAIMED
 from examples.agentfirm.qtc.collect import Supervision, write_off_mandate
-from examples.agentfirm.resolve import ASKED, RULED, announced, bindings, ruled
 from examples.agentfirm.settle import TASK_STATE, Settlement
 from examples.agentfirm.sla.authority import APPROVE_CREDIT, credit_mandate, positive
 from examples.agentfirm.sla.claim import CREDIT
@@ -303,9 +303,14 @@ def replayed(
             from effective.engines.absurd import ConcurrentAbsurdCtx
 
             ctx = ConcurrentAbsurdCtx(raw)
-        viewer = ViewingCtx(ctx, backend.checkpoint_states(run.task_id))
+        states = backend.checkpoint_states(run.task_id)
+        viewer = ViewingCtx(ctx, states)
         unasked = MeteredInterpreter(llm=_unasked, tools=_unasked, judge=_unasked)
-        layers = (gate(run.run_id, walked),)
+        # A run that recorded its gate replays under the record; one that recorded none takes the
+        # firm's gate here, where `walked` can watch it.
+        recorded = states.get(GOVERNED) is not None
+        assert not (recorded and walked is not None), "a recorded gate cannot be watched"
+        layers = () if recorded else (gate(run.run_id, walked),)
         handler = DurableHandler(viewer, unasked, ledger=None, op_layers=layers)
         return handler.run(program)
     finally:

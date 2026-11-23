@@ -17,16 +17,16 @@ from typing import Any
 
 import pytest
 from _schedules import ledger_path
-from _shapes import Outcome, Schedule, Shape, governing, independent, interleave
+from _shapes import Schedule, Shape, independent, interleave
 from test_reader_quotient import FORKED, latest
 from test_search_conformance import SEARCHES
 from test_shape_conformance import BUDGETS, SPELLINGS, Tree, at, row
 
 from effective.api import Effect, ask_llm, call_tool, gather
 from effective.cost import CostBudget, MeteredInterpreter, Usage
-from effective.govern import GateState, Proceed, Refused
+from effective.govern import BudgetRefused, Refused
 from effective.layers import OpLayer, op_layer
-from effective.ops import Step, WorkflowOp
+from effective.ops import WorkflowOp
 
 GATHERING: dict[str, Shape] = {
     **{f"halving, {budget}": row("halving", BUDGETS[budget]) for budget in BUDGETS},
@@ -113,32 +113,42 @@ COSTS = {"x0": 0.1, "x1": 0.2, "x2": 0.3, "after": 0.0}
 """`(0.1 + 0.2) + 0.3` and `(0.3 + 0.2) + 0.1` differ in the last bit."""
 
 
+ROOT_CEILING = 0.5
+"""Under what the branches spend, so the ask after the barrier is the one refused."""
+
+
+def refused_at(names: Sequence[str]) -> Callable[[str], Effect[str | None]]:
+    """`asks(names)`, answering the spend its handler refused the ask after the gather at: the
+    root meter the handler folds at the barrier."""
+
+    def program(run_id: str) -> Effect[str | None]:
+        try:
+            yield from asks(names)(run_id)
+        except BudgetRefused as refused:
+            return float(refused.exceeded.spent).hex()
+        return None
+
+    return program
+
+
 def fold(reading: str) -> Shape:
-    """Three branches under V1. `root` reads the meter the handler folds at the barrier, from a
-    gate at the ask after it; `telemetry` reads the domain's, which accrues as asks complete."""
-    root: dict[str, str] = {}
-
-    def policy_for(run_id: str):
-        def read(op: WorkflowOp, state: GateState) -> Proceed:
-            if isinstance(op, Step) and op.name == "after" and state.meter is not None:
-                root[run_id] = float(state.meter.cost).hex()
-            return Proceed()
-
-        return read
-
-    def observe(_backend, outcome: Outcome) -> str:
-        match reading:
-            case "root":
-                return root[outcome.run_id]
-            case _:
-                return outcome.domain.meter.cost.hex()
-
-    return Shape(
-        spellings={"gather": asks(BRANCHES)},
-        domain=lambda: priced(COSTS),
-        layers=governing(policy_for),
-        observe=observe,
-    )
+    """Three branches under V1. `root` reads the meter the handler folds at the barrier, from the
+    measured budget's refusal of the ask after it; `telemetry` reads the domain's, which accrues
+    as asks complete."""
+    match reading:
+        case "root":
+            return Shape(
+                spellings={"gather": refused_at(BRANCHES)},
+                domain=lambda: priced(COSTS),
+                budget=ROOT_CEILING,
+                observe=lambda _backend, outcome: outcome.snap.result,
+            )
+        case _:
+            return Shape(
+                spellings={"gather": asks(BRANCHES)},
+                domain=lambda: priced(COSTS),
+                observe=lambda _backend, outcome: outcome.domain.meter.cost.hex(),
+            )
 
 
 ROWS: dict[str, tuple[Callable[[], Shape], bool]] = {

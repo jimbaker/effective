@@ -19,15 +19,20 @@ import), so the core never pulls a provider SDK.
 import threading
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol, assert_never, runtime_checkable
 
+from pydantic import StrictBool, StrictStr, TypeAdapter, ValidationError
+
+from effective.config.combinator import BOOL, Config, bindings, given, over, union
 from effective.domain import AskLLM, AsksModel, CallTool, DomainOp, Judge
 
 if TYPE_CHECKING:
     # `cache` imports this module, so the annotation is the only place `Cache` appears here.
     from effective.cache import Cache
+    from effective.permission import RootScope
 from effective.layers import (
     DomainLayer,
     Interpreter,
@@ -35,7 +40,8 @@ from effective.layers import (
     domain_layer,
     drive_through,
 )
-from effective.ops import FORMAT_PARAM, UnreadFormat
+from effective.ops import FEATURES_PARAM, FORMAT_PARAM, ROOT_PARAM, UnreadFeatures, UnreadFormat
+from effective.refusals import CompositionRefused
 
 type Dollars = float
 
@@ -81,14 +87,106 @@ class RecordedFormat(StrEnum):
 NEWEST_FORMAT = list(RecordedFormat)[-1]
 
 
+class Feature(StrEnum):
+    """A behavior a run records under, inside its format: a name in the `Config` its spawn params
+    hold (`FEATURES_PARAM`), bound to whether the run has it.
+
+    A feature is additive. `BEFORE` binds each feature to `False`, the behavior every run had
+    before it, and a run is read `over` that, so a run whose params bind none replays as it was
+    written. A name this release does not declare is `UnreadFeatures`.
+
+    | feature               | a run that has it                                                 |
+    |-----------------------|-------------------------------------------------------------------|
+    | `BUDGET_SHARES`       | holds each branch to its `govern.Share` of the measured budget    |
+    | `ROUTED_ANSWERS`      | files a ruling's answers only under the policies that asked       |
+    | `RECORDED_GOVERNANCE` | records its gate when admitted, and is governed by that record    |
+    | `ROOT_SCOPE`          | is governed by the root its store stamped at its insert, as well  |
+    | `PENDING_ASKS`        | leaves an ask a ruling did not answer waiting for its own ruler   |
+    | `REVOCATION`          | refuses an approved op whose approval was revoked before it ran   |
+
+    A run with `BUDGET_SHARES` also counts a refused gather's spend in its meter, and one with
+    `RECORDED_GOVERNANCE` is governed by its record on replay and in a fork.
+    """
+
+    BUDGET_SHARES = "budget.shares"
+    ROUTED_ANSWERS = "governance.routed_answers"
+    RECORDED_GOVERNANCE = "governance.recorded"
+    ROOT_SCOPE = "governance.root"
+    PENDING_ASKS = "governance.pending_asks"
+    REVOCATION = "governance.revocation"
+
+    @classmethod
+    def from_params(cls, params: Mapping[str, Any]) -> Config:
+        """The features a task records under, read from its immutable spawn params over
+        `BEFORE`. A name this release does not declare, or a value that is not a flag, is
+        `UnreadFeatures`."""
+        raw = params.get(FEATURES_PARAM, {})
+        try:
+            bound = _FLAGS.validate_python(raw)
+            recorded = union(*(given(name, flag, BOOL) for name, flag in bound.items()))
+            return over(BEFORE, recorded, layer="recorded")
+        except (ValidationError, CompositionRefused) as unread:
+            named = sorted(map(str, raw)) if isinstance(raw, Mapping) else [repr(raw)]
+            raise UnreadFeatures(named) from unread
+
+
+_FLAGS = TypeAdapter(dict[StrictStr, StrictBool])
+"""A run's features as its params hold them: each feature's name bound to a flag."""
+
+BEFORE = union(*(given(feature, False, BOOL) for feature in Feature))
+"""Every feature declared, each bound to the behavior a run had before it."""
+
+RELEASE = over(BEFORE, union(*(given(feature, True) for feature in Feature)), layer="release")
+"""The features a run this release spawns records under: all of them."""
+
+
+def has(features: Config, feature: Feature) -> bool:
+    """Whether a run recording under `features` has `feature`."""
+    return features.value(feature) is True
+
+
+_HELD: ContextVar[Config] = ContextVar("effective_features", default=RELEASE)
+
+
+@contextmanager
+def holding(features: Config) -> Iterator[None]:
+    """Hold `features` as the walking run's for the extent of its walk. A durable run's walk entry
+    holds the features it was spawned with; any other walk holds this release's, and a gather
+    branch holds its task's."""
+    token = _HELD.set(features)
+    try:
+        yield
+    finally:
+        _HELD.reset(token)
+
+
+def held() -> Config:
+    """The features the walking run behaves under."""
+    return _HELD.get()
+
+
 def marked(params: Mapping[str, Any]) -> dict[str, Any]:
-    """`params` marked with the format a new run records under, whatever mark they carry."""
-    return {**params, FORMAT_PARAM: NEWEST_FORMAT.value}
+    """`params` marked with the format and the features a new run records under, whatever marks
+    they carry."""
+    return {
+        **params,
+        FORMAT_PARAM: NEWEST_FORMAT.value,
+        FEATURES_PARAM: bindings(RELEASE),
+    }
+
+
+def admitted(params: Mapping[str, Any], *, root: RootScope | None) -> dict[str, Any]:
+    """`params` as a store inserts them: `marked`, and stamped with the root the store holds in
+    force, `None` for none. Only a store stamps the root, so a run marked by anything else is
+    refused (`Unrooted`)."""
+    return {**marked(params), ROOT_PARAM: root}
 
 
 def refuse_an_unread_format(params: Mapping[str, Any]) -> None:
-    """Refuse a run whose `params` mark no format this release reads, as `UnreadFormat`."""
+    """Refuse a run whose `params` mark a format or a feature this release does not read, as
+    `UnreadFormat`."""
     RecordedFormat.from_params(params)
+    Feature.from_params(params)
 
 
 @dataclass(frozen=True)

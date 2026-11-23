@@ -780,7 +780,7 @@ Three properties, each machine-checked in Lean (`Govern.lean`):
   under-populated verdict fall through to a park, and a guard must not be silenceable by an empty
   tuple.
 
-**One park, merged.** Several policies wanting to block fuse into one `AwaitEvent` and one
+**One park, fused.** Several policies wanting to block fuse into one `AwaitEvent` and one
 resolution carrying a grant *and* an approval, keyed by the asking policy. Two sequential parks
 would price two unrelated questions and make a human answer twice for one decision.
 
@@ -1244,20 +1244,13 @@ consumes such a footprint today, which is why it is priced here rather than carr
 subtotal per branch and folds at the barrier, Model S reads one shared meter mid-fold.
 `executedB_perm_invariant` and `operational_confluent` prove Model B's aggregate is a function of
 the branch multiset, while `shared_gate_order_dependent` is a statement about Model S. V1's
-barrier fold is the Model B arrangement. A run's spend is published once at its walk
-entry and gather branches inherit the root's reader (`layers.py`'s `_metering`), so a branch's
-subtotal reaches what a gate reads only when the barrier folds it (`absurd.py:1899-1900`), and a
-parked branch's partial subtotal is never folded at all. Measured on both engines: every leaf of a
-nested gather reads the \$1 committed before the outer gather, and the ask after the barrier reads
-\$5 ([`tests/test_gate_meter.py`](../tests/test_gate_meter.py), `test_a_gate_in_a_branch_reads_the_root_spend`).
-
-**And measured under a schedule chosen to break it**, which is the §3.6 seam used as an instrument
-rather than described. That test runs three arms: one takes whichever interleaving the run gives,
-and two put a turnstile above the gate to commit the four leaves in a named order, in both
-directions, so the k-th leaf's gate is asked with exactly k sibling dollars already committed. The
-test asserts that profile as $[0,1,2,3]$ rather than intending it. Under the reversed order
-`leaf-0a`'s gate reads last, with three siblings spent, and reads \$1. So Model S is refuted for
-**the V1 meter** by a schedule rather than only avoided by an argument.
+barrier fold is the Model B arrangement. A gather or race branch spends from its own subtotal,
+which reaches the run's meter only when the barrier folds it, in branch-index order, and a parked
+branch's partial subtotal is never folded at all. Measured on both engines under schedules chosen
+to break it: the spend the handler's trip reads after a gather has the same bits whichever order
+the leaves commit in ([`tests/test_schedule_axis.py`](../tests/test_schedule_axis.py), the row for
+the root meter's bits), where a `CostBudget` the branches share does not. So Model S is refuted
+for **the V1 meter** by a schedule rather than only avoided by an argument.
 
 **A `CostBudget` is Model S, and it is still constructible.** The measured-spend design makes the
 handler the enforcement bookkeeper and leaves `MeteredInterpreter.meter` as telemetry, which means
@@ -1348,7 +1341,7 @@ claim about coverage that nobody can audit.
 - Combinators are sugar over `gather` + `scoped` that encode their correctness rules in their shape.
   They add no replay machinery.
 - Cross-cutting factors are generator middleware at two seams, divided by whether the factor may
-  park. `govern` folds peer policies into one verdict and one merged park; `serve` composes
+  park. `govern` folds peer policies into one verdict and one fused park; `serve` composes
   call transforms.
 - The data axis is the same move on the other boundary: a `Template` whose holes are typed
   channels, with a `Repair` that makes a constraint breach a bounded re-prompt.
