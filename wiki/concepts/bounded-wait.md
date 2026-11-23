@@ -64,8 +64,8 @@ outlives one. The three readers ask two different questions and the difference i
 
 | the reader | its question | what it asks |
 |---|---|---|
-| `parked.read_sqlite_parked` | what can an emit still answer? | `waiting`, a name, and a deadline still ahead |
-| `bridge_sqlite.park_name` | the same, of one task | it PROJECTS that relation rather than restating it |
+| `parked.read_sqlite_parked`, `parked.read_absurd_parked` | what can an emit still answer? | a park, a name, and a deadline still ahead (`available_at` on SQLite, `r.available_at > absurd.current_time()` on Absurd) |
+| `bridge_sqlite.park_name`, `bridge_absurd.park_name` | the same, of one task | each PROJECTS its engine's relation rather than restating it |
 | `runs.read_sqlite_runs` | what is this run parked on? | `waiting` and a name. A run whose deadline is running out is parked on that event right up to the claim that ends it |
 
 A reader that reads the column raw reports a sleeping task as parked on an event nobody is

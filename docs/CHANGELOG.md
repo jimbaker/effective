@@ -119,8 +119,8 @@ unless an entry says otherwise.
   barrier reparks once, a quarter second ahead. Nothing to change; a gather that worked around the
   refusal can now wait in its branches.
 - **An engine ctx may answer `deadline_woke()`:** the stored name of the event whose wait's
-  deadline woke this claim, or `None`. Both engines' ctxs do. A ctx of your own that lacks it runs as before, without the
-  barrier's ordering.
+  deadline woke this claim, or `None`. Both engines' ctxs do. A ctx of your own that lacks it runs
+  as before, without the barrier's ordering.
 - **Absurd's raw SDK ctx reparks.** A task body that hands the SDK's ctx straight to the handler
   gets `repark` from the adapter, so a gather's wake race spends no attempt there either.
 - **`DurableHandler(params=)` and `run_fork(params=)` are gone.** The handler reads what a run
@@ -165,9 +165,9 @@ unless an entry says otherwise.
 - **A sleep through a SQLite task context wakes at the time its first call named**, as the SDK's
   `sleep_until` does: the wake time is recorded under the sleep's name as ISO text, an aware time
   with its offset as the SDK writes it and a naive one resolved in local time, and a replay sleeps
-  to it, so a wake time computed afresh on each replay no longer moves. A gather
-  branch compares the time it is handed with the clock, and its barrier records the wake it parks
-  on, on either engine. Viewing a run reads the recorded wake and writes nothing.
+  to it, so a wake time computed afresh on each replay no longer moves. A gather branch compares
+  the time it is handed with the clock, and its barrier records the wake it parks on, on either
+  engine. Viewing a run reads the recorded wake and writes nothing.
 - **A SQLite ctx built outside a claim writes no checkpoint into a task that failed or was
   cancelled**, as Absurd's checkpoint write refuses both. It raises `sqlite.ClaimLost`, which now
   carries `task_id`, `attempt` (`None` for a write from outside a claim) and `name`.
@@ -190,3 +190,26 @@ unless an entry says otherwise.
 ### Examples
 
 - **`examples.agent_firm` is `examples.agentfirm`.** Rename the import.
+
+### Known limitations
+
+- **A ruling a task emits from inside a run is not checked against the root's register.** It
+  reaches any park on its queue by name. Checking it needs a fork's hypothetical ruling kept to
+  its own lineage first.
+- **A gate refused at its pass bound names no pending policy.** The refusal says how many
+  rulings it absorbed.
+- **The agent firm's denial adapters match a policy by its bare name**, so a denial by the root's
+  policy of that name fails the run as `Refused` rather than being answered as a denial.
+- **What the SQLite engine still does apart from Absurd:**
+  - it stores JSON that Postgres refuses (`NaN`, `Infinity`, a NUL escape, a lone surrogate,
+    numbers outside `numeric`'s range), so a step returning one replays on SQLite and fails on
+    Absurd;
+  - after a task is cancelled mid-claim, `peek_event` of a delivered event answers on SQLite,
+    where Absurd raises `CancelledTask`;
+  - a direct ctx call that reuses one name, for two sleeps or for a sleep and a step, shares one
+    checkpoint on SQLite, where the SDK counts occurrences. The handler names each apart.
+- **An artifact's content digest is taken of the value its step hands back**: the live value on
+  the attempt that ran it and the store's jsonb form on a later claim. So a value jsonb reshapes
+  gets a second artifact on replay, on either engine.
+- **A fork re-sleeps in a part of its run that has already elapsed.** It records a fresh delay
+  for a prefix sleep whose wake time moved, on either engine.

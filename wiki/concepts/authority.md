@@ -56,11 +56,9 @@ nothing and is read as before.
 | a refusal names its policy and its ruler | the ruler is a name the answering surface asserts; authenticating it is the host's |
 
 Binding is matching. It is necessary for an approval and short of authenticated authority: it
-does not say the ruler was entitled to rule, and it implements no expiry. An approval can be
-revoked before its op runs (`parked.revoke`; the gate checks it, `govern._unrevoked`). Entitlement
-is the policy's: the agent firm's approval counts a ruling only from a ruler the host's approver
-set holds. In the
-agent firm the bound effect is the settlement's terms row, which carries the digest of its plan, so
+does not say the ruler was entitled to rule, and it implements no expiry. Entitlement is the
+mandate's, whose ruler table names who may rule and up to how much, and the store's: a store that
+holds a root scope takes a ruling only from a ruler the root registers. In the agent firm the bound effect is the settlement's terms row, which carries the digest of its plan, so
 a credit and a plan nobody approved run nothing ([concepts/agent-firm](agent-firm.md),
 [ADR-0027](../../docs/adr/0027-how-the-firm-settles.md) §3 to §5 and §15).
 
@@ -90,6 +88,25 @@ allocations disjoint, so no reservation is counted at both an ancestor and its d
 where $g_j$ are the grants principals made. The acceptance test: a concurrent tree of spawns,
 crashed at every op, never spends or reserves past the right side. The structural bounds in
 `effective.budget`, such as the spawn-depth ceiling, do not establish this law.
+
+## A gate as data, from the root down
+
+A run's gate is data, `permission.Governance(gate, policies)`, so it can be recorded, pinned and
+compared rather than rebuilt from code.
+
+| what | where it lives | pin |
+|---|---|---|
+| the run records its governance when it is admitted, and a replay or a fork is governed by that record | the `governed` checkpoint | `tests/test_governed_fork.py` |
+| a child is governed by the governance its parent pinned in its params | `GOVERNANCE_PARAM` | `tests/test_governed_spawn.py` |
+| a store's root scope governs every run it admits, beside the run's own, each scope's policies asking apart (`root:<name>`) | `set_root(governance, by=)`, stamped into each run's params at admission | `tests/test_root_scope.py` |
+| a store with a root takes a ruling, a revocation included, only from a ruler the root registers | `permission.refuse_an_unregistered_ruler` | `tests/test_revocation.py` |
+| an approval can be revoked until the gate checks it, before its op runs: the gate waits on the park's `revoke:` name with the deadline `ON_RECORD` | `parked.revoke`, `govern._unrevoked` | `tests/test_revocation.py` |
+| a task kind requires a policy by its name and the row kind it gates, `requires={"approve-write-off": "write-off"}`, met by the run's policies or its root's | `DurableHandler(requires=)`, `Governance.gates()` | `tests/test_root_scope.py` |
+| a gate absorbs at most `max_passes` rulings, then refuses | `govern.govern` | `tests/test_govern.py`, `formal/quint/govern_park.qnt` |
+
+What is not built: a spawn that delegates its gate to a child or refers the child to another
+office's, a fork that proposes governance of its own for its tail, and a check on a ruling a task
+emits from inside a run, which reaches a park by its name, unchecked by the register.
 
 ## What names prove
 
