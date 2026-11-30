@@ -124,7 +124,7 @@ module clearing_authority {
     approvedBy != "none" implies (approvedBy != "agent" and limit(approvedBy, approvedUnder) >= amount)
 
   // While the top's limit has not changed, no ask reaches nobody.
-  invariant buckStops: bool = changes == 0 implies dropped == Set()
+  invariant noAskReachesNobody: bool = changes == 0 implies dropped == Set()
 
   // An ask is held by a principal, and each that reached nobody is on record.
   invariant neverLostSilently: bool =

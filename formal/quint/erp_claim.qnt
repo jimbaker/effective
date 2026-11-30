@@ -31,6 +31,11 @@
 // serializing its landings per invoice.
 
 module erp_claim {
+  // A round's ending is a ledger row, and the first append at its key holds it:
+  // `Effective.Ledger.rows_stay` (`formal/lean/Effective/Ledger.lean`), by which a row a key holds
+  // stays along every run. Nothing here re-derives it.
+  assume Ledger_rowsStay = true
+
   pure val ROUNDS: Set[int] = Set(0, 1)
   pure val ATTEMPTS: Set[int] = Set(1, 2)
   pure val CONTINUATIONS: Set[int] = Set(0, 1)
@@ -248,10 +253,10 @@ module erp_claim {
 
   // Once every open round is done and nothing is in flight, the match stands exactly when a
   // round kept it.
-  val settled: bool =
+  val quiet: bool =
     inflight == Set() and ROUNDS.forall(r => opened.get(r) implies pc.get(r) == "done")
   invariant booksAreTheDecision: bool =
-    settled implies ((partial != "none") == ROUNDS.exists(r => decision.get(r) == "keep"))
+    quiet implies ((partial != "none") == ROUNDS.exists(r => decision.get(r) == "keep"))
 
   // Every live applied claim's match stands.
   invariant liveClaimHasMatch: bool =
@@ -260,23 +265,23 @@ module erp_claim {
   // A round opens only after the earlier round has ended.
   invariant noRoundBeforeEnded: bool = opened.get(1) implies latest(0) != "none"
 
-  // Once settled, each open round's ending is its decision's: completed when it kept the match,
+  // Once quiet, each open round's ending is its decision's: completed when it kept the match,
   // compensated when it undid it.
-  invariant endingsAreTheDecision: bool = settled implies ROUNDS.forall(r =>
+  invariant endingsAreTheDecision: bool = quiet implies ROUNDS.forall(r =>
     opened.get(r) implies latest(r) == (if (decision.get(r) == "keep") "completed" else "compensated")
   )
 
   // At most one round keeps its credit.
-  invariant creditedOnce: bool = ROUNDS.filter(r => decision.get(r) == "keep").size() <= 1
+  invariant oneRoundKept: bool = ROUNDS.filter(r => decision.get(r) == "keep").size() <= 1
 
-  // Reached, each in a settled run, so the invariants are checked over runs that reach it.
+  // Reached, each in a quiet run, so the invariants are checked over runs that reach it.
   // A stale attempt's call reaches the ERP.
-  observation reachedStaleLanded: bool = staleLanded and settled
+  observation reachedStaleLanded: bool = staleLanded and quiet
   // A compensation removes the match, and the match it removes is one a person made.
-  observation reachedCompensated: bool = compensated and settled
-  observation reachedForeignUndone: bool = foreignUndone and settled
+  observation reachedCompensated: bool = compensated and quiet
+  observation reachedForeignUndone: bool = foreignUndone and quiet
   // A second round opens.
-  observation reachedSecondRound: bool = opened.get(1) and settled
+  observation reachedSecondRound: bool = opened.get(1) and quiet
   // A round that ended unlanded is continued.
-  observation reachedContinued: bool = continued and settled
+  observation reachedContinued: bool = continued and quiet
 }

@@ -98,32 +98,44 @@ graph of the induction. Two modeling choices keep the proof small:
 four collectors, bounded deaths, refusals, and retries, and each design rule a boolean. The two
 cover each other's gaps:
 
-- *Lean generalizes the bound.* TLC checks the model's `safe` with one death in the gate and two
-  in the slow gate; Lean proves the properties for any number. `WriteOff.lean`'s module docstring
+- *Lean generalizes the instance.* TLC checks the model's `safe` with one death; Lean proves the
+  properties for any number. `WriteOff.lean`'s module docstring
   maps the Quint model's state to Lean's, and under that map, with every design rule on, Lean's
   `Step` admits every step the Quint model takes and some more: a late unapply may be refused, and
   a dead collector's late step may update its own fields. What Lean proves of every run therefore
   holds of every run of the Quint model. The map is justified by reading the two models side by
   side, not by a mechanized refinement proof, and it transfers safety properties only.
-- *Quint checks part of the translation.* Twelve of the invariant's clauses are written again in
-  the Quint model's vocabulary (`leanInv`), and the gate's check is `safeAndInv`: TLC confirms
+- *Quint checks part of the translation.* Twelve of the invariant's clauses, and the bound's
+  `Lone`, are written again in the Quint model's vocabulary (`leanInv`), and the gate's check is `safeAndInv`: TLC confirms
   that those clauses hold of every state the bounded instance reaches. A clause mistranslated into
   something false there fails with a trace; a clause mistranslated into something weaker passes,
   so the check catches some translation errors, not all.
 - *Quint reaches each situation the invariant must survive.* On the instance with up to two deaths,
   the observations `reachedLate` and
   `reachedLateLedger` (a dead collector's ERP call, or ledger write, lands late), `reachedTookBack`
-  (a successor finds a memo another collector left), and the others are each reached. Entries of their own check `safeAndInv` with one death and `safe` with two.
+  (a successor finds a memo another collector left), and the others are each reached. `safeAndInv` has
+  entries of its own, with one death and with none, and no check explores two deaths whole.
 - *Quint shows each rule is needed.* The teeth switch off one design rule each, such as
   `takeBack` (a successor takes back another's write-off rather than resuming it) or `retireKey`
   (it retires an unused key so a late memo cannot post under it), and each must break a property.
+- *Lean bounds the chain.* `head_le` (`formal/lean/AgentFirm/WriteOffBound.lean`) bounds the revisions
+  a run lands by `17 + 7 * maxCrashes + 2 * maxRefusals`, whatever the number of collectors and
+  retries, and the Quint instances with a death take that for their chain's room. Its measure adds what the collectors
+  may land from the head as it stands, what the settlement's own write may add, the dead collectors'
+  steps in flight, and what each death, refusal, and change of what the invoice owes may add to those;
+  each step lowers the sum by at least the revisions it lands. It needs a collector to watch its
+  episode, and none to be spawned while one of its episode runs. The tooth `watchEpisode` breaks the
+  bound, and `spawnsAlone` breaks the fact it rests on, that one collector of an episode runs at a time
+  (`lone`). TLC checks the bound of one instance with a death (`withinBound`), whose
+  longest chain lands 11 revisions of the 26, and a tighter one, 8 for Lean's 19, with none.
 - *Quint checks what Lean does not.* `liveness`, that a credit's settlement ends under weak
-  fairness of the settlement's steps taken together (`settlementStep`), and `withinBound` are
-  checked only by TLC, on the bounded instance.
+  fairness of the settlement's steps taken together (`settlementStep`), is checked only by TLC, on the
+  instance with one death.
 
 **Anchors.** `formal/lean/AgentFirm/WriteOff.lean`: `Step`, `Init`, `Reachable`, `Quiet`, `Inv`,
 `Inv.init`, `Inv.step`, `Reachable.inv`, `AppliedPosted.act`, `a_writeOff_is_reachable`, and the
-five property theorems.
+five property theorems. `formal/lean/AgentFirm/WriteOffBound.lean`: `Start`, `Measure.step`, `head_le`,
+and `room_left`.
 `formal/quint/write_off.qnt`: `safe`, `leanInv`, `safeAndInv`, `liveness`, the witnesses, and the
 teeth in `scripts/formal_checks.sh`.
 
@@ -174,8 +186,13 @@ the firm's tests:
 **Exclusions.**
 - The engine's retry of a collector that crashed, which replays its record and goes on under its own
   keys: here a crash ends a collector.
-- `withinBound` is not proved in Lean: it is false without a bound on deaths. Liveness is checked
-  by TLC on the bounded model only.
+- The bound is not tight: with one death and one refusal it is 26, and TLC's longest chain lands 11.
+- The bound assumes that no collector is spawned while one of its episode runs. The code can break that:
+  a settlement that spawns a collector and ends before recording it leaves the claim to be taken over,
+  and the takeover spawns another beside it (`settle.py`, `_abandoned`). The bound does not cover that
+  run, where each collector is bounded by its own watch budget (`Supervision.watches`); the safety
+  properties do, under any rule for spawning.
+- Liveness is checked by TLC on the instance with one death only.
 - The model lets a dead collector's ledger write land late. Both engines refuse a superseded attempt's
   append, holding the check through the write (`src/effective/ledger.py`), so this is a run the code does
   not have, and the rules hold without that fence.

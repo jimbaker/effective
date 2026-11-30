@@ -70,6 +70,7 @@ models cite none, and state their invariants in their own words. Numbers with no
 | [concepts/witness-quotient](concepts/witness-quotient.md) | the admission witness as a quotient of what a checkpoint keeps, its one runtime obligation, and the classes it merges |
 | [concepts/enforcer-domain](concepts/enforcer-domain.md) | a gate is bounded by what it scans: where its domain falls short, and what a green licenses |
 | [concepts/testing](concepts/testing.md) | testing a workflow: an instrument per question, replay as the strict judge, why production resume is lenient, the test roles |
+| [concepts/state-space](concepts/state-space.md) | what each large model check would cost whole, what stands for it, and the theorem, the checked fact, or the argument that rests on |
 | [concepts/key-order](concepts/key-order.md) | `Key.covers` as a partial order that injectivity makes antisymmetric, the allow-set's canonical form, and the lift to attenuation |
 | [concepts/agent-firm](concepts/agent-firm.md) | the AR firm: its combinators, its ERP port's contract, and the questions its tests answer |
 | [concepts/template-shape](concepts/template-shape.md) | a processor reads a template's structure once per call site: the statics plus each hole's expression, conversion and evaluated spec, the spec being the part that looks static and is not |

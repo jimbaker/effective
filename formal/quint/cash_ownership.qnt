@@ -35,6 +35,11 @@
 // not modeled: `posted`'s claim decides.
 
 module cash_ownership {
+  // A claim is a ledger row, and the first append at its key holds it:
+  // `Effective.Ledger.rows_stay` (`formal/lean/Effective/Ledger.lean`), by which a row a key holds
+  // stays along every run. Nothing here re-derives it.
+  assume Ledger_rowsStay = true
+
   pure val INVOCATIONS: Set[int] = Set(1, 2, 3)
   pure val CLAIMS: Set[str] = Set("attempt", "generation", "successor")
   pure val MAX_CRASHES: int = 2

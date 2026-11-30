@@ -70,10 +70,14 @@ module write_off {
   pure val CREDIT: int = 1
   pure val TASKS: Set[int] = Set(1, 2, 3, 4)
   const MAX_CRASHES: int        // how many collectors die, set by the instance checked
-  pure val MAX_REVISION: int = 16
-  pure val REVISIONS: Set[int] = 0.to(MAX_REVISION)
   pure val MAX_REFUSALS: int = 1
   pure val MAX_ATTEMPTS: int = 1
+  // The revisions a run lands after the first, at most, and the chain's room, for one more. Lean
+  // proves `17 + 7 * MAX_CRASHES + 2 * MAX_REFUSALS` (`head_le`, in `AgentFirm/WriteOffBound.lean`),
+  // which the instances with a death take; the one without takes a tighter number, which TLC checks.
+  const BOUND: int
+  pure val MAX_REVISION: int = BOUND + 1
+  pure val REVISIONS: Set[int] = 0.to(MAX_REVISION)
 
   // --- the design ---
   pure val design = {
@@ -84,6 +88,7 @@ module write_off {
     keepOnResidual: true,   // kept only when the memo has nothing left to match
     keepOnStatement: true,  // ... and the statement owes nothing
     watchEpisode: true,     // a collector stops once the head is another episode's
+    spawnsAlone: true,      // no collector is spawned while one of its episode runs
     reclaimFirst: true,     // a successor holds the head before it takes another's write-off back
   }
 
@@ -108,11 +113,11 @@ module write_off {
   // --- the collectors ---
   var pc: int -> str
   var ep: int -> int            // the episode a collector watches
-  var at: int -> int            // the revision it asked a write-off of, or reclaims
-  var w: int -> int             // the revision whose keys its ERP steps are sent under
-  var on: int -> int            // the writing-off revision it holds, where its write-off ends
+  var asked: int -> int         // the revision it asked a write-off of, or reclaims
+  var key: int -> int           // the revision whose keys its ERP steps are sent under
+  var held: int -> int          // the writing-off revision it holds, where its write-off ends
   var left: int -> int          // what the memo had left to match; -1 when the apply was refused
-  var obs: int -> int           // what the statement owed when the collector read it to keep or close
+  var seen: int -> int          // what the statement owed when the collector read it to keep or close
   var inflight: int -> str      // a dead collector's step not yet landed: "" | "memo" | "keep" | ...
   var crashes: int
   var refusals: int
@@ -123,7 +128,8 @@ module write_off {
   // --- the settlement ---
   // "pending" | "checked" | "refused" | "recording" | "statement" | "posted" | "unposted"
   var credit: str
-  var seen: { rev: int, owed: int }  // what `_owed` read
+  var seenRev: int              // the head `_owed` read
+  var seenOwed: int             // what the statement it read owed
   var attempts: int
   var creditAfterWriteOff: bool
 
@@ -142,14 +148,14 @@ module write_off {
     applied' = REVISIONS.mapBy(_ => "none"), matched' = REVISIONS.mapBy(_ => 0),
     chargedBack' = false, remitted' = false,
     pc' = TASKS.mapBy(i => if (i == 1) "read" else "idle"),
-    ep' = TASKS.mapBy(_ => 0), at' = TASKS.mapBy(_ => 0), w' = TASKS.mapBy(_ => 0),
-    on' = TASKS.mapBy(_ => 0),
-    left' = TASKS.mapBy(_ => 0), obs' = TASKS.mapBy(_ => 0), inflight' = TASKS.mapBy(_ => ""),
+    ep' = TASKS.mapBy(_ => 0), asked' = TASKS.mapBy(_ => 0), key' = TASKS.mapBy(_ => 0),
+    held' = TASKS.mapBy(_ => 0),
+    left' = TASKS.mapBy(_ => 0), seen' = TASKS.mapBy(_ => 0), inflight' = TASKS.mapBy(_ => ""),
     crashes' = 0, refusals' = 0,
     history' = {
       tookBack: false, late: false, lateLedger: false, superseded: false, unpostedWrittenOff: false
     },
-    credit' = "pending", seen' = { rev: 0, owed: 0 }, attempts' = 0, creditAfterWriteOff' = false,
+    credit' = "pending", seenRev' = 0, seenOwed' = 0, attempts' = 0, creditAfterWriteOff' = false,
   }
 
   // --- what a step leaves as it was ---
@@ -161,15 +167,15 @@ module write_off {
     revs' = revs, approved' = approved, stranded' = stranded, dispute' = dispute,
   }
   action keepCollectors = all {
-    pc' = pc, ep' = ep, at' = at, w' = w, on' = on, left' = left, inflight' = inflight, obs' = obs,
+    pc' = pc, ep' = ep, asked' = asked, key' = key, held' = held, left' = left, inflight' = inflight, seen' = seen,
     crashes' = crashes, refusals' = refusals, history' = history,
   }
   action keepSettlement = all {
-    credit' = credit, seen' = seen, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
+    credit' = credit, seenRev' = seenRev, seenOwed' = seenOwed, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
   }
-  // A collector step's locals other than `pc`, `w`, `left` and `history`.
+  // A collector step's locals other than `pc`, `key`, `left`, and `history`.
   action keepWho = all {
-    ep' = ep, at' = at, on' = on, inflight' = inflight, obs' = obs, crashes' = crashes,
+    ep' = ep, asked' = asked, held' = held, inflight' = inflight, seen' = seen, crashes' = crashes,
     refusals' = refusals,
   }
 
@@ -228,43 +234,43 @@ module write_off {
     pc.get(i) == "read",
     val h = top
     if (design.watchEpisode and h.episode != ep.get(i)) all {
-      pc' = pc.set(i, "done:superseded"), revs' = revs, w' = w, on' = on,
-      history' = { ...history, superseded: true }, at' = at,
+      pc' = pc.set(i, "done:superseded"), revs' = revs, key' = key, held' = held,
+      history' = { ...history, superseded: true }, asked' = asked,
     }
     else if (h.state == "writing-off" and stranded.contains(headRev)) all {
       // a strand whose breach the collector before did not land
       landOn(headRev, { state: "breached", owed: h.owed, episode: h.episode, keys: h.keys }),
-      pc' = pc.set(i, "done:stranded"), w' = w, on' = on, history' = history, at' = at,
+      pc' = pc.set(i, "done:stranded"), key' = key, held' = held, history' = history, asked' = asked,
     }
     else if (h.state == "writing-off" and design.takeBack and design.reclaimFirst) all {
-      pc' = pc.set(i, "reclaim"), w' = w, on' = on, revs' = revs, history' = history,
-      at' = at.set(i, headRev),
+      pc' = pc.set(i, "reclaim"), key' = key, held' = held, revs' = revs, history' = history,
+      asked' = asked.set(i, headRev),
     }
     else if (h.state == "writing-off" and design.takeBack) all {
       // the rejected design: take it back on the head as it stands
-      pc' = pc.set(i, "lookup"), w' = w.set(i, h.keys), on' = on.set(i, headRev), revs' = revs,
-      history' = history, at' = at,
+      pc' = pc.set(i, "lookup"), key' = key.set(i, h.keys), held' = held.set(i, headRev), revs' = revs,
+      history' = history, asked' = asked,
     }
     else if (h.state == "writing-off") all {
       // the rejected design: resume another's write-off under its keys
-      pc' = pc.set(i, "apply"), w' = w.set(i, h.keys), on' = on.set(i, headRev), revs' = revs,
-      history' = history, at' = at,
+      pc' = pc.set(i, "apply"), key' = key.set(i, h.keys), held' = held.set(i, headRev), revs' = revs,
+      history' = history, asked' = asked,
     }
     else if (settledState(h.state)) all {
-      pc' = pc.set(i, "done:settled"), revs' = revs, w' = w, on' = on, history' = history, at' = at,
+      pc' = pc.set(i, "done:settled"), revs' = revs, key' = key, held' = held, history' = history, asked' = asked,
     }
     else if (dispute == "open") all {
-      pc' = pc.set(i, "done:disputed"), revs' = revs, w' = w, on' = on, history' = history, at' = at,
+      pc' = pc.set(i, "done:disputed"), revs' = revs, key' = key, held' = held, history' = history, asked' = asked,
     }
     else if (owed != h.owed) all {
-      landOn(headRev, observedNow(h.episode)), pc' = pc.set(i, "read"), w' = w, on' = on,
-      history' = history, at' = at,
+      landOn(headRev, observedNow(h.episode)), pc' = pc.set(i, "read"), key' = key, held' = held,
+      history' = history, asked' = asked,
     }
     else all {
-      pc' = pc.set(i, "ask"), revs' = revs, w' = w, on' = on, history' = history, at' = at.set(i, headRev)
+      pc' = pc.set(i, "ask"), revs' = revs, key' = key, held' = held, history' = history, asked' = asked.set(i, headRev)
     },
     approved' = approved, stranded' = stranded, dispute' = dispute,
-    ep' = ep, left' = left, inflight' = inflight, obs' = obs, crashes' = crashes, refusals' = refusals,
+    ep' = ep, left' = left, inflight' = inflight, seen' = seen, crashes' = crashes, refusals' = refusals,
     keepERP, keepSettlement,
   }
 
@@ -273,11 +279,11 @@ module write_off {
     pc.get(i) == "ask",
     nondet approves = oneOf(Set(true, false))
     all {
-      approved' = if (approves) approved.union(Set(at.get(i))) else approved,
+      approved' = if (approves) approved.union(Set(asked.get(i))) else approved,
       pc' = pc.set(i, if (approves) "check" else "deny"),
     },
     revs' = revs, stranded' = stranded, dispute' = dispute,
-    w' = w, left' = left, history' = history, keepWho, keepERP, keepSettlement,
+    key' = key, left' = left, history' = history, keepWho, keepERP, keepSettlement,
   }
 
   // A refused write-off breaches the revision it was asked of, under no write-off's keys.
@@ -286,36 +292,36 @@ module write_off {
 
   action deny(i: int): bool = all {
     pc.get(i) == "deny",
-    landOn(at.get(i), deniedOf(at.get(i))),
+    landOn(asked.get(i), deniedOf(asked.get(i))),
     pc' = pc.set(i, "read"),
     approved' = approved, stranded' = stranded, dispute' = dispute, keepERP,
-    w' = w, left' = left, history' = history, keepWho, keepSettlement,
+    key' = key, left' = left, history' = history, keepWho, keepSettlement,
   }
 
   action check(i: int): bool = all {
     pc.get(i) == "check",
     val h = top
-    if (headRev != at.get(i)) all { pc' = pc.set(i, "read"), revs' = revs }
+    if (headRev != asked.get(i)) all { pc' = pc.set(i, "read"), revs' = revs }
     else if (dispute == "open") all { pc' = pc.set(i, "done:disputed"), revs' = revs }
     else if (owed != h.owed) all { landOn(headRev, observedNow(h.episode)), pc' = pc.set(i, "read") }
     else all { pc' = pc.set(i, "claim"), revs' = revs },
     approved' = approved, stranded' = stranded, dispute' = dispute,
-    w' = w, left' = left, history' = history, keepWho, keepERP, keepSettlement,
+    key' = key, left' = left, history' = history, keepWho, keepERP, keepSettlement,
   }
 
   // The writing-off revision, landed on the revision approved.
   action claim(i: int): bool = all {
     pc.get(i) == "claim",
-    val r = at.get(i)
+    val r = asked.get(i)
     val onIt = headRev == r
       or (not(design.claimOnHead) and not(settledState(top.state)) and top.state != "writing-off")
     if (onIt and revs.length() <= MAX_REVISION) all {
       revs' = revs.append({ state: "writing-off", owed: revs[r].owed, episode: top.episode, keys: headRev + 1 }),
-      w' = w.set(i, headRev + 1), on' = on.set(i, headRev + 1), pc' = pc.set(i, "memo"),
-    } else all { revs' = revs, w' = w, on' = on, pc' = pc.set(i, "read") },
+      key' = key.set(i, headRev + 1), held' = held.set(i, headRev + 1), pc' = pc.set(i, "memo"),
+    } else all { revs' = revs, key' = key, held' = held, pc' = pc.set(i, "read") },
     approved' = approved, stranded' = stranded, dispute' = dispute,
     left' = left, history' = history,
-    ep' = ep, at' = at, inflight' = inflight, obs' = obs, crashes' = crashes, refusals' = refusals,
+    ep' = ep, asked' = asked, inflight' = inflight, seen' = seen, crashes' = crashes, refusals' = refusals,
     keepERP, keepSettlement,
   }
 
@@ -325,20 +331,20 @@ module write_off {
     { state: "writing-off", owed: revs[r].owed, episode: revs[r].episode, keys: revs[r].keys }
   action reclaim(i: int): bool = all {
     pc.get(i) == "reclaim",
-    val r = at.get(i)
+    val r = asked.get(i)
     if (headRev == r and revs.length() <= MAX_REVISION) all {
       revs' = revs.append(reclaimed(r)),
-      w' = w.set(i, revs[r].keys), on' = on.set(i, headRev + 1), pc' = pc.set(i, "lookup"),
-    } else all { revs' = revs, w' = w, on' = on, pc' = pc.set(i, "read") },
+      key' = key.set(i, revs[r].keys), held' = held.set(i, headRev + 1), pc' = pc.set(i, "lookup"),
+    } else all { revs' = revs, key' = key, held' = held, pc' = pc.set(i, "read") },
     approved' = approved, stranded' = stranded, dispute' = dispute,
     left' = left, history' = history,
-    ep' = ep, at' = at, inflight' = inflight, obs' = obs, crashes' = crashes, refusals' = refusals,
+    ep' = ep, asked' = asked, inflight' = inflight, seen' = seen, crashes' = crashes, refusals' = refusals,
     keepERP, keepSettlement,
   }
 
   action postMemo(i: int): bool = all {
     pc.get(i) == "memo",
-    val k = w.get(i)
+    val k = key.get(i)
     // A memo refused, its entry reversed, its key retired, or by the ERP's choice, is taken back as
     // one another collector left: its key is retired first (`_cleared`).
     any {
@@ -352,17 +358,17 @@ module write_off {
       },
       all { refusals < MAX_REFUSALS, keepERP, pc' = pc.set(i, "lookup"), refusals' = refusals + 1 },
     },
-    keepLedger, w' = w, left' = left, history' = history,
-    ep' = ep, at' = at, on' = on, inflight' = inflight, obs' = obs, crashes' = crashes,
+    keepLedger, key' = key, left' = left, history' = history,
+    ep' = ep, asked' = asked, held' = held, inflight' = inflight, seen' = seen, crashes' = crashes,
     keepSettlement,
   }
 
   action apply(i: int): bool = all {
     pc.get(i) == "apply",
-    val k = w.get(i)
+    val k = key.get(i)
     all { erpApply(k), left' = left.set(i, applyLeft(k)) },
     pc' = pc.set(i, "statement"),
-    keepLedger, w' = w, history' = history, keepWho, keepSettlement,
+    keepLedger, key' = key, history' = history, keepWho, keepSettlement,
   }
 
   action statement(i: int): bool = all {
@@ -371,30 +377,30 @@ module write_off {
     val kept = l >= 0 and (l == 0 or not(design.keepOnResidual))
       and (owed == 0 or not(design.keepOnStatement))
     pc' = pc.set(i, if (kept) "keep" else "unapply"),
-    obs' = obs.set(i, owed),
-    keepLedger, keepERP, w' = w, on' = on, left' = left, history' = history,
-    ep' = ep, at' = at, inflight' = inflight, crashes' = crashes, refusals' = refusals,
+    seen' = seen.set(i, owed),
+    keepLedger, keepERP, key' = key, held' = held, left' = left, history' = history,
+    ep' = ep, asked' = asked, inflight' = inflight, crashes' = crashes, refusals' = refusals,
     keepSettlement,
   }
 
   // what a collector's keep lands, on the revision it holds
   def kept(j: int): Revision =
-    { state: "written-off", owed: obs.get(j), episode: revs[on.get(j)].episode, keys: w.get(j) }
+    { state: "written-off", owed: seen.get(j), episode: revs[held.get(j)].episode, keys: key.get(j) }
 
   action keep(i: int): bool = all {
     pc.get(i) == "keep",
     // the revision records what the statement owed when the write-off was kept, 0 by design
-    landOn(on.get(i), kept(i)),
+    landOn(held.get(i), kept(i)),
     pc' = pc.set(i, "read"),
     approved' = approved, stranded' = stranded, dispute' = dispute, keepERP,
-    w' = w, left' = left, history' = history, keepWho, keepSettlement,
+    key' = key, left' = left, history' = history, keepWho, keepSettlement,
   }
 
   // `Retire`, one ERP step: the entry the memo's key names, standing or reversed; or, naming none,
   // the key claimed void, so no memo lands under it later.
   action lookup(i: int): bool = all {
     pc.get(i) == "lookup",
-    val k = w.get(i)
+    val k = key.get(i)
     all {
       memo' = if (memo.get(k) == "none" and design.retireKey) memo.set(k, "retired") else memo,
       pc' = pc.set(i, if (memo.get(k) == "posted") "unapply" else "closing"),
@@ -402,56 +408,56 @@ module write_off {
     },
     owed' = owed, memoAmount' = memoAmount, applied' = applied, matched' = matched,
     chargedBack' = chargedBack, remitted' = remitted,
-    keepLedger, w' = w, left' = left, keepWho, keepSettlement,
+    keepLedger, key' = key, left' = left, keepWho, keepSettlement,
   }
 
   action unapply(i: int): bool = all {
     pc.get(i) == "unapply",
-    val k = w.get(i)
+    val k = key.get(i)
     any {
       all { erpUnapply(k), pc' = pc.set(i, "reverse"), refusals' = refusals },
       all { refusals < MAX_REFUSALS, keepERP, pc' = pc.set(i, "strand"), refusals' = refusals + 1 },
     },
-    keepLedger, w' = w, on' = on, left' = left, history' = history,
-    ep' = ep, at' = at, inflight' = inflight, obs' = obs, crashes' = crashes, keepSettlement,
+    keepLedger, key' = key, held' = held, left' = left, history' = history,
+    ep' = ep, asked' = asked, inflight' = inflight, seen' = seen, crashes' = crashes, keepSettlement,
   }
 
   action reverse(i: int): bool = all {
     pc.get(i) == "reverse",
-    val k = w.get(i)
+    val k = key.get(i)
     any {
       all { erpReverse(k), pc' = pc.set(i, "closing"), refusals' = refusals },
       all { refusals < MAX_REFUSALS, keepERP, pc' = pc.set(i, "strand"), refusals' = refusals + 1 },
     },
-    keepLedger, w' = w, on' = on, left' = left, history' = history,
-    ep' = ep, at' = at, inflight' = inflight, obs' = obs, crashes' = crashes, keepSettlement,
+    keepLedger, key' = key, held' = held, left' = left, history' = history,
+    ep' = ep, asked' = asked, inflight' = inflight, seen' = seen, crashes' = crashes, keepSettlement,
   }
 
   // Taken back: the statement read, then what it owes landed on the revision held.
   action closing(i: int): bool = all {
     pc.get(i) == "closing",
-    obs' = obs.set(i, owed), pc' = pc.set(i, "close"),
-    keepLedger, keepERP, w' = w, on' = on, left' = left, history' = history,
-    ep' = ep, at' = at, inflight' = inflight, crashes' = crashes, refusals' = refusals,
+    seen' = seen.set(i, owed), pc' = pc.set(i, "close"),
+    keepLedger, keepERP, key' = key, held' = held, left' = left, history' = history,
+    ep' = ep, asked' = asked, inflight' = inflight, crashes' = crashes, refusals' = refusals,
     keepSettlement,
   }
 
-  def closed(j: int): Revision = observed(obs.get(j), revs[on.get(j)].episode)
+  def closed(j: int): Revision = observed(seen.get(j), revs[held.get(j)].episode)
 
   action close(i: int): bool = all {
     pc.get(i) == "close",
-    landOn(on.get(i), closed(i)),
+    landOn(held.get(i), closed(i)),
     pc' = pc.set(i, "read"),
     approved' = approved, stranded' = stranded, dispute' = dispute, keepERP,
-    w' = w, left' = left, history' = history, keepWho, keepSettlement,
+    key' = key, left' = left, history' = history, keepWho, keepSettlement,
   }
 
   action strand(i: int): bool = all {
     pc.get(i) == "strand",
-    stranded' = stranded.union(Set(on.get(i))),
+    stranded' = stranded.union(Set(held.get(i))),
     pc' = pc.set(i, "breach"),
     revs' = revs, approved' = approved, dispute' = dispute, keepERP,
-    w' = w, left' = left, history' = history, keepWho, keepSettlement,
+    key' = key, left' = left, history' = history, keepWho, keepSettlement,
   }
 
   def breachedOf(k: int): Revision =
@@ -459,10 +465,10 @@ module write_off {
 
   action breach(i: int): bool = all {
     pc.get(i) == "breach",
-    landOn(on.get(i), breachedOf(on.get(i))),
+    landOn(held.get(i), breachedOf(held.get(i))),
     pc' = pc.set(i, "done:stranded"),
     approved' = approved, stranded' = stranded, dispute' = dispute, keepERP,
-    w' = w, left' = left, history' = history, keepWho, keepSettlement,
+    key' = key, left' = left, history' = history, keepWho, keepSettlement,
   }
 
   pure val ERP_STEPS: Set[str] = Set("memo", "apply", "unapply", "reverse", "lookup")
@@ -475,16 +481,16 @@ module write_off {
     nondet sent = oneOf(Set(true, false))
     val step = pc.get(i)
     inflight' = inflight.set(i, if (sent and ERP_STEPS.union(LEDGER_STEPS).contains(step)) step else ""),
-    obs' = obs,
+    seen' = seen,
     pc' = pc.set(i, "dead"), crashes' = crashes + 1,
     keepLedger, keepERP,
-    ep' = ep, at' = at, w' = w, on' = on, left' = left, refusals' = refusals, history' = history,
+    ep' = ep, asked' = asked, key' = key, held' = held, left' = left, refusals' = refusals, history' = history,
     keepSettlement,
   }
 
   // The ERP call a dead collector was making, landed.
   action lateCall(j: int, op: str): bool = all {
-    val k = w.get(j)
+    val k = key.get(j)
     if (op == "memo") erpMemo(k, revs[k].owed)
     else if (op == "apply") erpApply(k)
     else if (op == "unapply") erpUnapply(k)
@@ -500,8 +506,8 @@ module write_off {
 
   // The ledger write a dead collector was making, landed on the revision it read.
   action lateWrite(j: int, op: str): bool = {
-    val r = at.get(j)
-    val k = on.get(j)
+    val r = asked.get(j)
+    val k = held.get(j)
     all {
       if (op == "claim")
         landOn(r, { state: "writing-off", owed: revs[r].owed, episode: revs[r].episode, keys: r + 1 })
@@ -525,8 +531,8 @@ module write_off {
       all { LEDGER_STEPS.contains(op), lateWrite(j, op), history' = { ...history, lateLedger: true } },
       all { keepERP, keepLedger, history' = history },
     },
-    inflight' = inflight.set(j, ""), obs' = obs,
-    pc' = pc, ep' = ep, at' = at, w' = w, on' = on, left' = left, crashes' = crashes,
+    inflight' = inflight.set(j, ""), seen' = seen,
+    pc' = pc, ep' = ep, asked' = asked, key' = key, held' = held, left' = left, crashes' = crashes,
     refusals' = refusals, keepSettlement,
   }
 
@@ -539,9 +545,9 @@ module write_off {
     all {
       i > 1, pc.get(i) == "idle",
       TASKS.forall(j => j >= i or pc.get(j) != "idle"),
-      mine.forall(j => not(live(j))),
       not(settledState(top.state)),
-      mine == Set()
+      not(design.spawnsAlone) or TASKS.forall(j => not(live(j)) or ep.get(j) != e),
+      not(design.spawnsAlone) or mine == Set()
         or mine.exists(j => j == last
                             and (pc.get(j) == "dead" or (pc.get(j) == "done:disputed" and dispute == "resolved"))),
     }
@@ -551,7 +557,7 @@ module write_off {
     canSpawn(i),
     pc' = pc.set(i, "read"), ep' = ep.set(i, top.episode),
     keepLedger, keepERP,
-    at' = at, w' = w, on' = on, left' = left, inflight' = inflight, obs' = obs, crashes' = crashes,
+    asked' = asked, key' = key, held' = held, left' = left, inflight' = inflight, seen' = seen, crashes' = crashes,
     refusals' = refusals, history' = history, keepSettlement,
   }
 
@@ -563,9 +569,9 @@ module write_off {
       credit' = "unposted", dispute' = "resolved",
       history' = { ...history, unpostedWrittenOff: true },
     } else all { credit' = "checked", dispute' = dispute, history' = history },
-    seen' = seen, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
+    seenRev' = seenRev, seenOwed' = seenOwed, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
     revs' = revs, approved' = approved, stranded' = stranded, keepERP,
-    pc' = pc, ep' = ep, at' = at, w' = w, on' = on, left' = left, inflight' = inflight, obs' = obs,
+    pc' = pc, ep' = ep, asked' = asked, key' = key, held' = held, left' = left, inflight' = inflight, seen' = seen,
     crashes' = crashes, refusals' = refusals,
   }
 
@@ -580,10 +586,10 @@ module write_off {
       credit' = if (lands) "recording" else "refused",
       refusals' = if (lands or owed < CREDIT) refusals else refusals + 1,
       creditAfterWriteOff' = if (lands and top.state == "written-off") true else creditAfterWriteOff,
-      seen' = seen, attempts' = attempts,
+      seenRev' = seenRev, seenOwed' = seenOwed, attempts' = attempts,
       memo' = memo, memoAmount' = memoAmount, applied' = applied, matched' = matched,
       chargedBack' = chargedBack, remitted' = remitted, keepLedger,
-      pc' = pc, ep' = ep, at' = at, w' = w, on' = on, left' = left, inflight' = inflight, obs' = obs,
+      pc' = pc, ep' = ep, asked' = asked, key' = key, held' = held, left' = left, inflight' = inflight, seen' = seen,
       crashes' = crashes, history' = history,
     }
   }
@@ -591,7 +597,7 @@ module write_off {
   // `_owed`: the head and the statement read.
   action settleRead = all {
     credit == "recording",
-    seen' = { rev: headRev, owed: owed }, credit' = "statement",
+    seenRev' = headRev, seenOwed' = owed, credit' = "statement",
     attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
     keepLedger, keepERP, keepCollectors,
   }
@@ -599,8 +605,8 @@ module write_off {
   // `_revised`: discharged, observed or reopened on the head read, or nothing.
   action settleWrite = all {
     credit == "statement",
-    val h = revs[seen.rev]
-    val o = seen.owed
+    val h = revs[seenRev]
+    val o = seenOwed
     val yields = h.state == "writing-off" and design.settlementYields
     val writes = not(yields) and (
       ((h.state == "open" or h.state == "writing-off") and o != h.owed)
@@ -612,10 +618,10 @@ module write_off {
     // is an open revision here, so the settlement may leave an open one as it is.
     nondet offered = oneOf(Set(true, false))
     if (not(writes) or (offered and h.state == "open")) all { revs' = revs, credit' = "posted", dispute' = "resolved" }
-    else if (headRev == seen.rev and revs.length() <= MAX_REVISION)
+    else if (headRev == seenRev and revs.length() <= MAX_REVISION)
       all { revs' = revs.append(rev), credit' = "posted", dispute' = "resolved" }
     else all { revs' = revs, credit' = "recording", dispute' = dispute },
-    seen' = seen, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
+    seenRev' = seenRev, seenOwed' = seenOwed, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
     approved' = approved, stranded' = stranded, keepERP, keepCollectors,
   }
 
@@ -630,7 +636,7 @@ module write_off {
     credit == "refused",
     if (attempts < MAX_ATTEMPTS) all { credit' = "pending", attempts' = attempts + 1, dispute' = dispute }
     else all { credit' = "unposted", attempts' = attempts, dispute' = "resolved" },
-    seen' = seen, creditAfterWriteOff' = creditAfterWriteOff,
+    seenRev' = seenRev, seenOwed' = seenOwed, creditAfterWriteOff' = creditAfterWriteOff,
     revs' = revs, approved' = approved, stranded' = stranded, keepERP, keepCollectors,
   }
 
@@ -656,7 +662,7 @@ module write_off {
   action repass = all {
     credit == "posted", top.state == "discharged", owed > 0,
     credit' = "recording",
-    seen' = seen, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
+    seenRev' = seenRev, seenOwed' = seenOwed, attempts' = attempts, creditAfterWriteOff' = creditAfterWriteOff,
     keepLedger, keepERP, keepCollectors,
   }
 
@@ -720,8 +726,8 @@ module write_off {
   // No credit lands on a written-off obligation.
   val nothingAfterWriteOff: bool = not(creditAfterWriteOff)
 
-  // No run reaches the chain's bound, so no write is dropped for room.
-  val withinBound: bool = revs.length() < MAX_REVISION
+  // The chain stays within its bound, so no write is dropped for room.
+  val withinBound: bool = headRev <= BOUND
 
   val accounted: bool = memosAccounted and writeOffsRecorded and writtenOffHeld and nothingAfterWriteOff
   val safe: bool = accounted and approvedWriteOffs and withinBound
@@ -734,36 +740,39 @@ module write_off {
   def stage(i: int): str = if (pc.get(i) == "dead") inflight.get(i) else pc.get(i)
   pure val HOLDING: Set[str] = Set("memo", "apply", "statement", "keep", "lookup", "unapply", "reverse",
                                    "closing", "close", "strand", "breach")
-  val invAppliedPosted: bool = REVISIONS.forall(k => applied.get(k) != "applied" or memo.get(k) == "posted")
-  val invPostedHead: bool = REVISIONS.forall(k => memo.get(k) != "posted"
+  val appliedPosted: bool = REVISIONS.forall(k => applied.get(k) != "applied" or memo.get(k) == "posted")
+  val postedHead: bool = REVISIONS.forall(k => memo.get(k) != "posted"
     or (top.keys == k and Set("writing-off", "written-off", "breached").contains(top.state)))
-  val invWrittenOffHead: bool = top.state != "written-off" or all {
+  val writtenOffHead: bool = top.state != "written-off" or all {
     memo.get(top.keys) == "posted", applied.get(top.keys) == "applied",
     matched.get(top.keys) == memoAmount.get(top.keys), owed == 0,
-    TASKS.forall(i => not(HOLDING.contains(stage(i))) or w.get(i) != top.keys),
+    TASKS.forall(i => not(HOLDING.contains(stage(i))) or key.get(i) != top.keys),
   }
-  val invTerminal: bool = 0.to(headRev - 1).forall(m =>
+  val terminal: bool = 0.to(headRev - 1).forall(m =>
     revs[m].state != "written-off" and revs[m].state != "breached")
-  val invHolds: bool = TASKS.forall(i => not(HOLDING.contains(stage(i))) or all {
-    on.get(i) <= headRev, revs[on.get(i)].state == "writing-off", revs[on.get(i)].keys == w.get(i),
+  val holds: bool = TASKS.forall(i => not(HOLDING.contains(stage(i))) or all {
+    held.get(i) <= headRev, revs[held.get(i)].state == "writing-off", revs[held.get(i)].keys == key.get(i),
   })
-  val invHoldsApart: bool = TASKS.forall(i => TASKS.forall(j =>
-    not(HOLDING.contains(stage(i))) or not(HOLDING.contains(stage(j))) or on.get(i) != on.get(j) or i == j))
-  val invMemoGone: bool = TASKS.forall(i => not(Set("closing", "close").contains(stage(i)))
-    or memo.get(w.get(i)) == "reversed" or memo.get(w.get(i)) == "retired")
-  val invUnsentHeld: bool = 0.to(headRev).forall(m =>
+  val holdsApart: bool = TASKS.forall(i => TASKS.forall(j =>
+    not(HOLDING.contains(stage(i))) or not(HOLDING.contains(stage(j))) or held.get(i) != held.get(j) or i == j))
+  val memoGone: bool = TASKS.forall(i => not(Set("closing", "close").contains(stage(i)))
+    or memo.get(key.get(i)) == "reversed" or memo.get(key.get(i)) == "retired")
+  val unsentHeld: bool = 0.to(headRev).forall(m =>
     revs[m].state != "writing-off" or memo.get(revs[m].keys) != "none"
     or (top.state == "writing-off" and top.keys == revs[m].keys))
-  val invKeepReady: bool = TASKS.forall(i => stage(i) != "keep" or on.get(i) != headRev or all {
-    applied.get(w.get(i)) == "applied", matched.get(w.get(i)) == memoAmount.get(w.get(i)), owed == 0,
+  val keepReady: bool = TASKS.forall(i => stage(i) != "keep" or held.get(i) != headRev or all {
+    applied.get(key.get(i)) == "applied", matched.get(key.get(i)) == memoAmount.get(key.get(i)), owed == 0,
   })
-  val invReverseAfterUnapply: bool = TASKS.forall(i => stage(i) != "reverse" or applied.get(w.get(i)) == "undone")
-  val invFreshKeys: bool = REVISIONS.forall(k => k <= headRev or memo.get(k) == "none")
-  val invMemoOpen: bool = TASKS.forall(i => stage(i) != "memo" or on.get(i) != headRev
-    or memo.get(w.get(i)) == "none" or memo.get(w.get(i)) == "posted")
+  val reverseAfterUnapply: bool = TASKS.forall(i => stage(i) != "reverse" or applied.get(key.get(i)) == "undone")
+  val freshKeys: bool = REVISIONS.forall(k => k <= headRev or memo.get(k) == "none")
+  val memoOpen: bool = TASKS.forall(i => stage(i) != "memo" or held.get(i) != headRev
+    or memo.get(key.get(i)) == "none" or memo.get(key.get(i)) == "posted")
+  // A clause of `WriteOffBound.lean`'s, which the bound rests on.
+  val lone: bool = TASKS.forall(i => TASKS.forall(j =>
+    not(live(i)) or not(live(j)) or ep.get(i) != ep.get(j) or i == j))
   val leanInv: bool = all {
-    invAppliedPosted, invPostedHead, invWrittenOffHead, invTerminal, invHolds, invHoldsApart, invMemoGone,
-    invUnsentHeld, invKeepReady, invReverseAfterUnapply, invFreshKeys, invMemoOpen,
+    appliedPosted, postedHead, writtenOffHead, terminal, holds, holdsApart, memoGone,
+    unsentHeld, keepReady, reverseAfterUnapply, freshKeys, memoOpen, lone,
   }
   // `safe` and the Lean clauses, the gate's check of the write-off on `write_off_one`.
   val safeAndInv: bool = safe and leanInv
@@ -774,8 +783,8 @@ module write_off {
   }
   temporal fairness =
     weakFair(settlementStep, (revs, approved, stranded, dispute, owed, memo, memoAmount, applied,
-                              matched, chargedBack, remitted, pc, ep, at, w, on, left, obs, inflight,
-                              crashes, refusals, history, credit, seen, attempts, creditAfterWriteOff))
+                              matched, chargedBack, remitted, pc, ep, asked, key, held, left, seen, inflight,
+                              crashes, refusals, history, credit, seenRev, seenOwed, attempts, creditAfterWriteOff))
 
   temporal liveness = fairness implies eventually(credit == "posted" or credit == "unposted")
 
@@ -805,22 +814,23 @@ module write_off {
     top.state == "breached" and strandedKeys.exists(k => memo.get(k) == "posted")
 }
 
-// Lean proves every safety property but `withinBound` for any number of deaths, and a death adds
-// no case to its proof, so the gate checks `safeAndInv` on `write_off_one`, where one dead
-// collector's late step lands beside its successor. `write_off_all`, where a successor's own
-// take-back can be cut short and finished by the next, runs the witnesses and the teeth but the
-// episode watch's, which stop at their first counterexample, and runs `safe` in the slow gate (`just formal-verify-slow`). Liveness, which is the settlement's, runs on
-// `write_off_one`: the collectors' second death adds states, not schedules of the settlement's
-// steps. `write_off_none`, with no death, is the smallest instance where two episodes' collectors
-// take back each other's write-offs without end when neither watches its episode.
+// Lean proves every safety property for any number of deaths, so the gate checks `safeAndInv` on
+// `write_off_one`, where one dead collector's late step lands beside its successor, with `liveness`
+// beside it. `write_off_all`, where a successor's own take-back can be cut short and finished by the
+// next, runs the witnesses and most teeth, which stop at their first counterexample. Both take Lean's
+// bound.
+//
+// `write_off_none`, with no death, runs the teeth of `withinBound` and `lone`. Lean's bound there is 19;
+// the chain's longest run lands 8 revisions, which TLC checks and the instance takes, so a design whose
+// collectors take back each other's write-offs without end is found at the ninth.
 module write_off_all {
-  import write_off(MAX_CRASHES = 2).*
+  import write_off(MAX_CRASHES = 2, BOUND = 33).*
 }
 
 module write_off_one {
-  import write_off(MAX_CRASHES = 1).*
+  import write_off(MAX_CRASHES = 1, BOUND = 26).*
 }
 
 module write_off_none {
-  import write_off(MAX_CRASHES = 0).*
+  import write_off(MAX_CRASHES = 0, BOUND = 8).*
 }

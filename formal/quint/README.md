@@ -28,8 +28,9 @@ the table is stale; `just formal-modules` writes it.
 | `gather.qnt` | A gather round and its barrier, as the durable handler runs them (`DurableHandler._run_gather`, `_join`, and `_rearm`, `handlers/base.py`'s `branch_slot` and `barrier_errors`) | replay, budget-branches |
 | `govern_park.qnt` | a `govern` gate's park, absorbed by replay | cascade, council |
 | `plan_license.qnt` | an approval licenses what a settlement sends, across crashes, deploys, and rounds | plan-license |
-| `race.qnt` | race and quorum, with the choice, its flag, and a crash of the whole run | race-choice, race-errors |
+| `race_choice.qnt` | the choice a race saves, read against the batches its branches ended in | race-choice, race-errors |
 | `race_errors.qnt` | a race's branch errors, before and after the choice, across task retries | race-errors |
+| `race_stop.qnt` | what a race does to its losers, whatever choice it saves | race-choice, race-errors |
 | `retry.qnt` | retries | futile-retry, race-errors |
 | `revocation.qnt` | Revoking an approval: the gate's check, before an approved op runs, of whether the approval's revocation has been emitted | revocation |
 | `sla_cap.qnt` | The shared cap: two claims on one entitlement, each admitted by examples.agentfirm.sla.claim.admitted | cap-maximum, concurrent-claims |
@@ -145,46 +146,76 @@ interleaving, and the tooth `sharedMeter` breaks it, with one meter every branch
 left out of the run's meter, as a run spawned before branch shares. Its three witness schedules
 replay on both engines (`tests/test_budget_replay.py`).
 
-**`race.qnt`** (race and quorum): three branches race for `k` winners, with `k` chosen at init from
-0 to 3; each branch has two ops, the clock runs from 0 to 3 with the deadline at 2, and at most one
-crash happens. An op is admitted by the walk (`DurableHandler._admit`), passes the engine's guard
-and commits its ledger row, then commits its checkpoint. The parent saves the choice and then
-publishes a flag naming the losers; a flagged loser stops at its next admission, and one the walk
-admitted before the flag stops at the guard, before its effect runs. One global crash loses
-every ephemeral bit, and recovery republishes the flag from the saved choice before driving a
-branch. The model assumes op calls and checkpoint writes succeed unless a crash interrupts them,
-leaving a branch's error to `race_errors.qnt`, and it collapses the replay of a saved walk prefix
-into recovery: `admit` stands for a new op, while a retry can still call `_admit` within its
-saved horizon before stopping at the guard. Each invariant checks one rule of the race, read at the
-moment it can fail, and TLC exhausts the reachable graph for `safe`; `just formal-verify` prints
-its size. Every transition keeps `k`, so the four initial values partition the graph: the registry
-checks `liveness` on each of `race_k0` to `race_k3`, which fix `k`, and runs every other race entry
-on `race_all`, where `k` is any of 0 to 3.
+**`race_choice.qnt`** and **`race_stop.qnt`** (race and quorum): two halves of one race of three
+branches, with at most one crash of the whole run. `race_choice.qnt` has what decides the choice: the
+branches' outcomes, the batches they end in, a clock from 0 to 3 with the deadline at 2, and `want`
+winners, 0 to 3, chosen at init. `race_stop.qnt` has what the choice does: two ops per branch, admitted
+by the walk (`DurableHandler._admit`), passed by the engine's guard, and checkpointed; the seal, the
+flag, and the stops; a race nested in one branch; and the meter.
 
-| Invariant | the rule it checks |
+The halves meet at the choice. `race_stop.qnt` lets the parent propose, at any read, a choice whose
+winners are any branches that have ended. `race_choice.qnt` checks that a saved choice's winners have
+ended (`exactlyWanted`), so each run of a race, with its batches, its clock, and its outcomes left out,
+is a run of `race_stop.qnt`, and what holds there holds of the race. That step is argued here and not
+checked. A proposal can be saved at
+once, with no branch's ending changed, so a proposal's winners have ended too. No property names both a
+batch and an admission, so each is checked whole in one half.
+
+That the race returns, under weak fairness of its steps taken together, is argued from the two, since
+each half's fairness is of its own steps. After the last crash only finitely many steps can come before
+a choice is proposed and saved: the branches' ops, the clock's ticks, and the reads that decide nothing
+are bounded, and `race_choice.qnt` has no state where none of its steps is left and no choice is made.
+After it, only finitely many come before the barrier, and `race_stop.qnt` has no state where none is left
+and the race has not returned.
+
+| model | states | what it leaves out |
+|---|---|---|
+| `race_choice.qnt` | 159,260 | a branch's ops, the flag, and the stops: a branch ends in one step |
+| `race_stop.qnt` | 135,661 | the outcomes, the batches, the clock, and the rule that chooses |
+
+A model of both at once had 23,763,344 states, and its `liveness` took three checks of 7 to 9 million.
+Fixing each dimension in turn showed what carried them: 21 times as many states with the crash as
+without it, 8 with every outcome as with one, 7 with two ops per branch as with one, 4 with the clock
+to 3 as with the clock to 1, and 3 with the nested race as without it. The split keeps every dimension, and stops multiplying the ops by the batches.
+
+Both models assume that op calls and checkpoint writes succeed unless a crash interrupts them, and leave
+a branch's error to `race_errors.qnt`. `race_stop.qnt` collapses the replay of a saved walk prefix into
+recovery: `admit` stands for a new op, while a retry can still call `_admit` within its saved horizon
+before stopping at the guard.
+
+| Invariant of `race_choice.qnt` | the rule it checks |
 |---|---|
-| `choiceStable`, `everyStopHasItsChoice`, `noWinnerWasStopped` | once saved, the choice never changes; a loser stops only for the choice on record, and no winner is stopped |
-| `exactlyK`, `zeroStartsNothing` | exactly `k` winners, each a completed success; `k = 0` starts nothing |
-| `choiceIsDecide`, `earlierKept`, `lowestOfBatch`, `decidedAtFirstChance` | the winners are `choice.decide`'s, read against the batches the deciding incarnation read: every success in time of an earlier batch, then the lowest of the deciding batch's; the race proposes winners at the first read that brings `k`, its first read for `k = 0` |
-| `impossibleOnlyWhenHopeless` | the race is impossible only when, at the decision, every branch had ended with fewer than `k` successes |
-| `timeoutOnlyShortOfK` | a timeout is answered only when the deciding read had fewer than `k` successes in time |
+| `choiceStable` | once saved, the choice never changes |
+| `exactlyWanted` | exactly `want` winners, each a branch that ended in success |
+| `earlierThenLeast`, `earlierKept`, `lowestOfBatch`, `decidedAtFirstChance` | the winners are `choice.decide`'s, read against the batches the deciding incarnation read: every success in time of an earlier batch, then the lowest of the deciding batch's; the race proposes winners at the first read that brings `want`, its first read for `want = 0` |
+| `impossibleOnlyWhenHopeless` | the race is impossible only when, at the decision, every branch had ended with fewer than `want` successes |
+| `shortUnlessWinners` | a timeout or an impossible race is answered only when the deciding read had fewer than `want` successes in time |
+| `deadlineNotExtended`, `winnersBeforeDeadline`, `timeoutOnlyAtDeadline` | a restart never moves the deadline, a winner ends before it, and a timeout comes at or after it |
+| `liveness` | the race chooses, under weak fairness |
+
+`earlierKept`, `lowestOfBatch`, `exactlyWanted`, `earlierThenLeast`, and `shortUnlessWinners` are
+theorems of `Choice.lean` under those names, each of one call of `decide` and its hypotheses; the
+[correspondence page](../correspondence/race-choice.md) sets the two side by side.
+
+| Invariant of `race_stop.qnt` | the rule it checks |
+|---|---|
+| `everyStopHasItsChoice`, `noWinnerWasStopped` | a loser stops only for the choice on record, and no winner is stopped |
+| `zeroStartsNothing` | a race for none starts nothing |
 | `noLoserAdmitsAfterChoice`, over every incarnation; `noLoserEffectAfterFlag`; `admittedRecordedAtBarrier` | no loser admits an op once the choice is saved; no op of a branch the flag names passes the guard; every op that passed the guard in the returning incarnation has its checkpoint |
 | `launchChoiceStartsNothing` | a race its first read decides, before any branch runs, admits no op and runs no inner race |
 | `returnsQuiescent` | the race returns only when no loser has an op in flight or can still admit one |
 | `loserSpendReachesMeter` | every checkpointed op, a loser's included, is folded into the meter at the barrier |
 | `noInnerChoiceInALoser`, `noInnerBeforeLaunch` | an inner race never saves a choice once the saved outer choice names its branch a loser, nor before the parent's first read |
-| `deadlineNotExtended`, `winnersBeforeDeadline`, `timeoutOnlyAtDeadline` | a restart never moves the deadline, a winner completes before it, and a timeout comes at or after it |
-| `liveness` | the race returns under weak fairness |
+| `liveness` | the race returns, under weak fairness |
 
 Two stronger readings are broken by reached observations: every op admitted in any incarnation has
 its checkpoint at the barrier (`everyAdmittedRecordedAtBarrier`, broken by `reachedAdmittedLost`),
 and every ledger row has its checkpoint (`everyRowHasItsCheckpoint`, the orphan row, broken by
 `reachedRowWithoutCheckpoint`). A crash after the choice, with a loser's op in flight, breaks both,
 and under the model's assumption that calls and writes succeed neither breaks without a crash.
-`reachedStoppedAtGuard` is a run where a loser the walk admitted before the flag stops at the
-guard. Each teeth toggle is a rejected design. `reachedHigherBeatsLower` is a run where a branch
-wins over a lower one that succeeded in time and was read, which the batch rule allows and a rule
-taking the lowest successes of every batch read would not.
+`reachedStoppedAtGuard` is a run where a loser the walk admitted before the flag stops at the guard.
+`reachedHigherBeatsLower`, of the choice, is a run where a branch wins over a lower one that succeeded
+in time and was read. Each teeth toggle is a rejected design.
 
 **`retry.qnt`** (retries): the durable handler's count of an attempt (`_Unreplayed`) and the retry
 decision on what it raised (`failing_leaf`). An attempt counts `ran`, each thunk that ended other
@@ -286,7 +317,7 @@ the choice and fails a task a branch would win; impossible decided before every 
 which stops a `late` branch short of its raise in one order and not the other; a retryable error
 after the choice kept as an ending; every success read winning, which answers more than `k`; and a
 retryable error read as a loss, which answers impossible where a retry wins. The race's deadline,
-its flag, and crashes are `race.qnt`'s.
+its flag, and crashes are `race_choice.qnt`'s and `race_stop.qnt`'s.
 
 **`erp_claim.qnt`** (a settlement's apply and its undo at the ERP): two rounds of one case,
 each settled by up to two attempts. A round sends an Apply under its key, decides to keep the
@@ -457,7 +488,7 @@ Assumed or left out, each a limit on what the properties say:
 | `Retire` is one ERP step | posting and retiring compete for the key's one `ir.model.data` row, unique by module and name: a retirement's row, naming no record, keeps the post from landing, and a post's row lets the retirement finish posting that move and answer it |
 | amounts are whole units, the credit 1 and the invoice 2 | amounts are cents, and a credit may match in part |
 | a chargeback lands before any write-off is kept, and not after a breach | one after a kept write-off leaves a written-off debt owed again, which nothing reopens; the properties speak of the statement a write-off was kept on |
-| four collectors, one death (two in the slow gate, none for the watch's tooth), one ERP refusal, one retry of the credit | unbounded; a run that spends the collectors with a write-off in flight is not judged, since the settlement would spawn another |
+| four collectors, one death (two for the witnesses and most teeth, none for the teeth of `withinBound` and `lone`), one ERP refusal, one retry of the credit | unbounded; a run that spends the collectors with a write-off in flight is not judged, since the settlement would spawn another |
 
 | Property | the rule it checks |
 |---|---|
@@ -466,6 +497,7 @@ Assumed or left out, each a limit on what the properties say:
 | `writtenOffHeld` | once nothing runs, a written-off head's memo stands, applied under its keys |
 | `approvedWriteOffs` | a `writing-off` revision follows an open revision a person approved, or a successor's hold on a `writing-off` revision, keyed as it |
 | `nothingAfterWriteOff` | no credit lands on a written-off obligation |
+| `withinBound` | the chain lands at most the instance's bound after its first revision, so no write is dropped for room |
 | `liveness` | under weak fairness of the settlement's steps, an admitted credit's settlement ends |
 
 The properties hold of the runs that end quiet; nothing here shows that every write-off in flight
@@ -473,11 +505,17 @@ is eventually taken up, which rests on the settlement spawning the next collecto
 
 Lean's `AgentFirm/WriteOff.lean` proves every property above but `withinBound` and `liveness` for
 any number of collectors, deaths, and revisions, by an invariant `Inv` that every step keeps; its
-`Step` takes every step this model takes. A death adds no case to that proof, so the gate checks
-`safeAndInv` (`safe` and `leanInv`, twelve of `Inv`'s clauses written in Quint) on `write_off_one`,
-one death. `safe` on `write_off_all`, two deaths and about 142M states, runs in `just
-formal-verify-slow`: what it adds is `withinBound` with two deaths. The witnesses and the teeth run
-on `write_off_all`, but for the episode watch's tooth; `liveness` runs on `write_off_one`.
+`Step` takes every step this model takes. `AgentFirm/WriteOffBound.lean` proves the bound (`head_le`):
+a run lands at most `17 + 7 * MAX_CRASHES + 2 * MAX_REFUSALS` revisions after the first, by a measure
+that each step lowers by what it lands. Between them the proofs have all of `safe` for any number of
+deaths, and the instances with a death take Lean's bound for their chain's room, so no run of theirs is
+cut short. An exhaustive check of `safe` with two deaths had 141,738,662 states; none is run.
+
+| instance | deaths | the bound | what runs on it |
+|---|---|---|---|
+| `write_off_one` | 1 | 26, Lean's | `safeAndInv` (`safe` and `leanInv`, twelve of `Inv`'s clauses and the bound's `Lone`, written in Quint) and `liveness`: 3,232,864 states, whose longest chain lands 11 revisions |
+| `write_off_none` | 0 | 8, where Lean's is 19 | `safeAndInv`, which checks the 8: 47,639 states; the teeth of `withinBound` and `lone` |
+| `write_off_all` | 2 | 33, Lean's | the witnesses, and the other teeth |
 
 The observations `reachedWrittenOff`, `reachedUnpostedAfterWriteOff`, `reachedTookBack`,
 `reachedLate`, `reachedLateLedger`, `reachedSuperseded`, `reachedDenied`, `reachedRetired`, and
@@ -494,10 +532,11 @@ leaves an unused key open, leaves a late memo standing; a successor taking a wri
 head as it stands lets the dead collector's late keep land over the memo it reversed; a write-off
 kept without its residual or its statement leaves a memo unmatched or a written-off debt owed, to which
 a credit can then land (`nothingAfterWriteOff`); and
-an older episode's collector working beside the new one's takes back the other's write-offs, each
-taking back the last, until the chain runs out of room (`withinBound`, on `write_off_none`, with no
-death). Without the watch the memos are still accounted for: the watch is what makes the collectors
-stop.
+a collector spawned beside one of its episode runs beside it (`lone`, on `write_off_none`), which is
+what the bound rests on; and an older episode's collector working beside the new one's takes back the
+other's write-offs, each taking back the last, until the chain runs out of room (`withinBound`, on
+`write_off_none`). Without the watch the memos are still accounted for: the
+watch is what makes the collectors stop.
 
 **`clearing_books.qnt`** and **`clearing_authority.qnt`** (clearing a posting generation its
 settlement left open): a design, for code not yet written, whose case study is
@@ -517,7 +556,7 @@ what carries the facts from these instances, and what does not.
 | `endingStands` | a recorded ending is never replaced by the other one |
 | `startsAfterCompensated`, `compensatedStarted`, `unstartedIsOff`, `atMostOne` | with `compensatedIsOff`, the hypotheses of Lean's `creditedOnce` |
 | `clearedByAuthority` | whoever approved an ask did not propose the credit, and their limit covered it when asked |
-| `buckStops` | while the top's limit has not changed, no ask reaches nobody |
+| `noAskReachesNobody` | while the top's limit has not changed, no ask reaches nobody |
 | `neverLostSilently` | an ask is held by a principal, and each that reached nobody is on record |
 | `climbs`, `covers`, `keeps` | the hypotheses of Lean's `buck_stops` on `up` |
 | `everyAskEnds` | under fairness of the holder's steps, every ask is ruled on or recorded as unheld |
@@ -615,7 +654,7 @@ the states, the sequences on each engine, and where the check runs in Effective'
 | Property | the rule it checks |
 |---|---|
 | `neverRunsRevoked` | an op whose check is on record as revoked never runs |
-| `replayStable` | every check of an op, on the first run or a replay, gives the first answer |
+| `firstAnswerKept` | every check of an op, on the first run or a replay, gives the first answer |
 | `noRunThenRefuse` | a replay never refuses an op that already ran |
 | `revokedFirstNeverRuns` | an op whose revocation the read behind its check's first record found never runs |
 | `branchNeverParks` | a gather round never parks mid-round |
@@ -639,7 +678,7 @@ it:
 
 | tooth | the design | breaks |
 |---|---|---|
-| `settleOverwrites` | a check decides again from the store and writes over the answer on record, where `settle` keeps the first write and returns it | `neverRunsRevoked` and `replayStable`, in a branch |
+| `settleOverwrites` | a check decides again from the store and writes over the answer on record, where `settle` keeps the first write and returns it | `neverRunsRevoked` and `firstAnswerKept`, in a branch |
 | `deadlineFirst` | a first call settles `Expired` from its past deadline before it reads the store | `revokedFirstNeverRuns`, outside a gather |
 
 `settleOverwrites` is checked in a branch only. Outside a gather, `claim` stores `Expired` in the
@@ -671,17 +710,17 @@ it runs both in one step, so a property counting the effects would restate that 
 model imports it with `import common.* from "./common"` and keeps its own name for the fact over
 its own state. Both gates' teeth copy `common.qnt` beside the mutated model.
 
-The liveness pattern stays in each model. `gather.qnt`, `govern_park.qnt`, and `race.qnt` each
-state `liveness` as `fairness implies eventually(T)` and register `nonVacuityWitness`,
+The liveness pattern stays in each model. `gather.qnt`, `govern_park.qnt`, `race_choice.qnt`, and
+`race_stop.qnt` each state `liveness` as `fairness implies eventually(T)` and register `nonVacuityWitness`,
 `fairness implies always(not(T))`, to be violated. Its counterexample is a run that satisfies
-`fairness` and reaches `T`, so `liveness` is not true merely because no run is fair. The three
+`fairness` and reaches `T`, so `liveness` is not true merely because no run is fair. Their
 `fairness` definitions assume different things:
 
 | model | `fairness` |
 |---|---|
 | `gather.qnt` | weak fairness of `claim` with no late event and no failure, and of each branch's emit |
 | `govern_park.qnt` | weak fairness of `claim` and of the grantor's `answerAny`; a worker's death is not fair |
-| `race.qnt` | weak fairness of the aggregate `progress` action; crashes, bounded by `MaxCrash`, are not fair |
+| `race_choice.qnt`, `race_stop.qnt` | weak fairness of the aggregate `progress` action; crashes, bounded by `MaxCrash`, are not fair |
 
 A shared temporal definition would take both the fairness assumption and `T` as arguments without
 clarifying either formula, so each model keeps its own, and the pattern is named here.
@@ -705,13 +744,11 @@ just formal-verify   # every registered entry, sandboxed by default: --network=n
                      #   as available memory and cores allow or FORMAL_JOBS, each container
                      #   held to FORMAL_MEMORY (default 3g)
 just formal-verify-host   # bare-metal fallback (no Podman; run-time hash guard)
-just formal-verify-slow   # the checks too slow for every run, sandboxed
 ```
 
 A successful run of `just formal` or of a `formal-verify` recipe appends each step's time to
 `formal/.timings.tsv` (untracked, one file per checkout), under the recipe's name, with
-`:<registry>` added when `FORMAL_REGISTRY` is set, as `formal-verify-slow`'s
-`formal-verify:formal_checks_slow`. The run prints its total against the median of up to five
+`:<registry>` added when `FORMAL_REGISTRY` names another list. The run prints its total against the median of up to five
 earlier runs of that name on this host with the same job count (the container gate's resolved
 count; 1 for `formal` and the host gate), and names each step more than 25% and at least 10
 seconds above its own median (`scripts/formal_timing.py`). The timings are advisory: a checker's
@@ -719,8 +756,7 @@ time moves with the host's other load, so a slow run, or a log that cannot be wr
 and fails nothing.
 
 The registered checks are listed in one place, `scripts/formal_checks.sh`, which both the sandboxed
-gate and the host fallback source; the few too slow for every run live in
-`scripts/formal_checks_slow.sh`, which either gate runs with `FORMAL_REGISTRY` naming it. That file
+gate and the host fallback source. That file
 is the one list, and this page does not repeat it: a second list could drift from the first, and a
 host fallback running a subset would print the same green line as the sandboxed run.
 
@@ -750,12 +786,22 @@ what each costs on this host.
 
 `/_apalache-out` (run output) is gitignored.
 
+## The states each check explores
+
+[`wiki/concepts/state-space.md`](../../wiki/concepts/state-space.md) gives each large check's count, what stands
+in place of a larger one, and what that rests on.
+
 ## Imported Lean assumptions
 
-`gather.qnt` names the pure facts it takes as given from Lean rather than re-deriving them (`assume
-Step_replayStable`, `assume Keys_walkNodup`), each citing its Lean theorem and stating how the
-model relies on it. Each assumption names, in the model, the Lean theorem it
-stands for; nothing checks one against the other.
+A model names the pure facts it takes as given from Lean rather than re-deriving them, each in an
+`assume` that cites its Lean theorem and states how the model relies on it:
+
+| model | assumption | the theorem |
+|---|---|---|
+| `gather.qnt` | `Step_replayStable`, `Keys_walkNodup` | `Step.replay_stable`, `Keys.walk_nodup` |
+| `cash_ownership.qnt`, `erp_claim.qnt`, `plan_license.qnt` | `Ledger_rowsStay` | `Ledger.rows_stay`: the row a key first holds is the row it holds after |
+
+Nothing checks an assumption against its theorem.
 
 ## Coverage gaps
 
@@ -786,25 +832,22 @@ An invariant only says something about the code if some other design would break
 supplies that design: it flips one rule and names the invariants the checker must then find
 violated. `scripts/formal_teeth.py`, run by `just docs-check`, reads each invariant the registered
 checks verify down to its conjuncts, and requires each to be named by a tooth of its own or listed
-here with its disposition and reason. A `debt` row is owed a tooth, a rebuild, or a settled reason
-by the audit of the models against the code, and the script's `AUDIT_DEBT` freezes the debt as of
-the audit's start, so no new debt row is accepted. The audit closes when no row is
-debt. A `settled` row states why the invariant needs no tooth, for review to judge.
+here with its reason. A `settled` row states why the invariant needs no tooth, for review to judge.
 
 <!-- untoothed: invariants no tooth breaks, each with its reason -->
 | model | invariant | disposition | reason |
 |---|---|---|---|
-| `write_off.qnt` | `invAppliedPosted` | settled | a clause of `WriteOff.lean`'s inductive `Inv`, checked so the two models agree; Lean proves it of its model |
-| `write_off.qnt` | `invFreshKeys` | settled | as for `invAppliedPosted` |
-| `write_off.qnt` | `invHolds` | settled | as for `invAppliedPosted` |
-| `write_off.qnt` | `invHoldsApart` | settled | as for `invAppliedPosted` |
-| `write_off.qnt` | `invKeepReady` | settled | as for `invAppliedPosted` |
-| `write_off.qnt` | `invMemoGone` | settled | as for `invAppliedPosted` |
-| `write_off.qnt` | `invMemoOpen` | settled | as for `invAppliedPosted` |
-| `write_off.qnt` | `invPostedHead` | settled | as for `invAppliedPosted` |
-| `write_off.qnt` | `invReverseAfterUnapply` | settled | as for `invAppliedPosted` |
-| `write_off.qnt` | `invTerminal` | settled | as for `invAppliedPosted` |
-| `write_off.qnt` | `invUnsentHeld` | settled | as for `invAppliedPosted` |
-| `write_off.qnt` | `invWrittenOffHead` | settled | as for `invAppliedPosted` |
+| `write_off.qnt` | `appliedPosted` | settled | a clause of `WriteOff.lean`'s inductive `Inv`, checked so the two models agree; Lean proves it of its model |
+| `write_off.qnt` | `freshKeys` | settled | as for `appliedPosted` |
+| `write_off.qnt` | `holds` | settled | as for `appliedPosted` |
+| `write_off.qnt` | `holdsApart` | settled | as for `appliedPosted` |
+| `write_off.qnt` | `keepReady` | settled | as for `appliedPosted` |
+| `write_off.qnt` | `memoGone` | settled | as for `appliedPosted` |
+| `write_off.qnt` | `memoOpen` | settled | as for `appliedPosted` |
+| `write_off.qnt` | `postedHead` | settled | as for `appliedPosted` |
+| `write_off.qnt` | `reverseAfterUnapply` | settled | as for `appliedPosted` |
+| `write_off.qnt` | `terminal` | settled | as for `appliedPosted` |
+| `write_off.qnt` | `unsentHeld` | settled | as for `appliedPosted` |
+| `write_off.qnt` | `writtenOffHead` | settled | as for `appliedPosted` |
 | `clearing_books.qnt` | `unstartedIsOff` | settled | a hypothesis of `Clearing.lean`'s `creditedOnce`, checked so the two models agree: no design rule sends a call before the generation starts |
 <!-- /untoothed -->

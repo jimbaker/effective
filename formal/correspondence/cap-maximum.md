@@ -126,6 +126,18 @@ every schedule of two claims with at most two preemptive switches at the ledger 
 for claims among 5, 12, and 30. These are evidence about the code on those instances and schedules;
 none shows that the code refines the Lean model's atomic fold.
 
+The two models share the entitlement, the chain, and the claims, and each names them as its tool
+reads best:
+
+| the notion | `Cap.lean` | `sla_cap.qnt` |
+|---|---|---|
+| the entitlement | `E` | `ENTITLED` |
+| what the chain has granted | `U`, a number | `granted(chain)`, the sum of the chain's revisions |
+| a claim's total | `c`, any integer | `claimed`, one of the positive `AMOUNTS` |
+| what a claim proposes | `proposed E U c` | `more`, in `read`, zero or less when nothing is proposed |
+| reading and committing | one step of the fold | `read`, then `commit` |
+| what the memos come to | `paid` | the sum of `posted` |
+
 **Exclusions.**
 - The Lean model says nothing of interleavings; the Quint model has two claimants, and with two a
   commit finds its revision held at most once, so `Contended` is never reached there.

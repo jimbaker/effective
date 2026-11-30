@@ -33,7 +33,8 @@
 // failed, when a loser raised a retryable error after a choice of winners, or when any branch
 // raised after a choice of no winners. A failed attempt retries while attempts remain, keeping
 // the saved choice and the world (a transient branch's failure has happened, an op is on
-// record). The race's deadline, its flag, and crashes are `race.qnt`'s.
+// record). The race's deadline, its flag, and crashes are `race_choice.qnt`'s
+// and `race_stop.qnt`'s.
 //
 // The model runs the race twice: first on the programs in a canonical order with the in-order
 // reader, then on a permutation of them with either reader, so an invariant can compare the two.

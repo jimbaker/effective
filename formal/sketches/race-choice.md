@@ -12,7 +12,8 @@ succeeded in an early batch would lose its place to a lower branch that ended la
 The rule that chooses tries three answers in order: winners, once `k` branches have succeeded
 strictly before the deadline; timeout, once the deadline has arrived; impossible, once every branch
 has ended. The winners are every such success of an earlier batch, then the lowest branch indices
-among the deciding one's, until there are `k`. In the checked instance, with one crash of the whole run at any moment:
+among the deciding one's, until there are `k`. In the checked instances, with one crash of the whole
+run at any moment:
 - a saved choice never changes, and a loser stops only for the choice that is saved;
 - no loser is admitted to new work once the choice is saved, and none the flag names runs an effect
   its guard has not yet passed;
@@ -33,14 +34,19 @@ index, whatever order each batch's branches are listed in.
 one race can choose differently; only a saved choice is kept. A crash after the choice can leave a
 loser's ledger row with no checkpoint, which the meter does not count. The model keeps the time a
 branch completed across a crash, where the code stamps the branch again when its replay returns, so
-a crash can make a branch that completed in time late. The checked instance has three branches of two ops, one
-deadline, and one crash, with every op and checkpoint write succeeding: a branch's error is
-[`race-errors`](race-errors.md)'s. Code a branch runs before its first op is outside the model.
+a crash can make a branch that completed in time late. Two models divide the race.
+`race_choice.qnt` checks which choice is saved, and takes a branch's end as one step. `race_stop.qnt`
+checks admissions, stops, and the return, with two ops per branch and a nested race, whatever choice of
+branches that ended is saved. That every race is a run of the second, and that their liveness is the
+race's, are argued and not checked. Both instances have three branches and one crash, with every op and
+checkpoint write succeeding: a branch's error is [`race-errors`](race-errors.md)'s. Code a branch runs
+before its first op is outside the models.
 
-**Basis.** `run_winners_least`, `decide_keeps_earlier`, and `decide_ignores_order` in
+**Basis.** `run_winners_least`, `earlierKept`, and `decide_ignores_order` in
 `formal/lean/Effective/Choice.lean`, whose vectors run through the code's `decide` and batch loop
-(`tests/test_choice_conformance.py`). `formal/quint/race.qnt`: `safe` and `liveness`, with a tooth
-for each invariant of `safe`. No run of `race.qnt` is replayed on the code yet. The code is
+(`tests/test_choice_conformance.py`). `formal/quint/race_choice.qnt` and
+`formal/quint/race_stop.qnt`: `safe` and `liveness` of each, with a tooth for each invariant of
+`safe`. No run of either is replayed on the code yet. The code is
 `choice.decide` (`src/effective/choice.py`), `Racing` (`src/effective/handlers/base.py`),
 `RaceState.publish` (`src/effective/handlers/admission.py`), and `DurableHandler._run_race`
 (`src/effective/handlers/durable.py`). The rest is on the [correspondence

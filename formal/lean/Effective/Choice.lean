@@ -5,7 +5,8 @@ import Mathlib.Data.List.Sort
 
 This file models `decide` (`src/effective/choice.py`), the rule every interpreter applies to a
 race's batch, and the loop of `Racing.read` over batches (`src/effective/handlers/base.py`), and
-emits the vectors its conformance test runs through both (`tests/test_choice_conformance.py`).
+defines the inputs that `ChoiceVectors.lean` evaluates for the conformance test
+(`tests/test_choice_conformance.py`).
 
 A race reads its branches' completions in batches. `decide` is handed the successes of the
 batches already read (`earlier`), this batch's successes and losses, how many branches are in no
@@ -29,18 +30,24 @@ What is proved:
 |------------------------------------------------------|------------------------------------------|
 | the rows, in order                                   | `decide_winners`, `decide_timeout`,      |
 |                                                      | `decide_impossible`, and `decide_waits`  |
-| a choice other than winners is short of `want`       | `decide_short_of_want`                   |
-| an earlier success is never dropped                  | `decide_keeps_earlier`                   |
-| a success of the batch is chosen before every higher | `decide_takes_least`                     |
+| a choice other than winners is short of `want`       | `shortUnlessWinners`                     |
+| an earlier success is never dropped                  | `earlierKept`                            |
+| a success of the batch is chosen before every higher | `lowestOfBatch`                          |
 | one                                                  |                                          |
-| `want` winners, while the earlier successes number   | `decide_winners_length`                  |
+| `want` winners, while the earlier successes number   | `exactlyWanted`                          |
 | at most `want`                                       |                                          |
+| the winners are the earlier successes and then the   | `earlierThenLeast`                       |
+| batch's least, up to `want`                          |                                          |
 | the order of each input list is forgotten            | `decide_ignores_order`                   |
 | over batches, the `want` least successes by batch,   | `run_winners_least`                      |
 | then by index within a batch                         |                                          |
 
+`earlierKept`, `lowestOfBatch`, `exactlyWanted`, `earlierThenLeast`, and `shortUnlessWinners` are
+invariants of `formal/quint/race_choice.qnt` too, under those names, of the choice a race saves
+against what it read. `formal/correspondence/race-choice.md` sets out where the two differ.
+
 A branch index is a natural number, and a branch ends once, so the race's successes hold no
-duplicate. The laws need that only where they say so (`decide_takes_least`'s disjointness).
+duplicate. The laws need that only where they say so (`lowestOfBatch`'s disjointness).
 Determinism needs no theorem: `decide` is a Lean function.
 
 `decide` models the choice rule on batches already classified into successes and losses. `run`
@@ -58,7 +65,7 @@ choice it computes. Outside the model are:
   choice served on replay).
 
 The race's errors across retries are `formal/quint/race_errors.qnt`'s, and the admission of a loser
-after the choice `race.qnt`'s.
+after the choice `race_stop.qnt`'s.
 -/
 
 namespace Effective.Race
@@ -145,7 +152,7 @@ theorem decide_waits {want running : ℕ} {earlier succeeded failed : List ℕ}
   simp [decide, length_sort, Nat.not_le.2 h, hr]
 
 /-- A choice other than winners leaves the race short of `want`. -/
-theorem decide_short_of_want {want running : ℕ} {earlier succeeded failed : List ℕ}
+theorem shortUnlessWinners {want running : ℕ} {earlier succeeded failed : List ℕ}
     {expired : Bool} {c : Choice}
     (h : decide want earlier succeeded failed running expired = some c)
     (hk : c.kind ≠ .winners) : earlier.length + succeeded.length < want := by
@@ -157,7 +164,7 @@ theorem decide_short_of_want {want running : ℕ} {earlier succeeded failed : Li
 /-! ## The winners -/
 
 /-- The winners row's choice, from any choice of kind winners. -/
-theorem decide_winners_eq {want running : ℕ} {earlier succeeded failed : List ℕ}
+theorem earlierThenLeast {want running : ℕ} {earlier succeeded failed : List ℕ}
     {expired : Bool} {c : Choice}
     (h : decide want earlier succeeded failed running expired = some c)
     (hk : c.kind = .winners) :
@@ -172,33 +179,33 @@ theorem decide_winners_eq {want running : ℕ} {earlier succeeded failed : List 
     split_ifs at h <;> (cases h; cases hk)
 
 /-- An earlier success is never dropped: the race's winners include every one. -/
-theorem decide_keeps_earlier {want running : ℕ} {earlier succeeded failed : List ℕ}
+theorem earlierKept {want running : ℕ} {earlier succeeded failed : List ℕ}
     {expired : Bool} {c : Choice}
     (h : decide want earlier succeeded failed running expired = some c)
     (hk : c.kind = .winners) : ∀ x ∈ earlier, x ∈ c.winners := by
   intro x hx
-  rw [(decide_winners_eq h hk).2, mem_sort, List.mem_append, mem_sort]
+  rw [(earlierThenLeast h hk).2, mem_sort, List.mem_append, mem_sort]
   exact Or.inl hx
 
 /-- `want` winners, while the earlier successes number at most `want`. The race reads a batch only
     while it is undecided, so its earlier successes number fewer. -/
-theorem decide_winners_length {want running : ℕ} {earlier succeeded failed : List ℕ}
+theorem exactlyWanted {want running : ℕ} {earlier succeeded failed : List ℕ}
     {expired : Bool} {c : Choice}
     (h : decide want earlier succeeded failed running expired = some c)
     (hk : c.kind = .winners) (he : earlier.length ≤ want) : c.winners.length = want := by
-  obtain ⟨hw, hc⟩ := decide_winners_eq h hk
+  obtain ⟨hw, hc⟩ := earlierThenLeast h hk
   rw [hc, length_sort, List.length_append, length_sort, List.length_take, length_sort]
   omega
 
 /-- A success of the batch is chosen before every higher one: of two successes of the batch, one
     chosen and one not, the chosen has the lower index. -/
-theorem decide_takes_least {want running : ℕ} {earlier succeeded failed : List ℕ}
+theorem lowestOfBatch {want running : ℕ} {earlier succeeded failed : List ℕ}
     {expired : Bool} {c : Choice} {x y : ℕ}
     (h : decide want earlier succeeded failed running expired = some c)
     (hk : c.kind = .winners) (hd : ∀ z ∈ succeeded, z ∉ earlier)
     (hx : x ∈ succeeded) (hxw : x ∈ c.winners) (hy : y ∈ succeeded) (hyw : y ∉ c.winners) :
     x ≤ y := by
-  obtain ⟨-, hc⟩ := decide_winners_eq h hk
+  obtain ⟨-, hc⟩ := earlierThenLeast h hk
   set n := want - earlier.length
   have hsplit := List.take_append_drop n (sort succeeded)
   have hpw := sort_pairwise succeeded
@@ -269,7 +276,7 @@ theorem run_winners_least_from {want : ℕ} {c : Choice} :
     split at h
     · rename_i c' hd
       cases h
-      obtain ⟨hw, hc⟩ := decide_winners_eq hd hk
+      obtain ⟨hw, hc⟩ := earlierThenLeast hd hk
       rw [hc, successes_cons, List.take_append,
         List.take_of_length_le he, List.take_append, length_sort,
         show want - earlier.length - b.succeeded.length = 0 by omega, List.take_zero,
@@ -388,10 +395,10 @@ def readings : List Reading := do
 #print axioms decide_timeout
 #print axioms decide_impossible
 #print axioms decide_waits
-#print axioms decide_short_of_want
-#print axioms decide_keeps_earlier
-#print axioms decide_winners_length
-#print axioms decide_takes_least
+#print axioms shortUnlessWinners
+#print axioms earlierKept
+#print axioms exactlyWanted
+#print axioms lowestOfBatch
 #print axioms decide_ignores_order
 #print axioms run_winners_least
 

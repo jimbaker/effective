@@ -198,11 +198,11 @@ module govern_park {
     ranOn' = ranOn, deepest' = deepest, last' = ("die", -1, false),
   }
 
-  val settled: bool = phase == "done" or phase == "refused"
+  val ended: bool = phase == "done" or phase == "refused"
 
   // At a settled task, so a run that ends is not read as a deadlock.
   action stutter = all {
-    settled,
+    ended,
     events' = events, record' = record, phase' = phase, waitingOn' = waitingOn,
     waitingAs' = waitingAs, refusedAt' = refusedAt, refusal' = refusal, counter' = counter,
     askedAs' = askedAs, ranOn' = ranOn, deepest' = deepest, last' = ("stutter", -1, false),
@@ -246,11 +246,11 @@ module govern_park {
   temporal fairness = weakFair(claim, vars) and weakFair(answerAny, vars)
 
   // The gate settles: a grantor who keeps granting too little gets a refusal at MAX_PASSES.
-  temporal liveness = fairness implies eventually(settled)
+  temporal liveness = fairness implies eventually(ended)
 
   // `liveness` would hold vacuously if no fair run existed. This claims no fair run settles, and
   // the check expects its violation: the counterexample is a fair run that settles.
-  temporal nonVacuityWitness = fairness implies always(not(settled))
+  temporal nonVacuityWitness = fairness implies always(not(ended))
 
   // --- observations and witnesses ---
 

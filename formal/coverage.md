@@ -19,7 +19,7 @@ input; a Quint model covers it for the interleavings of a bounded instance.
 | `StoreArtifact` | | | no model |
 | `SleepUntil` | [`distinct-names`](sketches/distinct-names.md) (its ordinal name) | `branch_bounded_wait.qnt` models a wait's deadline | no model of a standalone sleep's wake |
 | `Gather` | [`budget-branches`](sketches/budget-branches.md) (accrual); [`distinct-names`](sketches/distinct-names.md) (branch names) | `gather.qnt`, `budget_confluence.qnt` | its determinism as a compound op in Lean |
-| `Race` | [`race-choice`](sketches/race-choice.md) (its choice); [`distinct-names`](sketches/distinct-names.md) (branch names, the race's records) | `race.qnt`; `race_errors.qnt` ([`race-errors`](sketches/race-errors.md): its branches' errors across retries) | no run of either model replayed on the code |
+| `Race` | [`race-choice`](sketches/race-choice.md) (its choice); [`distinct-names`](sketches/distinct-names.md) (branch names, the race's records) | `race_choice.qnt`, `race_stop.qnt`; `race_errors.qnt` ([`race-errors`](sketches/race-errors.md): its branches' errors across retries) | no run of these models replayed on the code |
 | `Scoped` | [`distinct-names`](sketches/distinct-names.md) (scope names; a stored key over any frames) | | |
 | `Respawn` | | | no model |
 
@@ -74,8 +74,52 @@ Python. The mechanisms below carry that correspondence, and the gate runs each:
 | **trace replay** | a run the checker writes is replayed against the code as a test; `just formal-traces` writes the runs into `quint/traces/`, and `just formal` checks that each is still a run of its model. [`quint/traces/README.md`](quint/traces/README.md) works the `sla_cap` example through | `sla_cap_unguarded.itf.json`, a counterexample with the guard removed, replayed by `tests/test_agentfirm_cap_schedules.py`; the `branch_bounded_wait_*` runs, one per witness that ends with every wait answered, replayed on both engines by `test_each_run_of_the_bounded_wait_model_answers_as_the_model_on_both_engines`; the `revocation_*` runs, outside a gather and in a branch, each ending with the walk over, replayed on both engines by `test_each_run_of_the_revocation_model_checks_as_the_model_on_both_engines` |
 
 `just formal` builds the Lean and type-checks the Quint; `just formal-verify` runs every registered
-check, witness, and tooth in `scripts/formal_checks.sh`, in a network-less container, and
-`just formal-verify-slow` the slower checks in `scripts/formal_checks_slow.sh`.
+check, witness, and tooth in `scripts/formal_checks.sh`, in a network-less container.
+
+### What holds each artifact
+
+Each model and each module is tied to the code, and to the other tool where they share a subject. The
+code mutants a tie names were run by hand when the artifact was written, and are not in the gate.
+
+| Quint model | its tie to the code | its tie to Lean |
+|---|---|---|
+| `gather.qnt` | runs replayed on both engines, the wake race's two designs both (`tests/test_gather_replay.py`) | takes `Step.replay_stable` and `Keys.walk_nodup` as given |
+| `govern_park.qnt` | runs replayed on both engines (`tests/test_govern_replay.py`) | none: `Govern.lean` is of how one gate's verdicts combine, and this of a park and its replay |
+| `budget_confluence.qnt` | runs replayed on both engines (`tests/test_budget_replay.py`); code mutants | `Budget.lean` proves the same branches' spend for any number; the correspondence page maps the two |
+| `retry.qnt` | runs replayed on both engines (`tests/test_retry_replay.py`) | `Retry.lean` has the decision on an error, and this the counts it reads |
+| `race_choice.qnt` | by its rule, `choice.decide`, through `Choice.lean`'s vectors; no run replayed | five names shared with `Choice.lean`'s theorems |
+| `race_stop.qnt` | tests, named by property; no run replayed | none; `race_choice.qnt` checks what it takes of a choice |
+| `race_errors.qnt` | tests, named by property; no run replayed | rests on `Retry.lean`'s decision on one error, by correspondence |
+| `branch_bounded_wait.qnt` | runs replayed on both engines, and one rejected design; code mutants | none |
+| `revocation.qnt` | runs replayed on both engines; code mutants | `Step.lean` has the replay of a checkpoint, which this leaves out |
+| `sla_cap.qnt` | a run and its rejected design replayed, and a sweep of schedules | `Cap.lean` proves the chain for any filings; the correspondence page maps the two |
+| `erp_claim.qnt`, `plan_license.qnt`, `cash_ownership.qnt` | code mutants that fail the firm's tests; no run replayed | take `Ledger.rows_stay` as given |
+| `write_off.qnt` | code mutants that fail the firm's tests; no run replayed | `WriteOff.lean`'s clauses and `WriteOffBound.lean`'s `Lone` checked under their names; its chain's room is Lean's bound |
+| `clearing_books.qnt`, `clearing_authority.qnt` | none: the design is not built | the hypotheses of `Clearing.lean`'s theorems checked under their names |
+
+| Lean module | its tie to the code | its tie to Quint |
+|---|---|---|
+| `Step.lean` | by correspondence; crash-at-every-op tests on both engines | `gather.qnt` takes `replay_stable` |
+| `Ledger.lean` | vectors run on both engines | the firm's models take `rows_stay` |
+| `Keys.lean`, `Scopes.lean` | vectors run on the recorder, replay, and both engines | `gather.qnt` takes `walk_nodup` |
+| `Choice.lean` | vectors run through `decide` and `Racing.read` | `race_choice.qnt`, above |
+| `Retry.lean`, `Budget.lean`, `Cap.lean`, `WriteOff.lean`, `WriteOffBound.lean` | `Retry.lean` and `Cap.lean` by vectors; the others through the Quint model beside them | above |
+| `EnforceMeasured.lean`, `Govern.lean`, `Decide.lean`, `Config.lean`, `ConfigRefine.lean`, `ConfigValue.lean`, `Secrets.lean`, `Entitlement.lean` | vectors | none: each is of a function, with no interleaving |
+| `Clearing.lean` | none: the design is not built | above |
+| `Core/` | lemmas the others use | none |
+
+What is left, and for each the reason it is left or what would reopen it:
+
+| gap | why it is left, or what reopens it |
+|---|---|
+| `StoreArtifact` has no model | to do: an artifact's content digest can differ on replay (the changelog's known limitations) |
+| no run of the race's models is replayed | the adapter is designed, in [`race-choice`](correspondence/race-choice.md); reopened by a change to the protocol of `choice.py`, `DurableHandler._admit`, or a guard |
+| no run of the firm's models but `sla_cap.qnt`'s is replayed | reopened with the clearing's code, whose models need replays too |
+| `Respawn` has no model | its tests are the crash suites' |
+| a standalone sleep's wake has no model | the engines' own timers hold it |
+| `Gather`'s determinism as a compound op, in Lean | `gather.qnt` checks a bounded round |
+| a superseded attempt's append has no model | `tests/test_ledger_fence.py` holds the engines' fence |
+| the projection of a race onto `race_stop.qnt`, and its liveness, are argued | the split is stated in `quint/README.md` |
 
 ### Which teeth the code can run
 
@@ -100,7 +144,7 @@ counterexample would mean editing the source. They are `branch_bounded_wait.qnt`
 `wakeUnnamed`, `deadlineFirst`, `doneAtBarrier`, and `branchDecides` (and `branchPeeks`, which
 hiding `deadline_woke` reproduces only in part), each held instead by a code mutant that fails the
 replayed runs; `revocation.qnt`'s teeth, held the same way; `govern_park.qnt`'s teeth; `gather.qnt`'s teeth but `onRace =
-"retry"`; every tooth of `race.qnt` and `race_errors.qnt`; `write_off.qnt`'s teeth but `retireKey`;
+"retry"`; every tooth of `race_choice.qnt`, `race_stop.qnt`, and `race_errors.qnt`; `write_off.qnt`'s teeth but `retireKey`;
 `retry.qnt`'s teeth; `erp_claim.qnt`'s teeth that turn off `waits` or `continues`, rules
 `ar.settle` holds; and `plan_license.qnt`'s `checkContinuation`, `executorFromPlan`, and
 `checkClaimedPlan`.
@@ -121,8 +165,8 @@ coming back.
 | a sibling's next park overwrote the wake a branch's deadline had set, so a late event answered a wait its timer had ended | the barrier's re-arm in `DurableHandler._branch_await_until` | found by a review; the checker reproduces it in `formal/quint/branch_bounded_wait.qnt` once a branch waits twice (the tooth `wokenFirst`) | the tooth; the run `sibling_wake` replayed on both engines; `test_a_deadline_wake_survives_a_siblings_next_park_on_both_engines` |
 | an early `erp_claim.qnt` let a late ledger row overwrite an earlier one, giving a counterexample the code could not reach | the model | a review, reading the model against `claim_ledger`, whose first append at a key holds it | the model, which keys each row as the code keys it |
 | the tests' reader of parked tasks on Absurd ignored the tests' clock, so a park past its deadline read as parked on Absurd and as due on SQLite | the tests' harness | the bounded-wait replay, once it compared the code with the model after every step (`3e35f62`) | `test_each_run_of_the_bounded_wait_model_answers_as_the_model_on_both_engines` |
-| `race.qnt` chose the lowest-numbered eligible branches, where the code keeps every success an earlier batch read: with `k = 2` and batches `[2]` then `[0, 1]` the code chooses `{0, 2}` and the model `{0, 1}`. No invariant told them apart | the model | writing the race's replay adapter, which needs a code step for each model step ([`correspondence/race-choice.md`](correspondence/race-choice.md)) | the model's `wake`, which reads a batch as `choice.decide` does; `choiceIsDecide`, `earlierKept`, `lowestOfBatch`, and `decidedAtFirstChance`, which read the choice against the batches read, each with a tooth; and the witness `reachedHigherBeatsLower` |
-| `race.qnt` let a loser admit an op between the save of the choice and its flag, and let branches run in a race its first read had decided; the code's seal (`RaceState.publish`) and `Racing.before_any_branch` rule out both. Its invariants read a loser's admission only once a flag was up, so they passed either way | the model | a consult reading the race's invariants against the code | the seal and the launch decision as guards on `admit` and `innerDecide`, checked by `noLoserAdmitsAfterChoice`, `noInnerChoiceInALoser`, `launchChoiceStartsNothing`, and `noInnerBeforeLaunch`, each with its tooth |
+| the race's model chose the lowest-numbered eligible branches, where the code keeps every success an earlier batch read: with `k = 2` and batches `[2]` then `[0, 1]` the code chooses `{0, 2}` and the model `{0, 1}`. No invariant told them apart | the model | writing the race's replay adapter, which needs a code step for each model step ([`correspondence/race-choice.md`](correspondence/race-choice.md)) | the model's `wake`, which reads a batch as `choice.decide` does; `earlierThenLeast`, `earlierKept`, `lowestOfBatch`, and `decidedAtFirstChance`, which read the choice against the batches read, each with a tooth; and the witness `reachedHigherBeatsLower` |
+| the race's model let a loser admit an op between the save of the choice and its flag, and let branches run in a race its first read had decided; the code's seal (`RaceState.publish`) and `Racing.before_any_branch` rule out both. Its invariants read a loser's admission only once a flag was up, so they passed either way | the model | a consult reading the race's invariants against the code | the seal and the launch decision as guards on `admit` and `innerDecide`, checked by `noLoserAdmitsAfterChoice`, `noInnerChoiceInALoser`, `launchChoiceStartsNothing`, and `noInnerBeforeLaunch`, each with its tooth |
 | the deadline row that wakes a race with every branch still running waited a real 50 ms, since the race's bounded wake was the one wait the tests' clock did not hold | the tests' harness | the same adapter, whose `tick` across the deadline had no held counterpart (`6761ec7`) | `HeldClock.on_races`, and `test_a_bound_is_counted_from_the_read_that_computed_it` |
 | `Scopes.lean` proved injectivity for names with no separator, while the op keys the code stores for a step, an await, and a ledger op hold `;` (`step;tool:x`), so the theorem held of none of them; and `scope_prefix` accepted a frame atom that opens with an op arm (`sleep:3`), which `split_frames` then read as the start of the op's key | the model, and the code | the audit of models against the code, reading the model's premise against the keys `op_key` mints | the theorem restated on `split_frames`' rule, with `tests/test_scope_conformance.py` holding it to a sample of each key family the code stores; `scope_prefix`'s `ArmFrame` refusal (`ca4fcae`), and `test_a_scope_atom_opening_with_an_op_arm_is_refused` |
 | a race branch stored a refused step's record at `{frames}refusal;{key}`, the key a step of the same name inside an author's scope `refusal` stored its checkpoint under, so that step read the record as its result and never ran; `gated;` likewise | the code | a review of the restated theorem, which separates stored bytes and showed that distinct producers still needed the record tags kept out of authors' frames | `RECORD_TAGS`, refused as a scope by `Scoped` and `scope_prefix` (`611b3ed`), and `test_a_scope_named_for_a_record_is_refused` |
@@ -138,7 +182,7 @@ coming back.
 | a winner's value depended on an input the record does not hold; after a death between saving the choice and saving the endings, that branch raised on the retry, and the race answered with fewer winners than its saved choice | the code | the same inventory, by a probe, reproduced as a red test | `WinnerLost`, an `EndingLost`, raised in `_settle_endings`; `test_a_saved_winner_that_no_longer_wins_fails_the_race` |
 | `choice.decide` handed more earlier successes than `want` sliced the batch's successes with a negative bound, so `want = 0` with one earlier success and two in the batch chose two winners, where taking none chooses one. `Racing.read` stops once a choice is saved, so no race made the call | the code | `Choice.lean`'s vectors, whose model subtracts in the naturals, run through the live `decide` | the bound clamped at zero; `tests/test_choice_conformance.py` |
 | `race_errors.qnt` decided whether a branch's error clears on a retry from the program's kind, where the code decides from the branch's counts: a branch that raised before its op, having run nothing, replays in the code and retried in the model, and an op that ran fresh before its branch raised retries in the code and replayed in the model | the model | the same inventory, by probes on both shapes of ctx | the model rebuilt on the counts, a recorded op served to a loser as the code serves it, each invariant with a tooth; `answeringAttemptWithinOne`, a bound of the catalogue no rejected design breaks, dropped |
-| `race.qnt` took a branch's admission as one step, where the code admits at the walk and then checks the published choice again at the engine's guard, so a loser the walk admitted before the flag stops there with its effect never run, a run the model could not take | the model | the same inventory, holding a loser after `_admit` | the guard as its own rule, `noLoserEffectAfterFlag` with the tooth `guardIgnoresFlag`, and the observation `reachedStoppedAtGuard` |
+| the race's model took a branch's admission as one step, where the code admits at the walk and then checks the published choice again at the engine's guard, so a loser the walk admitted before the flag stops there with its effect never run, a run the model could not take | the model | the same inventory, holding a loser after `_admit` | the guard as its own rule, `noLoserEffectAfterFlag` with the tooth `guardIgnoresFlag`, and the observation `reachedStoppedAtGuard` |
 | The revocation model's `atMostOnce` restated `runOp`'s guard: the model excluded the op's effect-to-checkpoint window, running both in one step, so no design of the revocation check could break it, and `Step.lean` holds the replay of an existing checkpoint | the model | the audit's step for the branch's waits and the revocation check, giving each invariant a tooth from a design the code rejects | the invariant dropped; the README names why |
 | a saga whose undo the ERP rejected raised an error the task retried, though the rejection is on the undo's record and every retry replays it. `posting.py` said the retry would resume the generation, and a test showed it by running a new task under the old token | the code and its test | the audit's step for the firm's models, reading `plan_license.qnt`'s terminal `failed` against `saga`, then running the engine's retry | `UndoRejected`, an `Unretryable`; `test_a_compensation_the_port_rejects_fails_its_task_with_the_generation_open` |
 | the entitlement's vectors held no availability at a tier and no response or restoration at its deadline, so each strict comparison made inclusive passed them | the vectors | the same step, mutating `sla.contract.entitlement` | two rows in `FirmVectors.lean` that sit on the three boundaries |

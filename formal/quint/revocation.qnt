@@ -264,7 +264,7 @@ module revocation {
   val neverRunsRevoked: bool = OPS.forall(i => slot.get(i) == "arrived" implies ran.get(i) == 0)
 
   // Every check of an op, first run or replay, gives the first answer.
-  val replayStable: bool = not(conflict)
+  val firstAnswerKept: bool = not(conflict)
 
   // A replay never refuses an op that already ran.
   val noRunThenRefuse: bool = OPS.forall(i => not(opDone.get(i) and pc.get(i) == "refused"))
@@ -277,7 +277,7 @@ module revocation {
   val branchNeverParks: bool = not(parkedInBranch)
 
   invariant safe: bool = all {
-    neverRunsRevoked, replayStable, noRunThenRefuse, revokedFirstNeverRuns,
+    neverRunsRevoked, firstAnswerKept, noRunThenRefuse, revokedFirstNeverRuns,
     branchNeverParks,
   }
 

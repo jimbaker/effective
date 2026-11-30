@@ -35,15 +35,13 @@ not which; and a run that also checks a temporal property, or disables invariant
 counterexample the invariant had no part in. A tooth that names an invariant beside either is
 refused.
 
-Each row has a disposition, `debt` or `settled`, and a reason. A `debt` row is owed a tooth, a
-rebuild or a settled reason by the audit of the models against the code, and must
-be among `AUDIT_DEBT`, the debt as of the audit's start, so debt cannot grow; the audit closes when
-no row is debt. Whether a settled reason is adequate is review's to judge.
+Each row has the disposition `settled` and a reason, which says why the invariant needs no tooth;
+whether it is adequate is review's to judge.
 
 The script refuses: an invariant claimed by a check that is neither toothed nor listed; a listed
-one a tooth names; a listed one no check claims; a row with no reason, listed twice, or with a
-disposition other than the two; a debt row outside `AUDIT_DEBT`; a check whose main module or
-named invariant its file does not define; and a layout or import outside the one above.
+one a tooth names; a listed one no check claims; a row with no reason, listed twice, or with
+another disposition; a check whose main module or named invariant its file does not define; and a
+layout or import outside the one above.
 
 Usage:
     uv run python scripts/formal_teeth.py   # fail, naming each gap, when one exists
@@ -57,10 +55,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 QUINT = REPO / "formal" / "quint"
 README = QUINT / "README.md"
-REGISTRIES = ["scripts/formal_checks.sh", "scripts/formal_checks_slow.sh"]
+REGISTRIES = ["scripts/formal_checks.sh"]
 UNTOOTHED = "<!-- untoothed: invariants no tooth breaks, each with its reason -->"
 UNTOOTHED_END = "<!-- /untoothed -->"
-DISPOSITIONS = ("debt", "settled")
+DISPOSITIONS = ("settled",)
 KEYWORDS = (
     "val|def|invariant|action|temporal|var|const|import|module|type|run|observation|nondet|assume"
 )
@@ -82,30 +80,6 @@ ARGUMENT = re.compile(
 DECLARED = re.compile(r"\binvariant\s+\w+")
 CELL_MODEL = re.compile(r"`(\w+\.qnt)`")
 CELL_NAME = re.compile(r"`(\w+)`")
-
-AUDIT_DEBT = frozenset(
-    {
-        ("branch_bounded_wait.qnt", "arrivedMeansEmitted"),
-        ("branch_bounded_wait.qnt", "doneAnswersAll"),
-        ("branch_bounded_wait.qnt", "inTimeArrives"),
-        ("branch_bounded_wait.qnt", "neverExpiresEarly"),
-        ("branch_bounded_wait.qnt", "neverSuspendsPastDeadline"),
-        ("cash_ownership.qnt", "holderNotRefused"),
-        ("plan_license.qnt", "approvedByAnother"),
-        ("race.qnt", "exactlyK"),
-        ("race_errors.qnt", "answeringAttemptWithinOne"),
-        ("race_errors.qnt", "impossibleOnlyWhenHopeless"),
-        ("race_errors.qnt", "winnersSucceeded"),
-        ("revocation.qnt", "atMostOnce"),
-        ("revocation.qnt", "neverRunsRevoked"),
-        ("revocation.qnt", "noLateRefusal"),
-        ("revocation.qnt", "replayStable"),
-        ("revocation.qnt", "revokedFirstNeverRuns"),
-        ("write_off.qnt", "nothingAfterWriteOff"),
-    }
-)
-"""The untoothed invariants the audit of the models against the code owes a tooth,
-a rebuild or a settled reason, as of 2026-11-25. It only shrinks."""
 
 
 def registered(array: str, registry: str) -> list[str]:
@@ -307,7 +281,7 @@ def listed(readme: str) -> tuple[dict[tuple[str, str], str], list[str]]:
         if not reason.strip():
             wrong.append(f"{model}: `{name}` is listed with no reason")
         if disposition not in DISPOSITIONS:
-            wrong.append(f"{model}: `{name}` has disposition {disposition!r}, not debt or settled")
+            wrong.append(f"{model}: `{name}` has disposition {disposition!r}, not settled")
         rows[(model, name)] = disposition
     return rows, wrong
 
@@ -315,8 +289,7 @@ def listed(readme: str) -> tuple[dict[tuple[str, str], str], list[str]]:
 def gaps(
     claims: dict[str, set[str]], teeth: dict[str, set[str]], rows: dict[tuple[str, str], str]
 ) -> list[str]:
-    """What breaks the rule that each claimed invariant is toothed or listed, and not both, and
-    that a debt row was debt when the audit began."""
+    """What breaks the rule that each claimed invariant is toothed or listed, and not both."""
     found = []
     for model in sorted(claims):
         for name in sorted(claims[model]):
@@ -328,14 +301,9 @@ def gaps(
                 )
             elif bitten and excused:
                 found.append(f"{model}: `{name}` is listed as untoothed, and a tooth breaks it")
-    for (model, name), disposition in sorted(rows.items()):
+    for model, name in sorted(rows):
         if name not in claims.get(model, set()):
             found.append(f"{model}: `{name}` is listed as untoothed, and no check verifies it")
-        if disposition == "debt" and (model, name) not in AUDIT_DEBT:
-            found.append(
-                f"{model}: `{name}` is listed as audit debt, which was not debt when the audit "
-                "began; give it a tooth or a settled reason"
-            )
     return found
 
 

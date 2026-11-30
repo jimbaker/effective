@@ -221,9 +221,12 @@ def test_the_list_is_read_between_its_one_marker_pair():
     ("rows", "wrong"),
     [
         (["| `m.qnt` | `b` | settled |  |"], "listed with no reason"),
-        (["| `m.qnt` | `b` | settled | one |", "| `m.qnt` | `b` | debt | two |"], "listed twice"),
-        (["| `m.qnt` | `b` | pending | a reason |"], "not debt or settled"),
-        (["| `m.qnt` | `b` | pending-review | a reason |"], "not debt or settled"),
+        (
+            ["| `m.qnt` | `b` | settled | one |", "| `m.qnt` | `b` | settled | two |"],
+            "listed twice",
+        ),
+        (["| `m.qnt` | `b` | pending | a reason |"], "has disposition 'pending'"),
+        (["| `m.qnt` | `b` | pending-review | a reason |"], "has disposition 'pending-review'"),
         (["| m.qnt | `b` | settled | a reason |"], "a row this script cannot read"),
         (["| `m.qnt` | `b` | settled |"], "a row this script cannot read"),
     ],
@@ -246,11 +249,10 @@ def test_a_row_needs_a_reason_a_disposition_and_appears_once(rows, wrong):
             {("m.qnt", "gone"): "settled"},
             ["`gone` is listed as untoothed, and no check"],
         ),
-        ({"a"}, {("m.qnt", "b"): "debt"}, ["was not debt when the audit began"]),
     ],
-    ids=["toothed", "listed", "neither", "both", "listed-unclaimed", "new-debt"],
+    ids=["toothed", "listed", "neither", "both", "listed-unclaimed"],
 )
-def test_a_claimed_invariant_is_toothed_or_listed_and_new_debt_is_refused(teeth, rows, refused):
+def test_a_claimed_invariant_is_toothed_or_listed(teeth, rows, refused):
     found = ft.gaps({"m.qnt": {"a", "b"}}, {"m.qnt": teeth}, rows)
     assert len(found) == len(refused)
     assert all(want in got for want, got in zip(refused, found, strict=True))

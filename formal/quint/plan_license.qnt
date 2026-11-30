@@ -27,6 +27,11 @@
 // across a crash is the ERP's question, answered in erp_claim.qnt.
 
 module plan_license {
+  // A round's claim and its endings are ledger rows, and the first append at its key holds it:
+  // `Effective.Ledger.rows_stay` (`formal/lean/Effective/Ledger.lean`), by which a row a key holds
+  // stays along every run. Nothing here re-derives it.
+  assume Ledger_rowsStay = true
+
   pure val ROUNDS: Set[int] = Set(0, 1)
   pure val WORKERS: Set[int] = Set(1, 2)
   pure val MAX_CRASHES: int = 2

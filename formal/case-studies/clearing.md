@@ -258,7 +258,7 @@ error to be recorded:
 
 | period | what the models establish |
 |---|---|
-| while no limit has changed | every request reaches a principal who may rule (`buckStops`) |
+| while no limit has changed | every request reaches a principal who may rule (`noAskReachesNobody`) |
 | after a limit has changed | a request reaches a principal who may rule, or nobody (`ruled_or_unheld`) |
 | once a request has reached nobody | the ledger records it (`neverLostSilently`), and the generation stays open |
 | once a limit allows it | a later request can be approved (`reachedApprovedAfterNobody`) |

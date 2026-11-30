@@ -31,7 +31,7 @@ ending under a key of its own ([`ledger-window`](ledger-window.md)).
 code's does when the invoice owes nothing. It checks safety only, over two rounds and two attempts.
 
 **Basis.** `booksAreTheDecision`, `endingsAreTheDecision`, `liveClaimHasMatch`, `noRoundBeforeEnded`,
-and `creditedOnce` in `formal/quint/erp_claim.qnt`, each with a tooth. No run of the model is replayed
+and `oneRoundKept` in `formal/quint/erp_claim.qnt`, each with a tooth. No run of the model is replayed
 on the code. The code is the ERP adapter's server action, `FENCE`
 (`src/examples/agentfirm/erp/odoo.py`), and `settle` and `resume` (`src/examples/agentfirm/ar.py`).
 `tests/test_agentfirm_stale_apply.py` holds an expired attempt's call and lands it at each place its

@@ -33,7 +33,6 @@ and what makes them inductive is what a collector's stage says of the revision i
 | the Quint model                               | here                                               |
 |-----------------------------------------------|----------------------------------------------------|
 | `revs`, a list                                | `revs`, a function, with `head` its last index     |
-| `at`, `w`, `on`, `obs`                        | `asked`, `key`, `held`, `seen`                     |
 | `dispute == "open"`                           | `disputed = true`                                  |
 | `pc = "dead"` with `inflight = op`            | `pc = op` with `gone = true`                       |
 | `late`, the call or write landing             | `Step.late`: the collector's own step, then `halt` |
@@ -64,8 +63,7 @@ not, so what holds of every run here holds of the model's:
 | a revision lands only on the head it follows                          | `State.push`, each `…Lands` step     |
 | the `writingOff` revision lands only on the revision approved         | `Act.claimLands`                     |
 | the settlement records nothing over a `writingOff` head               | `Writes`                             |
-| the settlement may record nothing over an open head, which the code's | `Env.settleOffered`                  |
-| `offered` is here                                                     |                                      |
+| the settlement may leave an open head, the code's `offered`, as it is | `Env.settleOffered`                  |
 | a successor never keeps another's write-off                           | `Act.readReclaim`, `Act.lookupFinds` |
 | a successor holds the head before it takes a write-off back           | `Act.reclaimLands`                   |
 | a retire claims a key that names no entry                             | `Act.lookupRetires`                  |
@@ -79,8 +77,8 @@ no longer holds the head, so the revision it lands after taking the write-off ba
 A memo the ERP refuses of its own accord is taken back the same way (`Act.memoDeclined`), and that
 claimer may hold the head.
 
-Not proved here: `withinBound`, which is false without a bound on deaths and, with
-`Params.watch` false, false with no death at all; and `liveness`.
+Not proved here: `liveness`, and `withinBound`, which `AgentFirm/WriteOffBound.lean` proves. The bound
+grows with the deaths, and there is none with `Params.watch` false.
 -/
 
 namespace AgentFirm.WriteOff
@@ -1124,8 +1122,10 @@ theorem Reachable.inv (h : Reachable P s) : Inv s := by
 
 /-! ## The model's properties
 
-Each is stated as the Quint model states it. Only `memosAccounted` needs the run to be quiet, and
-of quiet only that the head is not `writingOff`. -/
+`approvedWriteOffs` and `nothingAfterWriteOff` are stated as the Quint model states them. The model
+asks `writtenOffHeld`, and `writeOffsRecorded` of a discharged head, once the run is quiet, and they
+hold here of every reachable state. `memosAccounted` needs, of quiet, only that the head is not
+`writingOff`. -/
 
 /-- The memo keys of the `writingOff` revisions recorded stranded: the model's `strandedKeys`. -/
 def StrandedKey (s : State ι) (k : Nat) : Prop :=

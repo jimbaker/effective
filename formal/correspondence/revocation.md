@@ -179,7 +179,7 @@ is checked as an invariant, and an observation is looked for:
 | property | it says | `revocation_seq` | `revocation_branch` |
 |---|---|---|---|
 | `neverRunsRevoked` | an op whose check is on record as revoked never runs | holds (in `safe`) | holds (in `safe`) |
-| `replayStable` | every check of an op gives the first answer | holds (in `safe`) | holds (in `safe`) |
+| `firstAnswerKept` | every check of an op gives the first answer | holds (in `safe`) | holds (in `safe`) |
 | `noRunThenRefuse` | a replay never refuses an op that already ran | holds (in `safe`) | holds (in `safe`) |
 | `revokedFirstNeverRuns` | an op whose revocation the read behind its check's first record found never runs | holds (in `safe`) | holds (in `safe`) |
 | `branchNeverParks` | a gather round never parks mid-round | holds (in `safe`) | holds (in `safe`) |
@@ -204,7 +204,7 @@ rejects, and the checker must break the property it names:
 | `branchAtOnce: false`: a branch that waits as a          | `revocation_branch` | `branchNeverParks`      |
 | sequential check does                                    |                     |                         |
 | `settleOverwrites: true`: a check decides again from    | `revocation_branch` | `neverRunsRevoked`, and |
-| the store and writes over the answer on record, where    |                     | `replayStable`          |
+| the store and writes over the answer on record, where    |                     | `firstAnswerKept`       |
 | `settle` keeps the first write and returns it            |                     |                         |
 | `deadlineFirst: true`: a first call settles `Expired`    | `revocation_seq`    | `revokedFirstNeverRuns` |
 | from its past deadline before it reads the store         |                     |                         |

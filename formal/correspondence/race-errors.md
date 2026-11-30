@@ -63,7 +63,7 @@ In `tests/test_race.py`, `test_replay_answers_a_race_whose_branch_raised_before_
 runs a `late` branch read before the choice, on the recorder and its replay.
 
 **Exclusions.**
-- The deadline, the flag, and crashes, which are `race.qnt`'s.
+- The deadline, the flag, and crashes, which are `race_choice.qnt`'s and `race_stop.qnt`'s.
 - A store call's own error, and an engine signal, which the code's count reads.
 - The worker's early end of a task on an error every retry raises again: the model spends its
   attempts. `retry.qnt` takes that rule.

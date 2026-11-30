@@ -42,7 +42,7 @@ replayed without running the effect. SQLite's check outside a gather is a read a
 the model takes Absurd's one transaction. It allows one death and checks safety only.
 
 **Basis.** `formal/quint/revocation.qnt`, at two instances, `revocation_seq` and
-`revocation_branch`: `safe` (`neverRunsRevoked`, `replayStable`, `noRunThenRefuse`,
+`revocation_branch`: `safe` (`neverRunsRevoked`, `firstAnswerKept`, `noRunThenRefuse`,
 `revokedFirstNeverRuns`, `branchNeverParks`) and `noLateRefusal` in a branch, each broken by a
 tooth from a design the code rejects. In the code, `_unrevoked` (`src/effective/govern.py`) makes
 the check. `test_each_run_of_the_revocation_model_checks_as_the_model_on_both_engines`

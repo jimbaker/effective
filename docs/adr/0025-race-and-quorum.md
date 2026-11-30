@@ -7,10 +7,11 @@
 - **Relates to:** [ADR-0008](0008-dynamic-workflows-as-ops-applicative-parallelism.md) (gather as structure, whose barrier a race keeps), [ADR-0018](0018-measured-spend-accrual.md) (the meter a
   loser's spend reaches), [ADR-0020](0020-key-composition-one-grammar.md) (key composition, which the race's frame and records join),
   [ADR-0024](0024-the-walk-one-mint-many-interpreters.md) (the walk).
-- **Model:** [`formal/quint/race.qnt`](../../formal/quint/race.qnt).
+- **Models:** [`formal/quint/race_choice.qnt`](../../formal/quint/race_choice.qnt), what is chosen, and
+  [`formal/quint/race_stop.qnt`](../../formal/quint/race_stop.qnt), what the choice does.
 
-Each ruling carries what would refute it and, where the model covers it, the invariant of
-[`formal/quint/race.qnt`](../../formal/quint/race.qnt) that checks it; a ruling the model does not reach says so.
+Each ruling carries what would refute it and, where a model covers it, the invariant
+that checks it; a ruling the models do not reach says so.
 
 ## 1. The decision
 

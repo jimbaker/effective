@@ -15,7 +15,7 @@ QUINT="$PWD/infra/formal/node_modules/.bin/quint"
 
 bash scripts/formal_apalache_check.sh formal-verify
 
-# FORMAL_REGISTRY names another list, as `just formal-verify-slow` does.
+# FORMAL_REGISTRY names another list, as a run of some of the entries does.
 # shellcheck source=scripts/formal_checks.sh
 source "${FORMAL_REGISTRY:-scripts/formal_checks.sh}"
 cd formal/quint

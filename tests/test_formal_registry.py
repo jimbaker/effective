@@ -18,7 +18,7 @@ QUINT = ROOT / "formal" / "quint"
 LIBRARIES = {"common.qnt"}
 MODELS = sorted(p.name for p in QUINT.glob("*.qnt") if p.name not in LIBRARIES)
 
-REGISTRIES = ["scripts/formal_checks.sh", "scripts/formal_checks_slow.sh"]
+REGISTRIES = ["scripts/formal_checks.sh"]
 
 
 def _registered(array: str, registry: str = REGISTRIES[0]) -> list[str]:
