@@ -1,4 +1,4 @@
-// Effective: an approval licenses what a settlement sends, across crashes, deploys and rounds.
+// Effective: an approval licenses what a settlement sends, across crashes, deploys, and rounds.
 //
 // A worker resolving a round derives its terms under the code it runs, and the terms carry the
 // digest of the settlement's plan. It parks on the round's approval, and the approver rules once
@@ -6,8 +6,8 @@
 // and any other ruling stops the worker. A worker that passes claims the round; the first claim
 // records its plan, and a later worker finds the round claimed and stops.
 //
-// The claim's holder sends the plan's legs in order: the memo and its apply, which can be undone;
-// the notice, past which nothing compensates; and the reminder, which can run out of attempts and
+// The claim's holder sends the plan's legs in order: the memo, the payment's apply, and the memo's
+// apply, which can be undone; the notice, past which nothing compensates; and the reminder, which can run out of attempts and
 // leave the round unlanded. A rejected leg before the notice turns the round to compensation, which
 // undoes the landed legs latest first. A round that ended compensated opens the next one. A round
 // that ended unlanded is continued once, by a later run that sends the reminder again.
@@ -18,6 +18,10 @@
 // again and passes the gate again. A deploy can also find the case clean: its terms ask nobody, so
 // the gate passes them unasked, and only the claim, recording the plan it was taken for, stands
 // between the clean plan and an exception's approved round.
+//
+// The code reads a round's claim before its gated claim, so a worker that finds the round held by
+// another stops without asking the approver. The model lets it park and be ruled on first, so its
+// runs include the code's.
 //
 // Assumed: a leg sent and its answer are one step, so a crash lands between legs. A leg sent twice
 // across a crash is the ERP's question, answered in erp_claim.qnt.
@@ -30,6 +34,7 @@ module plan_license {
   // --- the design: each field set false is a rule the design rejects ---
   pure val design = {
     bindRuling: true, checkContinuation: true, executorFromPlan: true, checkClaimedPlan: true,
+    anotherRules: true,
   }
 
   // The code a worker runs: v1 derives and sends the approved plan, v2 a changed one, and v0 finds
@@ -42,9 +47,9 @@ module plan_license {
   pure def otherThan(p: str): str = if (p == "p1") "p2" else "p1"
   pure val CLEAN: str = "p0"
 
-  // The legs in order: the memo, its apply, the notice, the reminder.
-  pure val NOTICE: int = 2
-  pure val REMINDER: int = 3
+  // The legs in order: the memo, the payment's apply, the memo's apply, the notice, the reminder.
+  pure val NOTICE: int = 3
+  pure val REMINDER: int = 4
   pure val REMINDER_ATTEMPTS: int = 2
 
   // A leg sent: its round, the worker, the leg, "act", "undo" or "continue", and the plan sent.
@@ -64,7 +69,8 @@ module plan_license {
   var landed: int -> Set[int]     // checkpoint: the legs landed and not undone
   var compensating: int -> bool   // checkpoint: a leg was rejected
   var tries: int -> int           // checkpoint: the reminder's failed attempts
-  // "none", "completed", "compensated", "unlanded", "failed" or "replanned"
+  // "none", "completed", "compensated", "unlanded", "failed" or "replanned"; the last two are
+  // the run's errors, with no row on the ledger
   var ending: int -> str
   var continued: int -> bool
   var pc: int -> str              // a worker's place: "idle", "parked", "gated", "running", "done"
@@ -119,9 +125,10 @@ module plan_license {
     val v = ruling.get(r)
     val clean = derived.get(w) == CLEAN
     val bound = not(design.bindRuling) or v.names == derived.get(w)
+    val approves = v.verdict == "approve" or (v.verdict == "self" and not(design.anotherRules))
     all {
       clean or v.verdict != "none",
-      pc' = pc.set(w, if (clean or (v.verdict == "approve" and bound)) "gated" else "done"),
+      pc' = pc.set(w, if (clean or (approves and bound)) "gated" else "done"),
       refusedOnReplay' = (refusedOnReplay
         or (not(clean) and crashes > 0 and v.verdict == "approve" and not(bound)
             and v.names != "")),
@@ -156,6 +163,7 @@ module plan_license {
   pure def nextLeg(done: Set[int]): int =
     if (not(done.contains(0))) 0
     else if (not(done.contains(1))) 1
+    else if (not(done.contains(2))) 2
     else if (not(done.contains(NOTICE))) NOTICE
     else REMINDER
 
@@ -187,12 +195,14 @@ module plan_license {
     authorized' = authorized, continued' = continued, unchangedFlags,
   }
 
-  // Undo the latest landed leg the notice has not passed; with none left, the round ends.
+  // Undo the latest landed leg the notice has not passed; with none left, the round ends. An undo
+  // rejected fails the run for good (`saga.UndoRejected`), leaving the legs before it landed and no
+  // ending on the ledger.
   action undo(w: int): bool = all {
     pc.get(w) == "running",
     val r = round.get(w)
     val done = landed.get(r)
-    val latest = if (done.contains(1)) 1 else if (done.contains(0)) 0 else -1
+    val latest = if (done.contains(2)) 2 else if (done.contains(1)) 1 else if (done.contains(0)) 0 else -1
     all {
       ending.get(r) == "none", compensating.get(r),
       if (latest == -1) all {
@@ -298,23 +308,30 @@ module plan_license {
   // Every leg sent sends the plan the round's claim recorded, and, for an exception, the plan
   // the ruling the claim rests on named; a clean plan is licensed by the policy's automatic
   // permission. An act or an undo is sent by the claim's holder.
-  val licensed: bool = sent.forall(s =>
+  invariant licensed: bool = sent.forall(s =>
     s._5 == claimed.get(s._1) and (s._5 == CLEAN or s._5 == authorized.get(s._1))
       and (s._4 == "continue" or s._2 == claimant.get(s._1)))
 
   // An exception's round is claimed only on an approval, never on a denial or the proposer's own.
-  val approvedByAnother: bool = ROUNDS.forall(r =>
+  invariant approvedByAnother: bool = ROUNDS.forall(r =>
     (claimant.get(r) != 0 and claimed.get(r) != CLEAN) implies ruling.get(r).verdict == "approve")
 
-  // Witnesses: each must be violated, so the invariants are checked over runs that reach it.
-  val neverSent: bool = sent == Set()
-  val neverCompensated: bool = ROUNDS.forall(r => ending.get(r) != "compensated")
-  val neverRefusedOnReplay: bool = not(refusedOnReplay)
-  val neverReplanned: bool = ROUNDS.forall(r => ending.get(r) != "replanned")
-  val neverContinuedLanded: bool =
-    ROUNDS.forall(r => not(continued.get(r) and ending.get(r) == "completed"))
-  val neverSecondRoundSent: bool = not(sent.exists(s => s._1 == 1))
-  val neverSuperseded: bool = not(superseded)
-  val neverRefusedAtClaim: bool = not(refusedAtClaim)
-  val neverCleanSent: bool = not(sent.exists(s => s._5 == CLEAN))
+  // Reached, so the invariants are checked over runs that reach each.
+  // A settlement sends a leg, and a rejected leg is compensated.
+  observation reachedSent: bool = sent != Set()
+  observation reachedCompensated: bool = ROUNDS.exists(r => ending.get(r) == "compensated")
+  // A restart under a changed plan is refused at the gate, and a continuation under one.
+  observation reachedRefusedOnReplay: bool = refusedOnReplay
+  observation reachedReplanned: bool = ROUNDS.exists(r => ending.get(r) == "replanned")
+  // A continuation lands.
+  observation reachedContinuedLanded: bool =
+    ROUNDS.exists(r => continued.get(r) and ending.get(r) == "completed")
+  // A second round sends a leg.
+  observation reachedSecondRoundSent: bool = sent.exists(s => s._1 == 1)
+  // A worker finds its round claimed.
+  observation reachedSuperseded: bool = superseded
+  // A restart that finds the case clean is refused at its own claim.
+  observation reachedRefusedAtClaim: bool = refusedAtClaim
+  // A clean plan claimed first is sent.
+  observation reachedCleanSent: bool = sent.exists(s => s._5 == CLEAN)
 }

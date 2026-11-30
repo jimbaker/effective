@@ -1,0 +1,12 @@
+[
+  {"name": "a free id", "appends": [{"task": 0, "place": 3, "claim": false}], "answers": ["0"], "holds": "0"},
+  {"name": "a free id, claimed", "appends": [{"task": 0, "place": 3, "claim": true}], "answers": ["0"], "holds": "0"},
+  {"name": "another task's row", "appends": [{"task": 1, "place": 3, "claim": false}, {"task": 0, "place": 3, "claim": false}], "answers": ["0", "0"], "holds": "0"},
+  {"name": "another task's row, claimed", "appends": [{"task": 1, "place": 3, "claim": false}, {"task": 0, "place": 3, "claim": true}], "answers": ["0", "0"], "holds": "0"},
+  {"name": "this placement's own row", "appends": [{"task": 0, "place": 3, "claim": false}, {"task": 0, "place": 3, "claim": false}], "answers": ["0", "0"], "holds": "0"},
+  {"name": "another placement's row", "appends": [{"task": 0, "place": 5, "claim": false}, {"task": 0, "place": 3, "claim": false}], "answers": ["0", "refused"], "holds": "0"},
+  {"name": "another placement's row, claimed", "appends": [{"task": 0, "place": 5, "claim": false}, {"task": 0, "place": 3, "claim": true}], "answers": ["0", "0"], "holds": "0"},
+  {"name": "a claimed row", "appends": [{"task": 0, "place": 5, "claim": true}, {"task": 0, "place": 3, "claim": false}], "answers": ["0", "0"], "holds": "0"},
+  {"name": "a claimed row, claimed again", "appends": [{"task": 0, "place": 5, "claim": true}, {"task": 0, "place": 3, "claim": true}], "answers": ["0", "0"], "holds": "0"},
+  {"name": "a refused append leaves the row", "appends": [{"task": 0, "place": 5, "claim": false}, {"task": 0, "place": 3, "claim": false}, {"task": 1, "place": 3, "claim": false}], "answers": ["0", "refused", "0"], "holds": "0"}
+]

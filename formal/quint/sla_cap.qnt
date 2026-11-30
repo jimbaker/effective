@@ -2,8 +2,7 @@
 // examples.agentfirm.sla.claim.admitted.
 //
 // A claim states the customer's total for the period. Each claimant reads the credit chain's head
-// and what it has granted, proposes what its total, capped at the entitlement, exceeds what was
-// granted, and commits the proposal at the next revision; a total already granted proposes
+// and what it has granted, proposes by how much its total, capped at the entitlement, exceeds what was granted, and commits the proposal at the next revision; a total already granted proposes
 // nothing. With the atomicity
 // guard, a commit claims its revision: of two commits to one revision, one holds it and the other
 // reads the holder, finds its proposal stale, and reads again, up to ATTEMPTS times. Without the
@@ -16,17 +15,17 @@
 // and every later claim reads the record.
 //
 // The constants are a parameter of the module, checked at two instances below: the paper's
-// entitlement of 12 (a unit is $1,000) with claims below, at and above it, and an entitlement of 7
-// with claims of 3, 7 and 9. ATTEMPTS is the code's retry budget. With two claimants a commit finds its revision held at most once, since
+// entitlement of 12 (a unit is $1,000) with claims below, at, and above it, and an entitlement of 7
+// with claims of 3, 7, and 9. ATTEMPTS is the code's retry budget. With two claimants a commit finds its revision held at most once, since
 // only the other claimant's one commit can take it, so `contended` is never reached.
 //
-// | variable  | holds                                                             |
-// |-----------|-------------------------------------------------------------------|
-// | claimed   | each claimant's claim: one of AMOUNTS against ENTITLED             |
-// | chain     | each committed revision's amount                                  |
-// | posted    | each claimant's credits taken as landed: what reaches the ERP      |
-// | pc        | each claimant's place: read, proposed, credited, already, exhausted, contended |
-// | last      | the action taken, as `("read", "a")` or `("commit", "b")`, for replay as a schedule |
+// | variable | holds                                                                                                   |
+// |----------|---------------------------------------------------------------------------------------------------------|
+// | claimed  | each claimant's claim: one of AMOUNTS against ENTITLED                                                  |
+// | chain    | each committed revision's amount                                                                        |
+// | posted   | each claimant's credits taken as landed: what reaches the ERP                                           |
+// | pc       | each claimant's place: read, proposed, credited, already, exhausted, contended                          |
+// | last     | the action taken, as `("read", "a")`, `("commit", "b")`, or `("stutter", "")`, for replay as a schedule |
 
 module sla_cap {
   const ENTITLED: int
@@ -98,7 +97,7 @@ module sla_cap {
 
   action stutter = all {
     chain' = chain, posted' = posted, pc' = pc, revision' = revision, amount' = amount,
-    attempts' = attempts, last' = last, claimed' = claimed,
+    attempts' = attempts, last' = ("stutter", ""), claimed' = claimed,
   }
 
   action step = any {
@@ -110,12 +109,13 @@ module sla_cap {
   // --- properties ---
 
   // What reaches the ERP is at most one entitlement.
-  val capHolds: bool = CLAIMANTS.fold(0, (s, c) => s + posted.get(c)) <= ENTITLED
+  invariant capHolds: bool = CLAIMANTS.fold(0, (s, c) => s + posted.get(c)) <= ENTITLED
 
-  // Witnesses: each must be violated, so the invariants are checked over runs that reach it.
-  val neverStale: bool = CLAIMANTS.forall(c => attempts.get(c) == 0)
-  val neverBothDone: bool =
-    not(CLAIMANTS.forall(c => Set("credited", "already", "exhausted", "contended").contains(pc.get(c))))
+  // Reached, so the invariant is checked over runs where a claim finds its revision held and
+  // retries, and where both claims end.
+  observation reachedStale: bool = CLAIMANTS.exists(c => attempts.get(c) != 0)
+  observation reachedBothDone: bool =
+    CLAIMANTS.forall(c => Set("credited", "already", "exhausted", "contended").contains(pc.get(c)))
 }
 
 // The paper's figures: an entitlement of 12, claims of 5, 12 and 30.

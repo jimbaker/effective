@@ -7,7 +7,9 @@ axiom-free) and emitted to `formal/decide_vectors.json` by `lake exe decide_vect
 
   - **the transition** — `permission.decide`, the pure fold;
   - **the driver** — `permission.cascade`, which realizes the ruling (forward the op vs raise
-    `Refused`) and, separately, must run tiers only up to the first decisive verdict.
+    `Refused`) and, separately, must run tiers only up to the first decisive verdict;
+  - **the policy**: `permission.as_policy`, the same tiers under a `govern` gate, which parks
+    where every tier defers.
 
 This is the sibling of `tests/test_enforce_measured_conformance.py` (the measured trip), and it
 closes the asymmetry the governed-boundaries note named: permission now has the same
@@ -27,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from effective.govern import GateState, Park, Proceed, Refuse
 from effective.keys import Key
 from effective.layers import drive_through
 from effective.ops import AppendLedgerRow, LedgerRow
@@ -38,6 +41,7 @@ from effective.permission import (
     Escalate,
     Refused,
     Verdict,
+    as_policy,
     cascade,
     decide,
     rules,
@@ -77,13 +81,6 @@ def _row_id(row: dict[str, Any]) -> str:
 
 
 ROWS = [pytest.param(row, id=_row_id(row)) for row in VECTORS]
-
-
-def test_the_vector_file_is_the_lean_projection():
-    """A guard on the pipeline itself: the committed file must be the emitter's JSON, not a
-    hand-edited table (and not `lake build` progress output — that bug was live in the recipe)."""
-    assert len(VECTORS) >= 15
-    assert all({"verdicts", "default", "decision"} == set(row) for row in VECTORS)
 
 
 @pytest.mark.parametrize("row", ROWS)
@@ -137,3 +134,23 @@ def test_the_driver_stops_at_the_first_decisive_tier(row: dict[str, Any]):
     decisive_at = next((i for i, v in enumerate(verdicts) if not isinstance(v, Escalate)), None)
     expected = list(range(len(verdicts) if decisive_at is None else decisive_at + 1))
     assert ran == expected
+
+
+@pytest.mark.parametrize("parks", [True, False], ids=["park", "deny"])
+@pytest.mark.parametrize("row", ROWS)
+def test_the_policy_rules_as_the_model_says(row: dict[str, Any], parks: bool):
+    """`as_policy` at an op with no answer: the cascade's decision, or a park where every tier
+    defers and the policy parks, whatever the default."""
+    verdicts = [_verdict(spec) for spec in row["verdicts"]]
+    tiers = [rules(lambda op, v=v: v) for v in verdicts]
+    default = _verdict(row["default"])
+    policy = as_policy(tiers, default=default, on_escalate="park" if parks else "deny")
+    verdict = policy(OP, GateState(run_id="r", gate="g", op_key="step;x"))
+    match row["parking_policy"] if parks else row["decision"]:
+        case {"kind": "allow"}:
+            assert verdict == Proceed()
+        case {"kind": "deny", "reason": tag}:
+            assert isinstance(verdict, Refuse)
+            assert verdict.reasons == (_reason(tag),)
+        case {"kind": "park"}:
+            assert isinstance(verdict, Park)

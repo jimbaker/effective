@@ -4,20 +4,23 @@
 //
 // The obligation is a chain of revisions on the ledger; a revision lands only on the head it
 // follows, so of two writers moving one head, one lands and the other reads the head again. Each
-// revision belongs to an episode, which a reopening starts; a collector watches one episode.
+// revision belongs to an episode, which a reopening starts; a collector watches one episode. An open
+// revision here is the code's `open` or `offered`: no write-off is asked of an offered one, and a
+// settlement records nothing over it.
 //
 // The write-off, as designed:
 //
-// | step                     | what it does                                                          |
-// |--------------------------|-----------------------------------------------------------------------|
-// | ask                      | the head's revision `r` asked of a person and approved                |
-// | check                    | the head, the dispute and the statement read again                    |
-// | claim                    | a `writing-off` revision `w` landed on `r`; on a moved head, read again |
-// | memo, apply              | a memo of what `r` owes, keyed by `w`, posted and applied             |
-// | statement                | kept when the memo has nothing left to match and the invoice owes nothing |
-// | keep                     | a `written-off` revision landed on `w`                                |
-// | unapply, reverse, close  | otherwise taken back, and what is owed landed on `w`                  |
-// | strand, breach           | a step the ERP will not take back: `w` recorded stranded, then breached |
+// | step                    | what it does                                                              |
+// |-------------------------|---------------------------------------------------------------------------|
+// | ask                     | the head's revision `r` asked of a person, who approves it, or refuses,   |
+// |                         | which breaches `r`                                                        |
+// | check                   | the head, the dispute, and the statement read again                       |
+// | claim                   | a `writing-off` revision `w` landed on `r`; on a moved head, read again   |
+// | memo, apply             | a memo of what `r` owes, keyed by `w`, posted and applied                 |
+// | statement               | kept when the memo has nothing left to match and the invoice owes nothing |
+// | keep                    | a `written-off` revision landed on `w`                                    |
+// | unapply, reverse, close | otherwise taken back, and what is owed landed on `w`                      |
+// | strand, breach          | a step the ERP will not take back: `w` recorded stranded, then breached   |
 //
 // The `writing-off` head is the lock: the settlement records no revision over it (`_revised`), and
 // only a collector of its episode moves it on. A collector reading a `writing-off` head another
@@ -30,21 +33,21 @@
 //
 // The ERP, as modeled (`erp/port.py`):
 //
-// | op       | lands                                      | a replay of its key    | refused            |
-// |----------|--------------------------------------------|------------------------|--------------------|
-// | memo     | an entry of the amount                     | answers the entry      | the entry reversed, the key retired |
-// | retire   | claims a key naming no entry               | answers the entry      | never              |
-// | apply    | matches min(memo, owed)                    | answers from its claim | its undo claimed, the memo reversed, nothing owed |
-// | unapply  | claims the apply's key, restores its match | moves nothing          | by the ERP's choice |
-// | reverse  | the entry reversed                         | moves nothing          | by the ERP's choice |
-// | credit   | a payment of 1, where the invoice owes 1   | the settlement's saga  | by the ERP's choice, or nothing owed |
+// | op      | lands                                      | a replay of its key    | refused                                           |
+// |---------|--------------------------------------------|------------------------|---------------------------------------------------|
+// | memo    | an entry of the amount                     | answers the entry      | the entry reversed, the key retired, or by choice |
+// | retire  | claims a key naming no entry               | answers the entry      | never                                             |
+// | apply   | matches min(memo, owed)                    | answers from its claim | its undo claimed, the memo reversed, nothing owed |
+// | unapply | claims the apply's key, restores its match | moves nothing          | by the ERP's choice                               |
+// | reverse | the entry reversed                         | moves nothing          | by the ERP's choice                               |
+// | credit  | a payment of 1, where the invoice owes 1   | the settlement's saga  | by the ERP's choice, or nothing owed              |
 //
 // A collector dies between any two steps, for good. The one step it had sent, an ERP call or a
-// ledger write, may land later, at any time before the run is quiet. The engine refuses a ledger
-// write from an attempt whose claim is lost, but not an ERP call; the model lets either land, so
-// its checks hold on an engine without that fence too. The
-// settlement spawns the next collector of an episode once the one before has ended, and a
-// reopening starts a new episode with its own collector while the old episode's may still run.
+// ledger write, may land later, at any time before the run is quiet. Both engines refuse a superseded
+// attempt's ledger write, holding its check through the write (`ledger.py`), and neither can refuse an
+// ERP call already sent. The model lets either land, so its checks hold without that fence too. The settlement
+// spawns the next collector of an episode once the one before has ended, and a reopening starts a
+// new episode with its own collector while the old episode's may still run.
 //
 // The settlement holds a dispute on the invoice open until it ends. It posts one credit of 1 unless
 // the head is written off; a person may resolve the dispute of a credit the ERP refused before the
@@ -265,12 +268,28 @@ module write_off {
     keepERP, keepSettlement,
   }
 
+  // The approver rules: approved, or refused, which breaches the obligation.
   action ask(i: int): bool = all {
     pc.get(i) == "ask",
-    approved' = approved.union(Set(at.get(i))),
-    pc' = pc.set(i, "check"),
+    nondet approves = oneOf(Set(true, false))
+    all {
+      approved' = if (approves) approved.union(Set(at.get(i))) else approved,
+      pc' = pc.set(i, if (approves) "check" else "deny"),
+    },
     revs' = revs, stranded' = stranded, dispute' = dispute,
     w' = w, left' = left, history' = history, keepWho, keepERP, keepSettlement,
+  }
+
+  // A refused write-off breaches the revision it was asked of, under no write-off's keys.
+  def deniedOf(r: int): Revision =
+    { state: "breached", owed: revs[r].owed, episode: revs[r].episode, keys: 0 }
+
+  action deny(i: int): bool = all {
+    pc.get(i) == "deny",
+    landOn(at.get(i), deniedOf(at.get(i))),
+    pc' = pc.set(i, "read"),
+    approved' = approved, stranded' = stranded, dispute' = dispute, keepERP,
+    w' = w, left' = left, history' = history, keepWho, keepSettlement,
   }
 
   action check(i: int): bool = all {
@@ -320,12 +339,22 @@ module write_off {
   action postMemo(i: int): bool = all {
     pc.get(i) == "memo",
     val k = w.get(i)
-    all {
-      erpMemo(k, revs[k].owed),
-      // a memo key whose entry was reversed, or that was retired, is refused: taken back already
-      pc' = pc.set(i, if (memo.get(k) == "reversed" or memo.get(k) == "retired") "closing" else "apply"),
+    // A memo refused, its entry reversed, its key retired, or by the ERP's choice, is taken back as
+    // one another collector left: its key is retired first (`_cleared`).
+    any {
+      all {
+        memo.get(k) == "none" or memo.get(k) == "posted",
+        erpMemo(k, revs[k].owed), pc' = pc.set(i, "apply"), refusals' = refusals,
+      },
+      all {
+        memo.get(k) == "reversed" or memo.get(k) == "retired",
+        keepERP, pc' = pc.set(i, "lookup"), refusals' = refusals,
+      },
+      all { refusals < MAX_REFUSALS, keepERP, pc' = pc.set(i, "lookup"), refusals' = refusals + 1 },
     },
-    keepLedger, w' = w, left' = left, history' = history, keepWho, keepSettlement,
+    keepLedger, w' = w, left' = left, history' = history,
+    ep' = ep, at' = at, on' = on, inflight' = inflight, obs' = obs, crashes' = crashes,
+    keepSettlement,
   }
 
   action apply(i: int): bool = all {
@@ -437,7 +466,8 @@ module write_off {
   }
 
   pure val ERP_STEPS: Set[str] = Set("memo", "apply", "unapply", "reverse", "lookup")
-  pure val LEDGER_STEPS: Set[str] = Set("claim", "reclaim", "keep", "close", "breach", "strand")
+  pure val LEDGER_STEPS: Set[str] =
+    Set("claim", "reclaim", "keep", "close", "breach", "strand", "deny")
 
   // Death, for good; the ERP call or ledger write it was making may still land.
   action crash(i: int): bool = all {
@@ -479,6 +509,7 @@ module write_off {
       else if (op == "keep") landOn(k, kept(j))
       else if (op == "close") landOn(k, closed(j))
       else if (op == "breach") landOn(k, breachedOf(k))
+      else if (op == "deny") landOn(r, deniedOf(r))
       else revs' = revs,
       stranded' = if (op == "strand") stranded.union(Set(k)) else stranded,
       approved' = approved, dispute' = dispute, keepERP,
@@ -577,7 +608,10 @@ module write_off {
       or (h.state == "discharged" and o > 0))
     val e = if (h.state == "discharged") h.episode + 1 else h.episode
     val rev = observed(o, e)
-    if (not(writes)) all { revs' = revs, credit' = "posted", dispute' = "resolved" }
+    // An obligation on offer to another office is left to its collector (`State.OFFERED`). An offer
+    // is an open revision here, so the settlement may leave an open one as it is.
+    nondet offered = oneOf(Set(true, false))
+    if (not(writes) or (offered and h.state == "open")) all { revs' = revs, credit' = "posted", dispute' = "resolved" }
     else if (headRev == seen.rev and revs.length() <= MAX_REVISION)
       all { revs' = revs.append(rev), credit' = "posted", dispute' = "resolved" }
     else all { revs' = revs, credit' = "recording", dispute' = dispute },
@@ -640,7 +674,7 @@ module write_off {
 
   action step = any {
     nondet i = oneOf(TASKS)
-    any { read(i), ask(i), check(i), claim(i), reclaim(i), postMemo(i), apply(i), statement(i),
+    any { read(i), ask(i), deny(i), check(i), claim(i), reclaim(i), postMemo(i), apply(i), statement(i),
           keep(i), lookup(i), unapply(i), reverse(i), closing(i), close(i), strand(i), breach(i),
           crash(i), late(i), spawn(i) },
     creditCheck, creditPost, settleRead, settleWrite, resolveByPerson, retryCredit, chargeback,
@@ -738,28 +772,37 @@ module write_off {
   action settlementStep = any {
     creditCheck, creditPost, settleRead, settleWrite, resolveByPerson, retryCredit,
   }
-  temporal liveness =
+  temporal fairness =
     weakFair(settlementStep, (revs, approved, stranded, dispute, owed, memo, memoAmount, applied,
                               matched, chargedBack, remitted, pc, ep, at, w, on, left, obs, inflight,
                               crashes, refusals, history, credit, seen, attempts, creditAfterWriteOff))
-      implies eventually(credit == "posted" or credit == "unposted")
 
-  // --- runs that must be reachable, each registered as a check that must break ---
+  temporal liveness = fairness implies eventually(credit == "posted" or credit == "unposted")
+
+  // NON-VACUITY GUARD: expected to be VIOLATED, by a fair run whose settlement ends, so `fairness` is
+  // satisfiable and `liveness` is not hollow (`FORMAL_EXPECT_VIOLATION`).
+  temporal nonVacuityWitness =
+    fairness implies always(credit != "posted" and credit != "unposted")
+
+  // --- runs that are reached ---
 
   // A write-off is kept, and a credit then finds its obligation written off.
-  val neverWrittenOff: bool = top.state != "written-off"
-  val neverUnpostedAfterWriteOff: bool = not(history.unpostedWrittenOff)
+  observation reachedWrittenOff: bool = top.state == "written-off"
+  observation reachedUnpostedAfterWriteOff: bool = history.unpostedWrittenOff
   // A successor finds a posted memo another collector left to take back; a dead collector's call
   // lands late.
-  val neverTookBack: bool = not(history.tookBack)
-  val neverLate: bool = not(history.late)
+  observation reachedTookBack: bool = history.tookBack
+  observation reachedLate: bool = history.late
   // A dead collector's ledger write lands late.
-  val neverLateLedger: bool = not(history.lateLedger)
+  observation reachedLateLedger: bool = history.lateLedger
   // A collector of an older episode stops once the obligation reopens.
-  val neverSuperseded: bool = not(history.superseded)
+  observation reachedSuperseded: bool = history.superseded
+  // A refused write-off breaches the obligation, and a memo's key is retired with nothing posted.
+  observation reachedDenied: bool = top.state == "breached" and top.keys == 0
+  observation reachedRetired: bool = REVISIONS.exists(k => memo.get(k) == "retired")
   // A posted memo the ERP will not take back stands under a breached head.
-  val neverStrandedMemo: bool =
-    not(top.state == "breached" and strandedKeys.exists(k => memo.get(k) == "posted"))
+  observation reachedStrandedMemo: bool =
+    top.state == "breached" and strandedKeys.exists(k => memo.get(k) == "posted")
 }
 
 // Lean proves every safety property but `withinBound` for any number of deaths, and a death adds

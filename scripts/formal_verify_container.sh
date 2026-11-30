@@ -5,13 +5,13 @@
 # never execute with network access or a view of the host filesystem.
 #
 # Image: build once per device with
-#   podman build -t effective-formal:0.32.0-0.56.1 infra/formal/
+#   podman build -t effective-formal:0.34.0-0.62.4 infra/formal/
 # The build itself enforces the supply chain: npm ci --ignore-scripts against
 # the lockfile, and the Apalache jar sha256-checked against infra/formal/PIN.txt
 # (the build FAILS on mismatch, so a running image implies a verified jar).
 set -eo pipefail
 cd "$(dirname "$0")/.."
-IMG=effective-formal:0.32.0-0.56.1
+IMG=effective-formal:0.34.0-0.62.4
 
 # The check LIST is shared with the host fallback (scripts/formal_verify.sh) so the two gates
 # run the same checks.
@@ -43,11 +43,22 @@ run() {
     podman run --rm --network=none "${LIMITS[@]}" \
         -v ./formal/quint:/spec:ro,z \
         --tmpfs /work:rw,size=512m \
-        "$IMG" "$@" $(tlc_config "$*")
+        "$IMG" "$@" $(tlc_config "$*") || return  # errexit is off in run_check's `||`
     echo "    (done in $((SECONDS-t0))s)"
 }
 
-run_check() { run "$@"; }
+# A check that must pass. quint exits 0 on an observation it looked for and missed, so a run with
+# `--search-observations` must also list each one reached (`all_observed`, in the registry).
+run_check() {
+    local out rc=0
+    out=$(run "$@" 2>&1) || rc=$?
+    echo "$out"
+    (( rc == 0 )) || exit "$rc"
+    if [[ " $* " == *" --search-observations "* ]] && ! all_observed "$out"; then
+        echo "    OBSERVATIONS FAILED: quint reached no observation, or missed one" >&2
+        exit 1
+    fi
+}
 
 # A check that must FAIL with a counterexample. A zero exit means the counterexample vanished,
 # and a non-zero exit without one means quint never checked the property.
@@ -78,7 +89,8 @@ run_tooth() {
     dir=$(mktemp -d)
     chmod 755 "$dir"
     sed "s/$from/$to/" "formal/quint/$file" > "$dir/bug_$file"
-    chmod 644 "$dir/bug_$file"
+    cp formal/quint/common.qnt "$dir/"  # the module the models import
+    chmod 644 "$dir"/*.qnt
     local out
     # shellcheck disable=SC2086
     if out=$(podman run --rm --network=none "${LIMITS[@]}" -v "$dir":/spec:ro,Z --tmpfs /work:rw,size=512m \
@@ -140,7 +152,8 @@ for i in "${!entries[@]}"; do
     # The entry runs under `set -e` in a subshell of its own, and its exit status is written to a
     # file, since `wait -n` above may already have reaped it.
     ( set +e; start=$SECONDS; ( set -e; entry "${entries[$i]}" ); rc=$?
-      echo "    (entry took $((SECONDS-start))s)"; echo "$rc" > "$logs/$i.rc" ) > "$logs/$i.log" 2>&1 &
+      echo "    (entry took $((SECONDS-start))s)"; echo "$((SECONDS-start))" > "$logs/$i.secs"
+      echo "$rc" > "$logs/$i.rc" ) > "$logs/$i.log" 2>&1 &
 done
 wait
 failed=()
@@ -153,4 +166,10 @@ if (( ${#failed[@]} )); then
     for i in "${failed[@]}"; do echo "  ${entries[$i]}" >&2; done
     exit 1
 fi
+# Each entry's time and the total go to the timing log, which reports the run against the ones
+# before it (scripts/formal_timing.py).
+recipe=formal-verify
+[[ -z $FORMAL_REGISTRY ]] || recipe="formal-verify:$(basename "$FORMAL_REGISTRY" .sh)"
+{ for i in "${!entries[@]}"; do printf '%s\t%s\n' "${entries[$i]}" "$(cat "$logs/$i.secs")"; done
+  printf 'total\t%s\n' "$((SECONDS-t0))"; } | python3 scripts/formal_timing.py "$recipe" --jobs "$JOBS"
 echo "formal-verify (container): ${#FORMAL_CHECKS[@]} checks + ${#FORMAL_EXPECT_VIOLATION[@]} expected violations + ${#FORMAL_TEETH[@]} teeth passed, $JOBS at a time, in $((SECONDS-t0))s."

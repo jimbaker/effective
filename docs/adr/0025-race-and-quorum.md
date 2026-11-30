@@ -174,7 +174,7 @@ stops; a loser's started op does not use it.
 op a layer injects included; a stopped loser takes a step past its horizon; an op started by the
 incarnation that returns has no recorded result after the barrier; or a crash-interrupted op
 reruns.
-**Checked by** `noAdmitAfterFlag` and `admittedRecordedAtBarrier`. The model has one check and no
+**Checked by** `noLoserAdmitsAfterChoice` and `admittedRecordedAtBarrier`. The model has one check and no
 layers, so the two checks, the horizon and the step budget are not modeled.
 
 ## 6. When the race returns
@@ -211,7 +211,7 @@ starts nothing.
 
 **Falsified if:** an inner race saves a choice after its enclosing loser's choice was published,
 or an inner race the enclosing choice stopped fails the enclosing loser's attempt.
-**Checked by** `noInnerChoiceAfterOuterFlag`; the stop of an inner race holding an error is pinned
+**Checked by** `noInnerChoiceInALoser`; the stop of an inner race holding an error is pinned
 by tests and not modeled.
 
 ## 9. Identity: the records a race writes

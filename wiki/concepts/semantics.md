@@ -46,9 +46,10 @@ premise is the whole of durability.
 | Step-Replay | the name has a checkpoint | the checkpoint is served and nothing runs |
 | Await-Resume | the event was delivered | its payload is sent in |
 | Await-Park | the event was not delivered | the run parks; the worker may exit |
-| Ledger-Append | the row's `event_id` is new | the row is appended |
-| Ledger-Idem | the row's `event_id` is present | the ledger is unchanged, and within one task both engines refuse the run; `RecordingHandler` appends the row again |
-| Gather | each branch runs under the prefix `gather:g,i;` | results join by branch index, and the branches' checkpoint domains must be disjoint |
+| Ledger-Append | the row's `event_id` is new | the row lands, and its payload answers the append |
+| Ledger-Held | the id is held, and the append is a claim, or the row's writer is a claim, a writer the store does not know, another task, or this placement | the row on record answers the append, and the ledger is unchanged |
+| Ledger-Refuse | the id is held, and a plain append's row was written by another placement of this task | the append is refused (`PlacedWriterCollision`), on both engines and in `RecordingHandler` |
+| Gather | each branch runs to its end under the prefix `gather:g,i;`, an await on a missing event ending only its branch, as a park | once every branch has ended, an error other than a refusal fails the attempt; refusals reach the workflow once no branch is parked; otherwise the barrier re-arms the parked branches' events in branch order and parks the task on the first one still missing, or, when every one is in, re-queues the task with no attempt spent; with no park, the values join by branch index. The task replays from the top when it is claimed again. The branches' checkpoint domains must be disjoint |
 | Crash | a worker dies at op $j$ | committed $C$ and $L$ survive; the in-flight frame is discarded |
 | Resume | a worker claims the task | $W$ re-runs from the start, and every committed name takes Step-Replay |
 
@@ -98,9 +99,9 @@ instruments.
 |---|---|---|
 | composed names do not alias | Gather's side condition | proved ([`Keys.lean`](../../formal/lean/Effective/Keys.lean)); the string serializer sampled |
 | a step is deterministic for a fixed oracle, and a checkpoint forces replay | Step-Run, Step-Replay | proved ([`Step.lean`](../../formal/lean/Effective/Step.lean): `step_deterministic`, `replay_stable`) |
-| the ledger only appends, idempotent by `event_id`, and neither bookkeeper is a function of the other | Ledger-Append, Ledger-Idem | proved ([`Ledger.lean`](../../formal/lean/Effective/Ledger.lean)); the trigger tested on both engines |
-| a gather terminates under fairness and never deadlocks | Gather | model-checked ([`gather.qnt`](../../formal/quint/gather.qnt)) |
-| a revived worker awaits the name its recorded state implies | Await-Park, Resume | model-checked ([`govern_park.qnt`](../../formal/quint/govern_park.qnt), `awaitingMatchesPass`) |
+| a ledger row once written stays, an append answers the row on record or is refused, and neither bookkeeper is a function of the other | Ledger-Append, Ledger-Held, Ledger-Refuse | proved ([`Ledger.lean`](../../formal/lean/Effective/Ledger.lean)); the trigger tested on both engines |
+| a gather's barrier runs each effect once across parks, refusals and retries, joins only whole rounds, delivers refusals whole, never deadlocks, and terminates under fairness | Gather | model-checked ([`gather.qnt`](../../formal/quint/gather.qnt)) |
+| a gate's ruling is read back by its name on replay: each grant counted at most once, an approval settling its own op, no ruling stranded | Await-Park, Resume | model-checked ([`govern_park.qnt`](../../formal/quint/govern_park.qnt)) |
 | accrual across branches is schedule-independent | Gather, with a meter | proved ([`Budget.lean`](../../formal/lean/Effective/Budget.lean)) |
 | a recorded result is never re-executed | Crash, Resume | tested by a crash at every op on both engines ([`tests/test_replay_crash.py`](../../tests/test_replay_crash.py), [`tests/test_shape_conformance.py`](../../tests/test_shape_conformance.py)) |
 | the handlers agree up to the quotient | the refinement above | tested by one conformance suite on both engines ([`tests/_conformance.py`](../../tests/_conformance.py)); the multiset half is pinned for the ledger, the precedence half for checkpoints only |

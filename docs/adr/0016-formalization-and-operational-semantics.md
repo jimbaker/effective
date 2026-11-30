@@ -5,8 +5,7 @@
   `Ledger`, plus `Budget`, `EnforceMeasured`, `Govern`, `Decide` for later decisions), the Quint
   models `formal/quint/` (`effective`, `gather`, `budget_confluence`, `govern_park`, `race`), the
   gates `just formal` and `just formal-verify` (the registered list is
-  [`scripts/formal_checks.sh`](../../scripts/formal_checks.sh)). Open: the composed gather-by-scope key lemma (L1.9), and gather
-  determinism in Lean.
+  [`scripts/formal_checks.sh`](../../scripts/formal_checks.sh)). Open: gather determinism in Lean.
 - **Math:** MathJax `$…$` and `$$…$$`.
 
 ## Context
@@ -36,11 +35,11 @@ Formalization is a partition across three tools. Each owns a different kind of o
 | tier | method | owns |
 |---|---|---|
 | Lean | algebra by induction | key injectivity, ledger monotonicity, step determinism: facts over infinite domains a checker cannot enumerate |
-| Quint (Apalache, TLC) | model checking the reachable state space | interleavings, suspend-in-gather totality, liveness under fairness: reachability and temporal properties a prover has no good handle on |
+| Quint (Apalache, TLC) | model checking the reachable state space | interleavings, a gather's barrier, liveness under fairness: reachability and temporal properties a prover has no good handle on |
 | parameterized tests | sampling the correspondence boundary | serialization injectivity, cross-process determinism, cross-backend conformance: the assumptions the proofs ride on, exercised against the real code |
 
-The pure lemmas are what make the mechanical search tractable. `key_injective` lets Quint assume
-disjoint namespaces (`gather.qnt` imports it as `assume L15_gatherNamingInjective`) instead of
+The pure lemmas are what make the mechanical search tractable. `walk_nodup` lets Quint assume
+disjoint namespaces (`gather.qnt` imports it as `assume Keys_walkNodup`) instead of
 re-deriving them per state, and determinism lets it use a deterministic action instead of racing
 guards. Against an exponential state space, the reduction is what makes the check possible at all.
 The tiers form a partition: Lean hands Quint a precondition that shrinks an independent search,
@@ -160,7 +159,7 @@ makes the rule deterministic and replay-stable. The disjoint union $\biguplus_i 
 well-defined only if the per-branch checkpoint domains are disjoint, across siblings and across
 gathers $g\neq g'$. That side condition is the injectivity invariant I1. A prefix lacking the $g$
 component ($p_i = \texttt{gather:}i$) violates it: a different gather's $\textsf{Step-Replay}$ fires
-on a stale checkpoint, which is the collision `keyBad` reproduces in `Keys.lean`. In the runtime,
+on a stale checkpoint, which is the collision `dropOrdinal` reproduces in `Keys.lean`. In the runtime,
 $g$ is the gather ordinal of the handler's thread of control (`FramePosition.next_gather` in
 [`src/effective/keys/frame.py`](../../src/effective/keys/frame.py)), stable across crash-resume because the workflow yields gathers in
 deterministic order.
@@ -195,32 +194,33 @@ deterministic normal form) split by which ambiguity it fights.
 **Key axis: factor the naming map.** Write the runtime name as the composite
 
 $$
-\mathsf{name}\;=\;\mathsf{serialize}\circ\mathsf{key},
+\mathsf{name}\;=\;\mathsf{serialize}\circ\mathsf{place},
 \qquad
-\mathsf{key}:\mathsf{Key}\to\mathbb{N}^{*}\ \text{(the frame path)},
+\mathsf{place}:\text{a run's ops}\to\mathsf{Key}\ \text{(frames, identity, occurrence)},
 \qquad
-\mathsf{serialize}:\mathbb{N}^{*}\to\Sigma^{*}\ (\texttt{gather:}g\texttt{,}i\texttt{;}\dots).
+\mathsf{serialize}:\mathsf{Key}\to\Sigma^{*}\ (\texttt{gather:}g\texttt{,}i\texttt{;}\dots).
 $$
 
 Injectivity of $\mathsf{name}$ needs both factors injective:
 
 $$
-\underbrace{\mathsf{key}(x)=\mathsf{key}(y)\Rightarrow x=y}_{\textbf{Lean: }\texttt{key\_injective}\ (\text{L1.3})}
+\underbrace{\mathsf{place}(x)=\mathsf{place}(y)\Rightarrow x=y}_{\textbf{Lean: }\texttt{walk\_nodup}\ (\text{L1.3})}
 \qquad\wedge\qquad
 \underbrace{\mathsf{serialize}(u)=\mathsf{serialize}(v)\Rightarrow u=v}_{\textbf{(A-serialize): discharged in code}}
 \qquad\Longrightarrow\qquad
 \mathsf{name}\ \text{injective.}
 $$
 
-Lean discharges the left conjunct by list induction over the frame path. The right conjunct is
+Lean discharges the left conjunct for the walk it models: the keys one walk places are pairwise
+distinct, by mutual structural induction over the workflow tree. The right conjunct is
 discharged in the codebase two ways.
 
 | agency | how |
 |---|---|
-| construction | `compose_key` ([`src/effective/keys/processor.py`](../../src/effective/keys/processor.py)) is the single op-key producer, and the key it composes is parsed by a grammar ([`src/effective/keys/grammar.py`](../../src/effective/keys/grammar.py)): a value reaching a hole must be a well-formed atom, and an atom may not contain a separator, so delimiter-bearing values are refused and arity is countable from the bytes. Every key opens with its own arm term (`step;…`, `ledger;…`), so the arms' regions are disjoint by construction. `op_key` of a `Gather` raises, so a gather has no aliasable content key and its leaves take only the positional `gather:{g},{i};` frame, which is $\mathsf{key}$'s frame order serialized |
+| construction | `compose_key` ([`src/effective/keys/processor.py`](../../src/effective/keys/processor.py)) is the single op-key producer, and the key it composes is parsed by a grammar ([`src/effective/keys/grammar.py`](../../src/effective/keys/grammar.py)): a value reaching a hole must be a well-formed atom, and an atom may not contain a separator, so delimiter-bearing values are refused and arity is countable from the bytes. Every key opens with its own arm term (`step;…`, `ledger;…`), so the arms' regions are disjoint by construction. `op_key` of a `Gather` raises, so a gather has no aliasable content key and its leaves take only the positional `gather:{g},{i};` frame, in the frame order $\mathsf{place}$ assigns |
 | sampling | [`tests/test_op_key_injectivity.py`](../../tests/test_op_key_injectivity.py) (injectivity across arms, the adjacent-interpolation refusal, `op_key(Gather)` raising, round-trip over every registered shape), [`tests/test_gather.py::test_two_same_arity_gathers_get_distinct_positional_keys`](../../tests/test_gather.py), and [`tests/test_conformance.py::test_durable_gather_keys_distinct_across_two_same_shaped_gathers`](../../tests/test_conformance.py) on both engines |
 
-The aliasing (A-serialize) forecloses is the string-layer sibling of `keyBad`, `Scopes.lean`'s
+The aliasing (A-serialize) forecloses is the string-layer sibling of `dropOrdinal`, `Scopes.lean`'s
 `flattenBad` foil: a delimiter-free interpolation admits $(\texttt{a},\texttt{12})$ against
 $(\texttt{a1},\texttt{2})$. A separator bug in the gather or arm-term rendering would still pass
 the Lean gate, and is caught by the grammar's refusal and by the pin grid. Leaving it out of Lean
@@ -293,12 +293,12 @@ $j$ by example.
 
 | inv | formal node | state |
 |---|---|---|
-| **I1 injectivity** | Lean `keyBad_not_injective` (the regression), `key_injective`, `branch_disjoint`, `gather_naming_injective` (L1.5, imported by Quint); `flatten_injective_on` (L1.8) | discharged for the encoding: the string tier is (A-serialize), held by construction and the grid. L1.9, the composed gather-by-scope frame, is open in Lean; the runtime composite is covered by tests. That two positions take two keys is the walks' numbering, which the models assume (Quint supplies distinct identities) and [`tests/test_occurrences.py`](../../tests/test_occurrences.py) tests on every walk |
-| **I2 totality** | Quint `gather.qnt` `total` and `noDeadlock`; the `handlerFixed=false` tooth reproduces suspend-in-gather | await and sleep in a gather are transitions on a peek-capable context and a loud `NotImplementedError` on one without |
-| **I3 liveness** | Quint `gather.qnt` `liveness` (TLC, fairness implies termination, non-vacuity guarded by `nonVacuityWitness`) | partial: checks the suspend-in-gather instance. Expired-lease reclaim on Absurd is pinned by [`tests/test_absurd_lease_reclaim.py`](../../tests/test_absurd_lease_reclaim.py) and has no formal node |
+| **I1 injectivity** | Lean `walk_nodup` (L1.3, imported by Quint), with its regressions; `flatten_injective_on` (L1.8) | discharged: `walk_nodup` proves the walks' numbering gives two positions two keys, gathers, races and scopes composed, and [`tests/test_key_walk_conformance.py`](../../tests/test_key_walk_conformance.py) holds the code's walks to it; the string tier is (A-serialize), held by construction and the grid |
+| **I2 totality** | Quint `gather.qnt` `noDeadlock`, with the tooth `parkByName = false` | an unbounded await in a branch needs a context with `peek_event` and raises `NotImplementedError` on one without; a branch sleep reads the engine's clock and parks when its time is ahead. `gather.qnt` checks the unbounded await |
+| **I3 liveness** | Quint `gather.qnt` `liveness` (TLC, fairness implies termination, non-vacuity guarded by `nonVacuityWitness`) | partial: checks a gather round's parks, refusals, wake race and one failed step. Expired-lease reclaim on Absurd is pinned by [`tests/test_absurd_lease_reclaim.py`](../../tests/test_absurd_lease_reclaim.py) and has no formal node |
 | **I4 termination of observers** | none | out of scope: no op carries an observer; watching a run is telemetry |
-| **I5 two bookkeepers** | Lean `ledger_monotone`, `ledger_idem`, `advance_nodup`, `L_not_function_of_C`, `C_not_function_of_L`; Quint `effective.qnt` `ledgerNodup` | partial by design: non-derivability is the modest direction; the architectural seal (the append-only trigger) is held by tests |
-| **I6 determinism** | Lean `step_deterministic` (for a fixed oracle ω), `replay_stable`; Quint assumes it (`assume T2_determinism`) | partial: covers step, await and ledger; gather determinism is not modeled in `Step.lean`, and the index-ordered join is pinned by [`tests/test_gather.py`](../../tests/test_gather.py) |
+| **I5 two bookkeepers** | Lean `rows_stay`, `answers_stay`, `retry_answers_the_written_row`, `never_refused`, over the stores' table held by `LedgerVectors.lean`'s vectors | partial by design: the architectural seal (the append-only trigger) is held by tests |
+| **I6 determinism** | Lean `step_deterministic` (for a fixed oracle ω), `replay_stable`; Quint assumes it (`assume T2_determinism`) | partial: covers step, await, ledger append and read; gather determinism is not modeled in `Step.lean`, and the index-ordered join is pinned by [`tests/test_gather.py`](../../tests/test_gather.py) |
 
 ## Consequences
 
@@ -313,7 +313,6 @@ Accepted risk and open edges:
 | item | standing |
 |---|---|
 | a separator bug in the gather or arm-term rendering | passes the Lean gate; caught by the grammar's refusal and the pin grid. Proving it in Lean is the regress D2 declines |
-| L1.9, the composed gather-by-scope stack as one `Key` frame kind | open |
 | I3's lease-reclaim instance | a pytest on Absurd, no formal node |
 | gather determinism | argued in code and pinned by tests, no Lean node |
 

@@ -11,19 +11,23 @@ encodes: a record's fields sorted by key at every depth, a list in its order, an
 reference as a one-field object under the key `$secret`. This file models that encoding over a
 recursive value type and proves what it keeps and what it forgets.
 
-| property                                                   | theorem                            |
-|------------------------------------------------------------|------------------------------------|
-| a record's field order never reaches the encoding          | `tag_record_perm`                  |
-| a record or list whose parts encode alike encodes alike    | `tag_record_congr`, `tag_list_congr` |
-| so reordering fields at any depth, keys distinct in each record, leaves the encoding | `tag_record_perm`, `tag_record_congr` and `tag_list_congr`, composed |
-| a list's order reaches the encoding                        | `tag_list_order_kept`              |
-| no record with segment keys encodes as a secret reference  | `tag_record_ne_secret`             |
-| two secret references encode alike only when they are one  | `tag_secret_inj`                   |
+| property                                                                             | theorem                                                               |
+|--------------------------------------------------------------------------------------|-----------------------------------------------------------------------|
+| a record's field order never reaches the encoding                                    | `tag_record_perm`                                                     |
+| a record or list whose parts encode alike encodes alike                              | `tag_record_congr`, `tag_list_congr`                                  |
+| so reordering fields at any depth, keys distinct in each record, leaves the encoding | `tag_record_perm`, `tag_record_congr`, and `tag_list_congr`, composed |
+| a list's order reaches the encoding                                                  | `tag_list_order_kept`                                                 |
+| no record with segment keys encodes as a secret reference                            | `tag_record_ne_secret`                                                |
+| two secret references encode alike only when they are the same reference             | `tag_secret_inj`                                                      |
+| two values that encode alike are the same value, up to their records' field order    | `tag_inj`                                                             |
 
 A record's keys are segments, as `effective.config.combinator` requires of every record key: an
-ASCII lower-case letter, then ASCII lower-case letters, digits and single underscores. `$secret`
+ASCII lower-case letter, then ASCII lowercase letters, digits, and single underscores. `$secret`
 is not one, which is why no record can spell the tag. Python's floats are left out; they are
-atoms as `int` is, and every theorem here treats atoms alike.
+atoms as `int` is, and every theorem here treats atoms alike. A Lean `String` is Unicode text, where
+a Python `str` can also hold surrogates; a config holds two of them as the one character they encode,
+since the text spells them alike. That the text
+`json.dumps` writes tells two canonical forms apart is assumed.
 -/
 
 namespace Effective.Config
@@ -153,6 +157,97 @@ theorem tag_secret_inj {s n p s' n' p' : String} :
     true_and]
   tauto
 
+/-! ## The canonical form tells values apart
+
+`union` compares two bound values by their canonical forms, where `Config.lean` compares the
+values. The two agree up to the order of a record's fields: `tag` is injective on values whose
+record keys are segments, once each record's fields are sorted. -/
+
+/-- A value with every record's fields sorted by key. -/
+def canon : Value → Value
+  | .list xs => .list (xs.map canon)
+  | .record kvs => .record (sortKeys (kvs.map fun kv => (kv.1, canon kv.2)))
+  | v => v
+decreasing_by
+  all_goals first
+    | decreasing_tactic
+    | (rename_i h; have := List.sizeOf_lt_of_mem h; cases kv; simp_all; omega)
+
+/-- Every key of every record the value holds is a segment. -/
+inductive Keyed : Value → Prop
+  | null : Keyed .null
+  | bool b : Keyed (.bool b)
+  | int n : Keyed (.int n)
+  | str s : Keyed (.str s)
+  | list {xs} : (∀ x ∈ xs, Keyed x) → Keyed (.list xs)
+  | record {kvs : List (String × Value)} : (∀ kv ∈ kvs, segmentOk kv.1 = true) →
+      (∀ kv ∈ kvs, Keyed kv.2) → Keyed (.record kvs)
+  | secret s n p : Keyed (.secret s n p)
+
+/-- The value a canonical form spells. -/
+def untag : Json → Value
+  | .null => .null
+  | .bool b => .bool b
+  | .int n => .int n
+  | .str s => .str s
+  | .arr xs => .list (xs.map untag)
+  | .obj [("$secret", .obj [("name", .str n), ("purpose", .str p), ("scope", .str s)])] =>
+    .secret s n p
+  | .obj kvs => .record (kvs.map fun kv => (kv.1, untag kv.2))
+decreasing_by
+  all_goals first
+    | decreasing_tactic
+    | (rename_i h; have := List.sizeOf_lt_of_mem h; cases kv; simp_all; omega)
+
+/-- Sorting by key and mapping the values commute. -/
+theorem sortKeys_map {α β : Type} (f : α → β) (kvs : List (String × α)) :
+    sortKeys (kvs.map fun kv => (kv.1, f kv.2)) = (sortKeys kvs).map fun kv => (kv.1, f kv.2) := by
+  unfold sortKeys
+  exact (List.map_insertionSort _ _ _ _ (by simp)).symm
+
+theorem untag_obj {kvs : List (String × Json)} (h : "$secret" ∉ kvs.map Prod.fst) :
+    untag (.obj kvs) = .record (kvs.map fun kv => (kv.1, untag kv.2)) := by
+  rw [untag]
+  rintro n p s rfl; simp at h
+
+theorem untag_tag {v : Value} (hv : Keyed v) : untag (tag v) = canon v := by
+  induction hv with
+  | null => simp [tag, untag, canon]
+  | bool b => simp [tag, untag, canon]
+  | int n => simp [tag, untag, canon]
+  | str s => simp [tag, untag, canon]
+  | secret s n p => simp [tag, untag, canon]
+  | list _ ih =>
+    rw [tag_list, untag, canon]
+    simpa using ih
+  | @record kvs keys _ ih =>
+    have none : "$secret" ∉ (sortKeys (kvs.map fun kv => (kv.1, tag kv.2))).map Prod.fst := by
+      intro mem
+      have := ((List.perm_insertionSort _ _).map Prod.fst).mem_iff.1 mem
+      simp only [List.map_map, List.mem_map, Function.comp_apply] at this
+      obtain ⟨kv, hkv, heq⟩ := this
+      have bad := keys kv hkv
+      rw [heq, segmentOk_secret_tag] at bad
+      cases bad
+    rw [tag_record, untag_obj none, ← sortKeys_map, List.map_map, canon]
+    congr 2
+    simp only [Function.comp_def, List.map_inj_left]
+    simpa using ih
+
+/-- **Values that encode alike are the same value**, up to the order of their records' fields. -/
+theorem tag_inj {v w : Value} (hv : Keyed v) (hw : Keyed w) (h : tag v = tag w) :
+    canon v = canon w := by
+  rw [← untag_tag hv, ← untag_tag hw, h]
+
+/-- Without the tag a secret reference and a record of its fields would encode alike. -/
+def tagBare : Value → Json
+  | .secret s n p => .obj [("name", .str n), ("purpose", .str p), ("scope", .str s)]
+  | v => tag v
+
+theorem tagBare_collides : tagBare (.secret "s" "n" "p") =
+    tagBare (.record [("name", .str "n"), ("purpose", .str "p"), ("scope", .str "s")]) := by
+  simp [tagBare, tag, sortKeys]
+
 #print axioms sortKeys_perm
 #print axioms tag_record_perm
 #print axioms tag_record_congr
@@ -160,5 +255,8 @@ theorem tag_secret_inj {s n p s' n' p' : String} :
 #print axioms tag_list_order_kept
 #print axioms tag_record_ne_secret
 #print axioms tag_secret_inj
+#print axioms untag_tag
+#print axioms tag_inj
+#print axioms tagBare_collides
 
 end Effective.Config

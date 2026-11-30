@@ -30,4 +30,5 @@ benches/
 # Formal toolchain output
 formal/lean/.lake/
 formal/quint/_apalache-out/
+formal/.timings.tsv
 infra/formal/node_modules/

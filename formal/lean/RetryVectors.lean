@@ -1,4 +1,5 @@
 import Effective.Retry
+import Vectors.Json
 
 /-!
 Emit `Effective.Retry.conformanceVectors` as JSON: every attempt against every failure of one or
@@ -11,14 +12,7 @@ two leaves, with the leaf `failingLeaf` fails the task of.
 -/
 
 open Effective.Retry
-
-def q : String := "\""
-
-def kv (k v : String) : String := q ++ k ++ q ++ ": " ++ v
-
-def obj (fields : List String) : String := "{" ++ String.intercalate ", " fields ++ "}"
-
-def flag (b : Bool) : String := if b then "true" else "false"
+open Vectors.Json
 
 def leafJson (l : Leaf) : String :=
   obj [kv "typed" (flag l.typed), kv "rederived" (flag l.rederived),
@@ -26,8 +20,8 @@ def leafJson (l : Leaf) : String :=
 
 def rowJson (v : Attempt × List Leaf × Option Nat) : String :=
   "  " ++ obj [kv "delayed" (flag v.1.delayed), kv "final" (flag v.1.final),
-    kv "leaves" ("[" ++ String.intercalate ", " (v.2.1.map leafJson) ++ "]"),
+    kv "leaves" (arr (v.2.1.map leafJson)),
     kv "fails_of" (match v.2.2 with | some i => toString i | none => "null")]
 
 def main : IO Unit :=
-  IO.println ("[\n" ++ String.intercalate ",\n" (conformanceVectors.map rowJson) ++ "\n]")
+  IO.println (rows (conformanceVectors.map rowJson))

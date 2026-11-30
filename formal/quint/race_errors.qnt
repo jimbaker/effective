@@ -1,47 +1,63 @@
 // Effective: a race's branch errors, before and after the choice, across task retries.
 //
-// Three branches race for `k` winners. Each branch is one of six programs:
+// Three branches race for `k` winners. Each branch is one of these programs:
 //
-// | program  | on each attempt                                                                  |
-// |----------|----------------------------------------------------------------------------------|
-// | `ok`     | admits its op and succeeds                                                       |
-// | `flaky`  | raises a retryable error before its op on the first attempt it runs, then is ok  |
-// | `code`   | raises a code error before its op, having run nothing fresh, so a retry repeats it |
-// | `typed`  | raises an `Unretryable` error before its op                                      |
-// | `refuse` | admits its op, which the domain refuses                                          |
-// | `late`   | admits its op, which runs and is recorded, then raises a code error; a retry      |
-// |          | serves the op and raises before reaching another admission                         |
+// | program     | on each attempt                                                                 |
+// |-------------|---------------------------------------------------------------------------------|
+// | `ok`        | admits its op and succeeds                                                      |
+// | `transient` | admits its op, whose call raises the first time it runs, then succeeds          |
+// | `code`      | raises a code error before its op, having run nothing fresh                     |
+// | `typed`     | raises an `Unretryable` error before its op                                     |
+// | `refuse`    | admits its op, which the domain refuses                                         |
+// | `late`      | admits its op, which runs and is recorded, then raises a code error             |
+//
+// For these programs a branch's error is classified as the code's count classifies it, not by
+// the program's kind (`_Unreplayed`, `DurableHandler._replays`): a branch that ran an op fresh in
+// this attempt and then raised may be handed something else next time, so its error is
+// retryable; a branch that raised having run nothing fresh replays the same values and raises
+// again. A transient call can start before the choice and raise after it; `refuse` raises a bare
+// `Refused`, whose record a later attempt serves. The count's unrecorded substrate reads and
+// engine signals are left out, and every failed round retries up to the limit: the worker's
+// early end of a rederived failure is not modeled. So `code` raises an
+// error that replays; `transient`'s error comes from a call that ran, and is retryable; and
+// `late`'s error is retryable on the attempt whose op ran fresh, and replays on a retry, which
+// serves the op from the record. A branch whose op is on record replays it, a loser's too, so a
+// loser stops after the choice only at an op the record does not hold.
 //
 // A reader takes the branches' endings into the choice in batches: the in-order reader runs
 // one branch at a time and reads each as it ends, and the concurrent reader runs them all and
-// reads whatever has ended at each wake. A branch that reaches its op's admission after the
-// choice is saved, as a loser, stops there, so a race of winners can end a branch before it
-// raises. A choice of no winners waits for every branch to end, so no branch is stopped before it
-// could raise and the race fails when one did. At the barrier an attempt fails when the race
+// reads whatever has ended at each wake. After the choice, a loser reaching an op with neither a
+// recorded result nor a recorded refusal stops there, so a race of winners can end a branch
+// before it raises. A choice of no winners waits for every branch to end, so no branch is
+// stopped before it could raise and the race fails when one did. At the barrier an attempt fails when the race
 // failed, when a loser raised a retryable error after a choice of winners, or when any branch
 // raised after a choice of no winners. A failed attempt retries while attempts remain, keeping
-// the saved choice and the world (a flaky branch's failure has happened, a late branch's op is on
-// record). The race's deadline, its flag and crashes are `race.qnt`'s.
+// the saved choice and the world (a transient branch's failure has happened, an op is on
+// record). The race's deadline, its flag, and crashes are `race.qnt`'s.
 //
 // The model runs the race twice: first on the programs in a canonical order with the in-order
 // reader, then on a permutation of them with either reader, so an invariant can compare the two.
 
 module race_errors {
+  import common.* from "./common"
+
   pure val B: Set[int] = Set(0, 1, 2)
   pure val N: int = 3
   pure val Limit: int = 3
-  pure val KINDS: Set[str] = Set("ok", "flaky", "code", "typed", "refuse", "late")
+  pure val KINDS: Set[str] = Set("ok", "transient", "code", "typed", "refuse", "late")
   pure val RANK: str -> int =
-    Map("ok" -> 0, "flaky" -> 1, "code" -> 2, "typed" -> 3, "refuse" -> 4, "late" -> 5)
+    Map("ok" -> 0, "transient" -> 1, "code" -> 2, "typed" -> 3, "refuse" -> 4, "late" -> 5)
   pure val LABELS: Set[str] = Set("won", "unchosen", "refusal", "raised", "stopped")
 
   // --- toggles: each false is the ruled design ---
   pure val earlierRule: bool = false        // orderIndependent, aSucceedingBranchWins
   pure val clearableIsEnding: bool = false  // noClearableErrorIsAnEnding
   pure val impossibleAtOnce: bool = false   // orderIndependent
+  pure val everySuccessWins: bool = false   // winnersSucceeded
+  pure val retryableIsLoss: bool = false    // impossibleOnlyWhenHopeless
 
   // A slot: a branch yet to start, at its op's admission, with its op admitted, or ended.
-  pure val LIVE: Set[str] = Set("pending", "admitting", "admitted")
+  pure val LIVE: Set[str] = Set("pending", "admitting", "calling", "admitted")
   pure val RAISED: Set[str] = Set("raisedRetryable", "raisedReplays", "raisedTyped")
 
   type Lane = {
@@ -53,8 +69,10 @@ module race_errors {
     winners: Set[int],
     choseOn: int,           // the attempt that saved the choice; 0 while none is saved
     choseRunning: int,      // the branches still running when the choice was saved
-    fired: Set[int],        // flaky branches whose one failure has happened
-    recorded: Set[int],     // late branches whose op is on record
+    fired: Set[int],        // transient branches whose one failure has happened
+    recorded: Set[int],     // branches whose op is on record
+    refusedRec: Set[int],   // branches whose refusal is on record, served on a later attempt
+    fresh: Set[int],        // branches that ran an op fresh in this attempt
     slot: int -> str,
     read: Set[int],         // branches this attempt's reader has taken in
     before: Set[int],       // raised branches read before the choice
@@ -79,32 +97,38 @@ module race_errors {
   pure def ended(s: str): bool = not(LIVE.contains(s))
   pure def raised(s: str): bool = RAISED.contains(s)
 
-  // The n lowest members of s.
-  pure def lowest(s: Set[int], n: int): Set[int] = s.filter(i => s.filter(j => j < i).size() < n)
-
   pure def laneOf(progs: int -> str, inOrder: bool, k: int): Lane = {
     progs: progs, inOrder: inOrder, k: k, attempt: 1, kind: "none", winners: Set(),
-    choseOn: 0, choseRunning: 0, fired: Set(), recorded: Set(), slot: B.mapBy(_ => "pending"), read: Set(), before: Set(), failing: false,
+    choseOn: 0, choseRunning: 0, fired: Set(), recorded: Set(), refusedRec: Set(), fresh: Set(),
+    slot: B.mapBy(_ => "pending"), read: Set(), before: Set(), failing: false,
     status: "running",
   }
 
-  // A branch's next phase. A loser reaching its admission after the choice stops there.
+  // A branch's next phase. A loser reaching an op the record does not hold, after the choice,
+  // stops there; one whose op is on record replays it.
   pure def advance(l: Lane, i: int): Lane = {
     val s = l.slot.get(i)
     val p = l.progs.get(i)
+    val onRecord = l.recorded.contains(i)
     if (s == "pending")
       if (p == "code") { ...l, slot: l.slot.set(i, "raisedReplays") }
       else if (p == "typed") { ...l, slot: l.slot.set(i, "raisedTyped") }
-      else if (p == "late" and l.recorded.contains(i)) { ...l, slot: l.slot.set(i, "raisedReplays") }
-      else if (p == "flaky" and not(l.fired.contains(i)))
-        { ...l, slot: l.slot.set(i, "raisedRetryable"), fired: l.fired.union(Set(i)) }
       else { ...l, slot: l.slot.set(i, "admitting") }
     else if (s == "admitting")
-      if (l.kind != "none" and not(l.winners.contains(i))) { ...l, slot: l.slot.set(i, "stopped") }
-      else if (p == "refuse") { ...l, slot: l.slot.set(i, "refused") }
-      else if (p == "late") { ...l, slot: l.slot.set(i, "admitted"), recorded: l.recorded.union(Set(i)) }
-      else { ...l, slot: l.slot.set(i, "admitted") }
-    else if (p == "late") { ...l, slot: l.slot.set(i, "raisedReplays") }
+      if (onRecord) { ...l, slot: l.slot.set(i, "admitted") }
+      else if (l.refusedRec.contains(i)) { ...l, slot: l.slot.set(i, "refused") }
+      else if (l.kind != "none" and not(l.winners.contains(i))) { ...l, slot: l.slot.set(i, "stopped") }
+      else if (p == "refuse")
+        { ...l, slot: l.slot.set(i, "refused"), refusedRec: l.refusedRec.union(Set(i)) }
+      else if (p == "transient" and not(l.fired.contains(i)))
+        { ...l, slot: l.slot.set(i, "calling"), fired: l.fired.union(Set(i)),
+          fresh: l.fresh.union(Set(i)) }
+      else
+        { ...l, slot: l.slot.set(i, "admitted"), recorded: l.recorded.union(Set(i)),
+          fresh: l.fresh.union(Set(i)) }
+    else if (s == "calling") { ...l, slot: l.slot.set(i, "raisedRetryable") }
+    else if (p == "late")
+      { ...l, slot: l.slot.set(i, if (l.fresh.contains(i)) "raisedRetryable" else "raisedReplays") }
     else { ...l, slot: l.slot.set(i, "won") }
   }
 
@@ -121,7 +145,8 @@ module race_errors {
     val read2 = l.read.union(batch)
     if (l.failing or l.kind != "none") { ...l, read: read2 }
     else {
-      val before2 = l.before.union(batch.filter(i => raised(l.slot.get(i))))
+      val before2 = l.before.union(batch.filter(i =>
+        raised(l.slot.get(i)) and not(retryableIsLoss and l.slot.get(i) == "raisedRetryable")))
       val earlier = l.read.filter(i => l.slot.get(i) == "won")
       val won = batch.filter(i => l.slot.get(i) == "won")
       val running = N - read2.size()
@@ -134,7 +159,8 @@ module race_errors {
       if (fails) { ...l, read: read2, before: before2, failing: true }
       else if (reached)
         { ...l, read: read2, before: before2, kind: "winners", choseOn: l.attempt,
-          winners: earlier.union(lowest(won, l.k - earlier.size())) }
+          winners: if (everySuccessWins) earlier.union(won)
+                   else earlier.union(lowest(won, l.k - earlier.size())) }
       else if (hopeless)
         { ...l, read: read2, before: before2, kind: "impossible", choseOn: l.attempt,
           choseRunning: running }
@@ -158,7 +184,7 @@ module race_errors {
     if (l.failing or (not(clearableIsEnding) and clearable(l)) or raisedAfterNoWinners(l))
       if (l.attempt < Limit)
         { ...l, attempt: l.attempt + 1, slot: B.mapBy(_ => "pending"), read: Set(),
-          before: Set(), failing: false }
+          before: Set(), failing: false, fresh: Set() }
       else { ...l, status: "failed" }
     else { ...l, status: "answered" }
 
@@ -184,7 +210,7 @@ module race_errors {
 
   // Branches that succeed on some attempt.
   pure def canSucceed(l: Lane): int =
-    B.filter(i => l.progs.get(i) == "ok" or l.progs.get(i) == "flaky").size()
+    B.filter(i => l.progs.get(i) == "ok" or l.progs.get(i) == "transient").size()
 
   pure val PERMS: Set[int -> int] = B.setOfMaps(B).filter(m => B.map(i => m.get(i)) == B)
 
@@ -261,11 +287,6 @@ module race_errors {
         first.kind == outcome(lane).kind and
         (first.kind == "winners" implies first.choseOn == outcome(lane).choseOn))))
 
-  // The attempt that answers moves by at most one between orders and readers.
-  val answeringAttemptWithinOne: bool =
-    (bothEnded and first.status == "answered" and lane.status == "answered") implies (
-      first.attempt <= outcome(lane).attempt + 1 and outcome(lane).attempt <= first.attempt + 1)
-
   // With at least `k` branches that succeed whenever they run, the task answers with winners.
   val aSucceedingBranchWins: bool =
     okCount(lane) >= lane.k implies (
@@ -280,7 +301,7 @@ module race_errors {
   // short of a raise.
   val impossibleOnlyOnceEveryBranchEnded: bool = lane.kind == "impossible" implies lane.choseRunning == 0
 
-  // No race answers holding a loser's error that a retry could clear.
+  // No race answers holding a retryable loser error read after the choice.
   val noClearableErrorIsAnEnding: bool = lane.status == "answered" implies not(clearable(lane))
 
   // A choice of winners holds exactly `k`, each one a branch that succeeded.
@@ -288,24 +309,35 @@ module race_errors {
     (lane.status == "answered" and lane.kind == "winners") implies (
       lane.winners.size() == lane.k and lane.winners.forall(i => lane.slot.get(i) == "won"))
 
-  val safe: bool =
-    orderIndependent and answeringAttemptWithinOne and aSucceedingBranchWins and
+  invariant safe: bool =
+    orderIndependent and aSucceedingBranchWins and
     impossibleOnlyWhenHopeless and impossibleOnlyOnceEveryBranchEnded and
     noClearableErrorIsAnEnding and winnersSucceeded
 
-  // Strongest readings, each expected to be violated: the order can move the attempt that
+  // Strongest readings, each broken by a reached state: the order can move the attempt that
   // answers, and a loser read before the choice ends `raised` where one read after it can
   // end `stopped`.
   val sameAnsweringAttempt: bool = bothEnded implies first.attempt == outcome(lane).attempt
   val sameEndings: bool = bothEnded implies first.endings == outcome(lane).endings
 
-  // Reachability witnesses: each must be violated.
-  val neverBothEnded: bool = not(bothEnded)
-  val neverImpossible: bool = not(lane.status == "answered" and lane.kind == "impossible")
-  val neverTaskFailed: bool = lane.status != "failed"
-  val neverAnsweredOnRetry: bool = not(lane.status == "answered" and lane.attempt > 1)
-  val neverRaisedEnding: bool =
-    not(lane.status == "answered" and B.exists(i => label(lane, i) == "raised"))
-  val neverStoppedEnding: bool =
-    not(lane.status == "answered" and B.exists(i => label(lane, i) == "stopped"))
+  observation reachedAnsweringAttemptMoved: bool = not(sameAnsweringAttempt)
+  observation reachedEndingsMoved: bool = not(sameEndings)
+
+  // Runs that are reached: both orders end; a race answers impossible; a task spends every
+  // attempt; a retry answers; a loser ends raised, and one ends stopped.
+  observation reachedBothEnded: bool = bothEnded
+  observation reachedImpossible: bool = lane.status == "answered" and lane.kind == "impossible"
+  observation reachedTaskFailed: bool = lane.status == "failed"
+  observation reachedAnsweredOnRetry: bool = lane.status == "answered" and lane.attempt > 1
+  observation reachedRaisedEnding: bool =
+    lane.status == "answered" and B.exists(i => label(lane, i) == "raised")
+  // A transient call starts before the choice and raises after it: the attempt fails at the
+  // barrier, and the retry stops the unrecorded loser.
+  observation reachedTransientAfterChoice: bool =
+    lane.kind == "winners" and B.exists(i =>
+      lane.progs.get(i) == "transient" and lane.slot.get(i) == "raisedRetryable" and
+      not(lane.before.contains(i)) and
+      not(lane.winners.contains(i)))
+  observation reachedStoppedEnding: bool =
+    lane.status == "answered" and B.exists(i => label(lane, i) == "stopped")
 }

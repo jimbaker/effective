@@ -5,9 +5,9 @@
 `formal/lean/ConfigVectors.lean` evaluates that model on finite configs into
 `formal/config_vectors.json`. Each row is an operation (`both`, the Lean model's name for Python's
 `union`, over its parts, `over` with its updates in turn, `within`, the canonical form, a record's
-key orders, a nested value's field orders) and the outcome the model gives: the composed config,
-with each name's schema, value and history, or every name that refuses and why. `just
-formal-vectors-check` shows the file is what the model emits now.
+key orders, a nested value's field orders, two values bound to one name) and the outcome the model
+gives: the composed config, with each name's schema, value, and history, or every name that refuses
+and why. `just formal-vectors-check` shows the file is what the model emits now.
 
 Where several names refuse at once, Python raises the first it meets, so a row accepts any refusal
 the model lists for the type raised, except `Undeclared`, which `over` raises before anything else
@@ -198,6 +198,19 @@ def _hashed_as_written(canonical: Any) -> str:
 def test_a_value_reaches_the_digest_as_the_model_encodes_it(row: dict[str, Any]):
     expected = _hashed_as_written(row["canonical"])
     assert {digest(given("r", _value(order))) for order in row["orders"]} == {expected}
+
+
+@pytest.mark.parametrize("row", _rows("join"))
+def test_union_joins_the_values_the_model_encodes_alike(row: dict[str, Any]):
+    left, right = (given("r", _value(row[side])) for side in ("left", "right"))
+    if row["joins"]:
+        assert union(left, right) == union(right, left) == left
+        assert digest(left) == digest(right)
+        return
+    for parts in ((left, right), (right, left)):
+        with pytest.raises(Conflict):
+            union(*parts)
+    assert digest(left) != digest(right)
 
 
 def _attempt(compose) -> Any:

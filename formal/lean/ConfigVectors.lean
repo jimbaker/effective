@@ -1,5 +1,6 @@
 import Effective.Config
 import Effective.ConfigValue
+import Vectors.Json
 
 /-!
 Emit the config combinator's conformance vectors as JSON: each row an operation on finite configs
@@ -12,7 +13,8 @@ The Python conformance test (`tests/test_config_conformance.py`) runs the live
 `effective.config.combinator` against these rows. The states below put each name absent,
 declared, or bound with a history, so clashes, mistyped layers, undeclared names, prefix
 collisions and history merges all occur. The `value` rows encode nested values in several field
-orders with `tag` (`Effective/ConfigValue.lean`), a secret reference among them.
+orders with `tag` (`Effective/ConfigValue.lean`), a secret reference among them, and the `join`
+rows bind one name to two values.
 
 Every config a row starts from names each path once, and `main` refuses to emit a row that does
 not: `lookupF` reads the first of two entries for one name, where the Python decoder refuses the
@@ -21,15 +23,10 @@ row. Each outcome is then valid too (`bothF_valid`, `overF_valid`, `withinF_vali
 -/
 
 open Effective.Config
+open Vectors.Json
 
 abbrev E := Entry Sch Val
 abbrev C := FConfig Sch Val
-
-def q : String := "\""
-def str (s : String) : String := q ++ s ++ q
-def kv (k v : String) : String := q ++ k ++ q ++ ": " ++ v
-def obj (fields : List String) : String := "{" ++ String.intercalate ", " fields ++ "}"
-def arr (xs : List String) : String := "[" ++ String.intercalate ", " xs ++ "]"
 
 def name (p : Path) : String := str (String.intercalate "." p)
 
@@ -132,7 +129,7 @@ def canonicalRow (c : C) : Row :=
 def recordRow (orders : List (List (String × Int))) : Row :=
   ⟨obj [kv "op" (str "record"),
     kv "orders" (arr (orders.map fun o => arr (o.map fun (k, v) => arr [str k, toString v]))),
-    kv "canonical" (arr ((canonRecord orders.head!).map fun (k, v) => arr [str k, toString v]))], [], []⟩
+    kv "canonical" (arr ((sortKeys orders.head!).map fun (k, v) => arr [str k, toString v]))], [], []⟩
 
 /-- A value as a row spells it: a record as an object in its own field order, a secret
     reference as the one-field object Python's decoder turns back into one. -/
@@ -166,6 +163,12 @@ decreasing_by
 def valueRow (orders : List Value) : Row :=
   ⟨obj [kv "op" (str "value"), kv "orders" (arr (orders.map valueJson)),
     kv "canonical" (jsonText (tag (orders.headD .null)))], [], []⟩
+
+/-- Two values of one schema bound to one name: a `union` takes them exactly when the model encodes
+    them alike, which by `tag_inj` is when they are one value up to field order. -/
+def joinRow (left right : Value) : Row :=
+  ⟨obj [kv "op" (str "join"), kv "left" (valueJson left), kv "right" (valueJson right),
+    kv "joins" (flag (jsonText (tag left) == jsonText (tag right)))], [], []⟩
 
 def pairs : List Row :=
   states.flatMap fun x => states.map fun y => bothRow [at1 a x, at1 a y]
@@ -240,9 +243,23 @@ def values : List Row :=
     valueRow [.record [("z", .int 1), ("aa", .int 2), ("a_", .int 3), ("a0", .int 4)],
       .record [("a_", .int 3), ("z", .int 1), ("a0", .int 4), ("aa", .int 2)]] ]
 
+/-- Values `union` must take for one another, and values that differ in one place. -/
+def joins : List Row :=
+  [ joinRow (.record [("p", .int 1), ("q", .int 2)]) (.record [("q", .int 2), ("p", .int 1)]),
+    joinRow (.record [("p", .int 1), ("q", .int 2)]) (.record [("p", .int 2), ("q", .int 1)]),
+    joinRow (.record [("b", .record [("y", .int 1), ("x", .int 2)])])
+      (.record [("b", .record [("x", .int 2), ("y", .int 1)])]),
+    joinRow (.list [.int 1, .int 2]) (.list [.int 2, .int 1]),
+    joinRow (.list [.int 1, .int 1]) (.list [.int 1]),
+    joinRow odoo odoo,
+    joinRow odoo (.secret "firm" "odoo" "read"),
+    joinRow odoo (.secret "odoo" "firm" "erp"),
+    joinRow (.str "1") (.str "01"),
+    joinRow (.bool true) (.bool false) ]
+
 def main : IO Unit := do
   let rows := pairs ++ triples ++ multiBoth ++ overs ++ chains ++ multiOver ++ withins ++
-    canonicals ++ records ++ values
+    canonicals ++ records ++ values ++ joins
   if let some row := rows.find? (fun r => !(r.inputs.all admissible && r.heads.all pathOk)) then
     throw (IO.userError s!"a row starts from a config Python cannot hold: {row.json}")
-  IO.println ("[\n" ++ String.intercalate ",\n" (rows.map ("  " ++ ·.json)) ++ "\n]")
+  IO.println (Vectors.Json.rows (rows.map ("  " ++ ·.json)))

@@ -118,7 +118,7 @@ reconciled.
   `requires={"approve-write-off": "write-off"}` refuses, as `Ungoverned`, a task whose gate, its
   own or its root's, holds no policy of that name over that kind of row.
 - **A gate absorbs at most `max_passes` rulings.** A gate still parked after `max_passes` rulings
-  is refused there, as `formal/quint/govern_park.qnt` refuses at `maxPasses`, rather than
+  is refused there, as `formal/quint/govern_park.qnt` refuses at `MAX_PASSES`, rather than
   parking once more and absorbing a ruling past its limit.
 - **A run's gate runs after every op layer.** The gate the handler builds from `governance=`
   is no longer one of its `op_layers`: the handler runs it on each op the layers forward, once

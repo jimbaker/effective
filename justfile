@@ -60,6 +60,8 @@ fmt:
 # Dangling links in docs/ and wiki/
 docs-check *ARGS:
     uv run python scripts/link_check.py "$@"
+    uv run python scripts/formal_modules.py --check
+    uv run python scripts/formal_teeth.py
 
 # Wiki [[links]] and orphan pages
 wiki-lint *ARGS:
@@ -197,17 +199,48 @@ formal-quint-host:
     QUINT="$PWD/infra/formal/node_modules/.bin/quint"
     [ -x "$QUINT" ] || { echo "no pinned quint: run 'just formal-setup' first" >&2; exit 1; }
     (cd formal/quint && for spec in *.qnt; do "$QUINT" typecheck "$spec"; done)
+    python3 scripts/quint_index.py --host | diff -u formal/quint/declarations.txt - \
+      || { echo "formal/quint/declarations.txt is stale: run just formal-quint-index" >&2; exit 1; }
+    python3 scripts/quint_traces.py --host --check
     echo "formal-quint-host: OK"
+
+# Regenerate the Quint declaration index docs-check reads (ARGS: --host for the host quint)
+formal-quint-index *ARGS:
+    python3 scripts/quint_index.py --write formal/quint/declarations.txt {{ARGS}}
+
+# Rewrite the formal READMEs' module tables from the declaration indexes
+formal-modules:
+    uv run python scripts/formal_modules.py
+
+# Regenerate the counterexample traces the tests replay on the code (ARGS: --host for the host quint)
+formal-traces *ARGS:
+    python3 scripts/quint_traces.py {{ARGS}}
 
 # Lean build, the vectors checked fresh, and the quint typecheck (seconds)
 formal:
     #!/usr/bin/env bash
     set -eo pipefail
     export PATH="$HOME/.elan/bin:$PATH"
-    (cd formal/lean && lake build)
-    just formal-vectors-check
-    just formal-quint
-    echo "formal: lean build, fresh vectors, quint typecheck OK"
+    times=$(mktemp); trap 'rm -f "$times"' EXIT
+    # Each step's time goes to the timing log (scripts/formal_timing.py).
+    timed() {
+      local label=$1 start=$EPOCHREALTIME; shift
+      "$@"
+      printf '%s\t%s\n' "$label" "$(awk "BEGIN { print $EPOCHREALTIME - $start }")" >> "$times"
+    }
+    stale_index() {
+      python3 scripts/quint_index.py | diff -u formal/quint/declarations.txt - \
+        || { echo "formal/quint/declarations.txt is stale: run just formal-quint-index" >&2; exit 1; }
+    }
+    t0=$EPOCHREALTIME
+    timed "lake build" bash -c 'cd formal/lean && lake build'
+    timed "vectors" just formal-vectors-check
+    timed "quint typecheck" just formal-quint
+    timed "quint index" stale_index
+    timed "traces" python3 scripts/quint_traces.py --check
+    printf 'total\t%s\n' "$(awk "BEGIN { print $EPOCHREALTIME - $t0 }")" >> "$times"
+    python3 scripts/formal_timing.py formal < "$times"
+    echo "formal: lean build, fresh vectors, indexes and traces, quint typecheck OK"
 
 # Regenerate the conformance vectors the Python tests read
 formal-vectors:
@@ -218,32 +251,47 @@ formal-vectors:
       && lake exe enforce_vectors 2>/dev/null) > formal/enforce_vectors.json
     (cd formal/lean && lake build decide_vectors >/dev/null 2>&1 \
       && lake exe decide_vectors 2>/dev/null) > formal/decide_vectors.json
+    (cd formal/lean && lake build choice_vectors >/dev/null 2>&1 \
+      && lake exe choice_vectors 2>/dev/null) > formal/choice_vectors.json
     (cd formal/lean && lake build govern_vectors >/dev/null 2>&1 \
       && lake exe govern_vectors 2>/dev/null) > formal/govern_vectors.json
     (cd formal/lean && lake build retry_vectors >/dev/null 2>&1 \
       && lake exe retry_vectors 2>/dev/null) > formal/retry_vectors.json
+    (cd formal/lean && lake build retry_label_vectors >/dev/null 2>&1 \
+      && lake exe retry_label_vectors 2>/dev/null) > formal/retry_label_vectors.json
     (cd formal/lean && lake build config_vectors >/dev/null 2>&1 \
       && lake exe config_vectors 2>/dev/null) > formal/config_vectors.json
     (cd formal/lean && lake build secret_vectors >/dev/null 2>&1 \
       && lake exe secret_vectors 2>/dev/null) > formal/secret_vectors.json
     (cd formal/lean && lake build firm_vectors >/dev/null 2>&1 \
       && lake exe firm_vectors 2>/dev/null) > formal/firm_vectors.json
-    echo "formal-vectors: regenerated formal/{enforce,decide,govern,retry,config,secret,firm}_vectors.json"
+    (cd formal/lean && lake build scope_vectors >/dev/null 2>&1 \
+      && lake exe scope_vectors 2>/dev/null) > formal/scope_vectors.json
+    (cd formal/lean && lake build key_vectors >/dev/null 2>&1 \
+      && lake exe key_vectors 2>/dev/null) > formal/key_vectors.json
+    (cd formal/lean && lake build ledger_vectors >/dev/null 2>&1 \
+      && lake exe ledger_vectors 2>/dev/null) > formal/ledger_vectors.json
+    (cd formal/lean && lake build decl_index >/dev/null 2>&1 \
+      && lake exe decl_index 2>/dev/null) > formal/lean/declarations.txt
+    echo "formal-vectors: regenerated formal/{enforce,decide,choice,govern,retry,retry_label,config,secret,firm,scope,key,ledger}_vectors.json and formal/lean/declarations.txt"
 
 # The committed conformance vectors are the ones the Lean models emit now
 formal-vectors-check:
     #!/usr/bin/env bash
     set -eo pipefail
     export PATH="$HOME/.elan/bin:$PATH"
-    for name in enforce decide govern retry config secret firm; do
+    for name in enforce decide choice govern retry retry_label config secret firm scope key ledger; do
       (cd formal/lean && lake build "${name}_vectors" >/dev/null 2>&1 && lake exe "${name}_vectors" 2>/dev/null) \
         | diff -u "formal/${name}_vectors.json" - \
         || { echo "formal/${name}_vectors.json is stale: run just formal-vectors" >&2; exit 1; }
     done
-    echo "formal-vectors-check: the committed vectors match the models"
+    (cd formal/lean && lake build decl_index >/dev/null 2>&1 && lake exe decl_index 2>/dev/null) \
+      | diff -u formal/lean/declarations.txt - \
+      || { echo "formal/lean/declarations.txt is stale: run just formal-vectors" >&2; exit 1; }
+    echo "formal-vectors-check: the committed vectors and declaration index match the models"
 
 formal-image:
-    podman build -t effective-formal:0.32.0-0.56.1 infra/formal/
+    podman build -t effective-formal:0.34.0-0.62.4 infra/formal/
 
 # Every registered model check, sandboxed (rootless Podman, no network)
 formal-verify:

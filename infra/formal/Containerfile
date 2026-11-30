@@ -3,13 +3,13 @@
 # --network=none: the 79-package npm graph never executes with network
 # access or a view of the host filesystem.
 #
-# Build (records the digest to pin):   just formal-image
+# Build and tag the image:            just formal-image
 # Run  (offline, ro spec mount):       just formal-verify   (container path)
-FROM docker.io/library/node@sha256:2fe369e969550cde8e867afc3fe370b260140cab4a23d467074295b42163d553
+FROM docker.io/library/node@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0
 
-# JDK for Apalache (>= 17) + curl for the build-time fetch only.
+# A Java runtime for Apalache (>= 21) + curl for the build-time fetch only.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openjdk-17-jre-headless ca-certificates curl \
+    && apt-get install -y --no-install-recommends openjdk-21-jre-headless ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root from here on; quint resolves ~/.quint under this HOME.
@@ -22,7 +22,7 @@ WORKDIR /home/formal/toolchain
 COPY --chown=formal package.json package-lock.json PIN.txt ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 
-# Apalache: the exact artifact quint 0.32.0 would lazily fetch
+# Apalache: the exact artifact quint 0.34.0 would lazily fetch
 # (DEFAULT_APALACHE_VERSION_TAG in dist/src/apalache.js), baked in and
 # verified against the PIN before the image is accepted.
 RUN set -e; \

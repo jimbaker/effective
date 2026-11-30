@@ -1,9 +1,11 @@
 import Mathlib.Data.List.Basic
+import Effective.Step
 
 /-!
-# Effective: retries, the tape as an effect, and the edge's decision
+# Effective: retries, the tape as an effect, and the retry decision
 
-A task fails at once on an error a retry would raise again. Two facts carry that rule.
+A task fails at once on a rederived error when its retry would run immediately. A delayed retry
+retains further attempts for that error, leaving time to deploy a fix. Two facts carry that rule.
 
 * **A run that read only the record re-runs identically.** The tape is an effect: a read answers
   `hit v` when the record holds `v`, and otherwise whatever the environment answers, a miss whose
@@ -11,21 +13,21 @@ A task fails at once on an error a retry would raise again. Two facts carry that
   it is handed. So a run every one of whose reads hit is a function of the record alone, and a
   retry against the same record, under any environment, takes the same reads to the same end
   (`replay_without_fresh_or_unrecorded_reraises`). This generalizes `Step.replay_stable`, whose
-  lookup is the `hit` case.
-* **The edge's decision is total** (`failingLeaf`), over what the handler knows of a raised error
+  lookup is the `hit` case (`replay_stable_is_a_hit`).
+* **The retry decision is total** (`failingLeaf`), over what the handler knows of a raised error
   and the attempt that raised it. Its rows are emitted as `retry_vectors.json` and the Python test
   runs each through the live `failing_leaf`.
 
 Each read the handler makes is a row of `src/effective/handlers/transitions.py`, labeled `record`,
-`fresh` or `world`. `edgeSilent` says which labels leave a run's counts at zero: `record`, and a
-`world` read kept by suspending, by a monotone clock or by eliding a read. That such a read answers
-as the record would is each row's argument in the table, assumed here, which is where the first
-fact meets the labels.
+`fresh`, or `world`. `edgeSilent` says which labels leave a run's counts at zero: `record`, and a
+`world` read kept by suspending, by a monotone clock, by eliding a read, or by fencing a ledger
+write. That such a read answers as the record would is each row's argument in the table, assumed
+here, which is where the first fact meets the labels. `labelVectors` emits the reasons by their
+names in the code, which `tests/test_retry_conformance.py` holds to the table's labels.
 -/
 
 namespace Effective.Retry
 
-abbrev Name := Nat
 abbrev Val := Nat
 
 /-- What a read of the tape answers. -/
@@ -50,15 +52,24 @@ def Answer.result : Answer → TapeResult
   | .foreign v => .foreign v
 
 /-- A read: the record's value when it holds one, the environment's answer otherwise. -/
-def read (tape : Name → Option Val) (env : Name → Answer) (n : Name) : TapeResult :=
+def read (tape : Tape Val) (env : Name → Answer) (n : Name) : TapeResult :=
   match tape n with
   | some v => .hit v
   | none => (env n).result
 
 /-- **A record read is a function of the record, given a hit.** -/
-theorem read_hit_is_the_record (tape : Name → Option Val) (env env' : Name → Answer)
+theorem read_hit_is_the_record (tape : Tape Val) (env env' : Name → Answer)
     (n : Name) (v : Val) (h : tape n = some v) : read tape env n = read tape env' n := by
   simp [read, h]
+
+/-- **`Step.replay_stable` is a hit.** A step whose name the checkpoints hold as `v`, read off a
+    tape that holds `v` under that name, reads the recorded value under any environment, and its
+    outcome replays that value. -/
+theorem replay_stable_is_a_hit (ω : Name → Val) (task : Step.Task) {n : Name} {σ : Step.State}
+    {v : Val} {o : Step.Outcome} (hrec : σ.C n = some (.v v))
+    (h : Step.Step ω task (.step n) σ o) (tape : Tape Val) (htape : tape n = some v)
+    (env : Name → Answer) : read tape env n = .hit v ∧ o = .next (.v v) σ :=
+  ⟨by simp [read, htape], Step.replay_stable ω task (op := .step n) hrec h⟩
 
 /-- A deterministic program: the next read it makes, or `none` when it ends, and whether it ends
     by raising, each a function of the values it has been handed. -/
@@ -75,7 +86,7 @@ inductive End
   deriving DecidableEq, Repr
 
 /-- One run: read until the program ends, stopping at the first read that is not a hit. -/
-def run (p : Program) (tape : Name → Option Val) (env : Name → Answer) :
+def run (p : Program) (tape : Tape Val) (env : Name → Answer) :
     Nat → List Val → End
   | 0, _ => .exhausted
   | fuel + 1, vals =>
@@ -89,7 +100,7 @@ def run (p : Program) (tape : Name → Option Val) (env : Name → Answer) :
 /-- **A run that read only hits, and ended, re-runs identically under any environment.** The
     retry rule's first fact: an attempt whose frame ran nothing fresh and met no answer other
     than the record ends where a retry against the same record ends. -/
-theorem replay_without_fresh_or_unrecorded_reraises (p : Program) (tape : Name → Option Val)
+theorem replay_without_fresh_or_unrecorded_reraises (p : Program) (tape : Tape Val)
     (env env' : Name → Answer) (fuel : Nat) (vals : List Val) (raised : Bool)
     (out : List Val) (h : run p tape env fuel vals = .finished raised out) :
     run p tape env' fuel vals = .finished raised out := by
@@ -118,7 +129,19 @@ inductive Kept
   | suspends
   | monotone
   | elides
+  | fences
   deriving DecidableEq, Repr
+
+/-- Each reason by the name `World.kept_by` gives it in `src/effective/handlers/transitions.py`. -/
+def Kept.code : Kept → String
+  | .counted => "counted"
+  | .settled => "settled"
+  | .suspends => "suspends"
+  | .monotone => "monotone"
+  | .elides => "elides"
+  | .fences => "fences"
+
+def Kept.all : List Kept := [.counted, .settled, .suspends, .monotone, .elides, .fences]
 
 inductive Label
   | record
@@ -126,8 +149,9 @@ inductive Label
   | world (k : Kept)
   deriving DecidableEq, Repr
 
-/-- A label whose transition leaves both of a run's counts at zero: neither a thunk it ran nor
-    a substrate read it counted. -/
+/-- A label whose transition always leaves both of a run's counts at zero: neither a thunk it
+    ran nor a substrate read it counted. It is conservative: a `settled` read is counted only
+    where nothing is saved, so an attempt may cross one with its counts at zero. -/
 def edgeSilent : Label → Bool
   | .record => true
   | .fresh => false
@@ -137,13 +161,14 @@ def edgeSilent : Label → Bool
 
 /-- A run whose every transition is silent ran nothing fresh and counted nothing. -/
 theorem silent_labels_are_record_or_uncounted_world (l : Label) (h : edgeSilent l = true) :
-    l = .record ∨ l = .world .suspends ∨ l = .world .monotone ∨ l = .world .elides := by
+    l = .record ∨ l = .world .suspends ∨ l = .world .monotone ∨ l = .world .elides ∨
+      l = .world .fences := by
   cases l with
   | record => simp
   | fresh => simp [edgeSilent] at h
   | world k => cases k <;> simp_all [edgeSilent]
 
-/-! ## The edge's decision -/
+/-! ## The retry decision -/
 
 /-- What the handler knows of one leaf of a raised error. -/
 structure Leaf where
@@ -230,6 +255,11 @@ def conformanceVectors : List (Attempt × List Leaf × Option Nat) :=
   attempts.flatMap fun a =>
     (leaves.map (fun l => [l]) ++ leaves.flatMap fun l => leaves.map fun m => [l, m]).map
       fun ls => (a, ls, failingLeaf a ls)
+
+/-- Each reason a `world` read stays sound, by its name in the code, with whether a read kept by
+    it always leaves a run's counts at zero. `tests/test_retry_conformance.py` holds the names to
+    `World.kept_by`'s and the silent ones to the labels that name no counting site. -/
+def labelVectors : List (String × Bool) := Kept.all.map fun k => (k.code, edgeSilent (.world k))
 
 /-! ## Trust check -/
 

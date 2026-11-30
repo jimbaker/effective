@@ -40,6 +40,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
+from _itf import ReplayCases
 from _tier import running
 
 # Before `effective.engines.sqlite` is imported by anything, so every connection this session
@@ -558,6 +559,9 @@ def pytest_configure(config) -> None:
     self-heal in `pytest_sessionstart` — the list is not complete, because a worker that dies is
     replaced by one with a HIGHER id than any name here."""
     global _LOCK_CONN
+    config.pluginmanager.register(
+        ReplayCases(), "replay-cases"
+    )  # every process, before collection
     if not hasattr(config, "workerinput") and not (config.option.help or config.option.version):
         _require_pg()
     if hasattr(config, "workerinput") or not _distributing(config):

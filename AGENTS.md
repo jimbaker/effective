@@ -177,9 +177,10 @@ parameter instead of explaining it**.
 | `just pgt-up` / `just pgt-down` | start and bootstrap, or remove, the digest-pinned test Postgres under rootless Podman (role, database, vendored Absurd schema, migrations) |
 | `just pgt-test` | the durable lane: crash at every op, suspend and resume, conformance |
 | `just cov` | the 90% coverage gate, against the test Postgres |
-| `just formal-setup` | once per machine: quint by `npm ci`, Apalache fetched and sha256-verified (needs node, npm and a JDK 17+) |
+| `just formal-setup` | once per machine: quint by `npm ci`, Apalache fetched and sha256-verified (needs node, npm and a Java runtime 21+) |
 | `just formal` | Lean build and quint typecheck, in seconds |
 | `just formal-verify` | every registered model check, sandboxed under rootless Podman with no network (`formal-image` builds the image once; `formal-verify-host` runs without Podman) |
+| `formal/.timings.tsv` | untracked: each successful run of `formal` or a `formal-verify` recipe appends its steps' times and prints its total against up to five earlier runs of the recipe on the host at the same job count, naming each step much slower than its own median (`formal/quint/README.md`, `scripts/formal_timing.py`) |
 | `just migrate` | Alembic migrations against `DATABASE_URL` |
 | `just tui-demo`, `just dashboard` | the terminal run view and the run dashboard, on seeded demo runs |
 | `just lint-mermaid`, `just mermaid-render FILE` | the Mermaid syntax check over `README.md`, `docs/` and `wiki/`; a render to PNG from the digest-pinned image |

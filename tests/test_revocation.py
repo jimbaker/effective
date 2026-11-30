@@ -23,13 +23,18 @@ feature, the refusal's contents and the revocation's name are the gate's logic, 
 on SQLite in memory.
 """
 
+import threading
+from typing import Any, ClassVar
 from uuid import uuid4
 
+import _itf as itf
+import _replay
 import pytest
-from _conformance import Fault, SqliteBackend
+from _conformance import Fault, FaultInjected, SqliteBackend
 from test_conformance import _drain_past_reparks
 
 from effective.api import append_ledger, await_event, gather
+from effective.checkpoints import is_engine_internal
 from effective.cost import MeteredInterpreter, Usage
 from effective.engines import sqlite as sqlite_engine
 from effective.govern import (
@@ -42,12 +47,13 @@ from effective.govern import (
     refuse_a_revoked_approval,
     revocation_of,
 )
-from effective.handlers.durable import DurableHandler
+from effective.handlers.base import effect_digest, op_key
+from effective.handlers.durable import GOVERNED, DurableHandler, gather_prefix
 from effective.interpreters.tools import make_tool_runner
 from effective.keys import Key, Name, Segment, compose_key
 from effective.ops import FEATURES_PARAM, AppendLedgerRow, LedgerRow
-from effective.parked import ParkedTask, answer, revoke
-from effective.permission import Governance, MandateConfig, Unregistered, bindings
+from effective.parked import ParkedTask, answer, revoke, ruled_answer
+from effective.permission import Governance, MandateConfig, Unregistered, _approval_row, bindings
 from effective.ruling import AuthorityRuling
 
 WRITE_OFF = MandateConfig(
@@ -313,3 +319,399 @@ def test_the_gate_and_revoke_name_one_revocation(state):
 def test_a_name_with_no_gate_park_has_nothing_to_revoke():
     with pytest.raises(NoGatePark):
         revocation_of(Key.parse("budget-grant:r-1,2"))
+
+
+# --- the revocation model's runs, replayed on the code ---------------------------------------
+
+
+class Conductor:
+    """Holds the walk's threads at the ctx calls a model step takes, so the replay can take one
+    step at a time from outside: each hold waits for its release, and a release may carry a
+    death, raised in the held thread as a crash before the call.
+
+    The walk is settled when each of its live threads is held, or its claim has ended: a thread
+    is live until its op's body returns. Outside a gather the claim's thread is the walk's one;
+    in a gather, each branch's."""
+
+    TIMEOUT = 10.0
+    """Seconds a settle waits before the replay reads the code where it stopped."""
+
+    def __init__(self, in_branch: bool) -> None:
+        self.in_branch = in_branch
+        self.cond = threading.Condition()
+        self.held: dict[tuple[str, int], threading.Event] = {}
+        self.dying: set[tuple[str, int]] = set()
+        self.finished: set[int] = set()
+        self.claiming: threading.Thread | None = None
+        self.passing = False
+        self.die_first = False
+
+    def hold(self, label: tuple[str, int]) -> None:
+        with self.cond:
+            if self.passing:
+                return
+            if self.die_first:
+                self.die_first = False
+                raise FaultInjected(f"death at {label}, inside the claim")
+            gate = self.held[label] = threading.Event()
+            self.cond.notify_all()
+        if not gate.wait(self.TIMEOUT):
+            raise AssertionError(f"{label} was never released")
+        with self.cond:
+            if label in self.dying:
+                self.dying.discard(label)
+                raise FaultInjected(f"death at {label}")
+
+    def finish(self, op: int) -> None:
+        with self.cond:
+            self.finished.add(op)
+            self.cond.notify_all()
+
+    def release(self, label: tuple[str, int], *, die: bool = False) -> None:
+        with self.cond:
+            if label not in self.held:
+                return  # the code is not held where the model steps: the settle shows where
+            if die:
+                self.dying.add(label)
+            self.held.pop(label).set()
+
+    def kill(self) -> None:
+        """A death of the worker: every held thread dies."""
+        for label in list(self.held):
+            self.release(label, die=True)
+
+    def claim(self, engine: Any, *, passing: bool = False) -> None:
+        """Start one claim of the task on its own thread; `passing` lets it through every hold."""
+        with self.cond:
+            self.finished, self.passing = set(), passing
+        self.claiming = threading.Thread(target=self._claim, args=(engine,), daemon=True)
+        self.claiming.start()
+
+    def _claim(self, engine: Any) -> None:
+        try:
+            engine.work_batch()
+        finally:
+            with self.cond:
+                self.cond.notify_all()
+
+    def claim_ended(self) -> bool:
+        return self.claiming is None or not self.claiming.is_alive()
+
+    def settled(self) -> bool:
+        if self.claim_ended():
+            return True
+        ops = {op for _, op in self.held}
+        if self.in_branch:
+            live = {0, 1} - self.finished
+            return bool(live) and live <= ops
+        return bool(ops)
+
+    def settle(self) -> None:
+        with self.cond:
+            self.cond.wait_for(self.settled, self.TIMEOUT)
+        if self.claim_ended() and self.claiming is not None:
+            self.claiming.join()
+
+    def close(self) -> None:
+        with self.cond:
+            self.passing = True
+        for gate in list(self.held.values()):
+            gate.set()
+        if self.claiming is not None:
+            self.claiming.join(self.TIMEOUT)
+
+
+class HeldCtx:
+    """A ctx that holds the walk where a model step of `revocation.qnt` begins: a check (the
+    engine's wait outside a gather, a branch's read of its record inside one), a branch's record
+    of its answer, and the approved op."""
+
+    def __init__(self, ctx: Any, conductor: Conductor, points: dict[str, tuple[str, int]]) -> None:
+        self._ctx, self._conductor, self._points = ctx, conductor, points
+
+    def _at(self, call: str, key: Any) -> None:
+        text = key if isinstance(key, str) else key.stored()
+        if (label := self._points.get(f"{call} {text}")) is not None:
+            self._conductor.hold(label)
+
+    def await_until(self, key, deadline, decided):
+        self._at("await_until", key)
+        inner: Any = self._ctx
+        return inner.await_until(key, deadline, decided)
+
+    def peek_step(self, key):
+        self._at("peek_step", key)
+        return self._ctx.peek_step(key)
+
+    def settle(self, key, value):
+        self._at("settle", key)
+        return self._ctx.settle(key, value)
+
+    def step(self, key, thunk):
+        self._at("step", key)
+        return self._ctx.step(key, thunk)
+
+    def __getattr__(self, attr: str) -> Any:
+        return getattr(self._ctx, attr)
+
+
+def written_off(i: int) -> LedgerRow:
+    return LedgerRow(
+        event_id=compose_key(t"write-off-row:{Name(('w0', 'w1')[i])}"),
+        kind="write-off",
+        amount=500,
+        proposed_by="office",
+    )
+
+
+class RevocationRun:
+    """The adapter for `revocation.qnt`: its two approved ops, each a write-off under the
+    office's mandate, outside a gather or as a gather's two branches, on an engine whose ctx
+    holds the walk at each step's call. Both approvals are emitted before the first claim, so
+    neither op parks for its approval, and the model's start is that claim, held at the checks
+    its walk reaches.
+
+    - `emit(i)`: op i's revocation is emitted. An event is the engine's: the tape gains nothing.
+    - `check(i)`, `record(i)`, `runOp(i)`: the held call is released, and the walk runs to its next
+      holds. A check outside a gather that finds no revocation parks, and the claim ends.
+    - `claim(i)`: one claim, which the deadline's wake answers `Expired` when op i's wait is
+      reached.
+    - `dieInResume(i)`: one claim that dies at its first hold, before op i's wait records, then
+      the retry: held as the model's walk is when the revocation is there, and let through to
+      its park otherwise, the model's one step for the next run that asks the store.
+    - `crash`: every held thread dies, and the retry's claim is held at its checks.
+
+    The tape is projected by what each checkpoint is, named exactly: the admission, each op's
+    approval ask and ruling, each check's recorded answer, and each op's write-off; any other is
+    itself, so it fails the comparison. The approvals land on the first claim's walk to the op,
+    which the model leaves out. Off the tape: the engine's attempt count, one more than the
+    model's deaths, since a death that lands before anything is recorded shows nowhere else;
+    where the walk is held; and the task's state, `completed` with each op's answer once the walk
+    is over. A check outside a gather that parks leaves the task waiting, though no reader lists
+    it parked: its deadline is past, so the task is claimable at once."""
+
+    MODEL: ClassVar[str]
+    IN_BRANCH: ClassVar[bool]
+    OBSERVATIONS: ClassVar[tuple[str, ...]]
+
+    def __init__(self, backend: Any, clock: Any) -> None:
+        self.backend, self.clock = backend, clock
+        self.conductor = Conductor(self.IN_BRANCH)
+        self.reached: set[int] = set()
+        self.checked: set[int] = set()
+        self.wrote: set[int] = set()
+        token = uuid4().hex[:8]
+        name, self.run_id = f"revocation-{token}", f"r-{token}"
+        ops = [AppendLedgerRow(row=written_off(i)) for i in (0, 1)]
+        frame = [gather_prefix(0, i) if self.IN_BRANCH else "" for i in (0, 1)]
+        bare = [
+            GateState(run_id=self.run_id, gate="office", op_key=op_key(o).stored()).park_name
+            for o in ops
+        ]
+        parks = [p.prefixed(f) for p, f in zip(bare, frame, strict=True)]
+        self.revocations = [revocation_of(p) for p in parks]
+        steps = [op_key(o).prefixed(f) for o, f in zip(ops, frame, strict=True)]
+        records = [
+            # lint: terminal-hole -- `r` is a `Key`, the revocation's event name
+            compose_key(t"event;{revocation_of(p):domain=any}").prefixed(f).stored()
+            for p, f in zip(bare, frame, strict=True)
+        ]
+        self.kinds = self._kinds(ops, steps, records, frame)
+        """Each checkpoint the run writes, by name, as what it is."""
+        points: dict[str, tuple[str, int]] = {}
+        for i in (0, 1):
+            points[f"step {steps[i].stored()}"] = ("runOp", i)
+            if self.IN_BRANCH:
+                points[f"peek_step {records[i]}"] = ("check", i)
+                points[f"settle {records[i]}"] = ("record", i)
+            else:
+                points[f"await_until {self.revocations[i].stored()}"] = ("check", i)
+        conductor = self.conductor
+
+        def body(i: int) -> Any:
+            def op():
+                try:
+                    yield from append_ledger(written_off(i))
+                except Revoked:
+                    answer = "refused"
+                else:
+                    answer = "done"
+                conductor.finish(i)
+                return answer
+
+            return op
+
+        def wf(_run_id: str):
+            if self.IN_BRANCH:
+                return (yield from gather([body(0), body(1)]))
+            return [(yield from body(0)()), (yield from body(1)())]
+
+        backend.register(
+            name,
+            wf,
+            _domain(),
+            Fault(),
+            (),
+            lambda ctx: HeldCtx(ctx, conductor, points),
+            governance=OFFICE,
+        )
+        self.task = backend.spawn(name, self.run_id)
+        for o, park in zip(ops, parks, strict=True):
+            approval = {"approve-write-off": {"decision": "approve", "effect": effect_digest(o)}}
+            backend.emit_event(
+                self.task, park, ruled_answer(park.stored(), {"answers": approval}, by=CONTROLLER)
+            )
+        self._claim()
+
+    def _kinds(
+        self, ops: list[Any], steps: list[Key], records: list[str], frame: list[str]
+    ) -> dict[str, Any]:
+        kinds: dict[str, Any] = {GOVERNED.stored(): ("governed",)}
+        for i, (step, record, frame_i) in enumerate(zip(steps, records, frame, strict=True)):
+            placed = GateState(
+                run_id=self.run_id, gate="office", op_key=op_key(ops[i]).stored(), placement=step
+            )
+            kinds[step.stored()] = ("wrote off", i)
+            kinds[record] = ("checked", i)
+            for kind in ("asked", "ruled"):
+                row = _approval_row(kind, placed)
+                # lint: terminal-hole -- `row` is a `Key`, the approval row's event id
+                kinds[compose_key(t"ledger;{row:domain=address}").prefixed(frame_i).stored()] = (
+                    kind,
+                    i,
+                )
+        return kinds
+
+    def _claim(self, *, passing: bool = False) -> None:
+        self.conductor.claim(self.backend.engine, passing=passing)
+        self.conductor.settle()
+
+    def step(self, step: _replay.Step) -> None:
+        action, i = step.action
+        match action:
+            case "emit":
+                event = self.revocations[i]
+                self.backend.emit_event(
+                    self.task, event, ruled_answer(event.stored(), {"reason": "fraud"}, by=CFO)
+                )
+            case "check" | "record" | "runOp":
+                self.conductor.release((action, i))
+                self.conductor.settle()
+            case "claim":
+                self._claim()
+            case "dieInResume":
+                self.conductor.die_first = True
+                self._claim()
+                self._claim(passing=not step.state["alive"])
+            case "crash":
+                self.conductor.kill()
+                self.conductor.settle()
+                self._claim()
+
+    def tape(self) -> dict[Any, Any]:
+        """Each checkpoint by what it is; a check's record holds its answer, and the others
+        hold nothing the model compares."""
+        tape: dict[Any, Any] = {}
+        for key, value in self.backend.checkpoint_states(self.task).items():
+            if not is_engine_internal(name := key.stored()):
+                kind = self.kinds.get(name, name)
+                tape[kind] = value[0] if kind[0] == "checked" else None
+        return tape
+
+    def _walked(self, state: _replay.State, i: int) -> bool:
+        """Whether the walk has reached op i's gate: in a branch from the start, outside one
+        once op 0 has ended."""
+        return self.IN_BRANCH or i == 0 or state["pc"][0] in ("done", "refused")
+
+    def segment(self, step: _replay.Step) -> dict[Any, Any]:
+        state, segment = step.state, {}
+        if step.index == 0:
+            segment[("governed",)] = None
+        for i in (0, 1):
+            if i not in self.reached and self._walked(state, i):
+                self.reached.add(i)
+                segment[("asked", i)] = segment[("ruled", i)] = None
+            recorded = state["slot"][i] in ("arrived", "expired")
+            if step.action in {("check", i), ("record", i)} and recorded and i not in self.checked:
+                self.checked.add(i)
+                segment[("checked", i)] = state["slot"][i]
+            if step.action == ("runOp", i) and i not in self.wrote:
+                self.wrote.add(i)
+                segment[("wrote off", i)] = None
+        return segment
+
+    def observe(self) -> tuple[int, tuple[tuple[str, int], ...], str, Any]:
+        snap = self.backend.engine.fetch_task_result(self.task)
+        done = snap.state == "completed"
+        held = tuple(sorted(self.conductor.held))
+        return (
+            self.backend.task_attempts(self.task),
+            held,
+            snap.state,
+            snap.result if done else None,
+        )
+
+    def expect(self, state: _replay.State) -> tuple[int, tuple[tuple[str, int], ...], str, Any]:
+        return (1 + state["crashes"], *self._walk(state))
+
+    def _walk(self, state: _replay.State) -> tuple[tuple[tuple[str, int], ...], str, Any]:
+        pc = state["pc"]
+        if not state["alive"]:
+            return ((), "waiting", None)
+        if all(pc[i] in ("done", "refused") for i in (0, 1)):
+            return ((), "completed", [pc[i] for i in (0, 1)])
+        held = [
+            (self.HELD_AT[pc[i]], i)
+            for i in (0, 1)
+            if pc[i] in self.HELD_AT and self._walked(state, i)
+        ]
+        return (tuple(sorted(held)), "running", None)
+
+    HELD_AT: ClassVar[dict[str, str]] = {"check": "check", "record": "record", "run": "runOp"}
+    """Where a walk at each of the model's places is held."""
+
+    def close(self) -> None:
+        self.conductor.close()
+
+
+class SequentialRevocation(RevocationRun):
+    MODEL = "revocation_seq"
+    IN_BRANCH = False
+    OBSERVATIONS = (
+        "reachedArrivedOnRecord",
+        "reachedRevokedFirst",
+        "reachedDone",
+        "reachedLateRefusal",
+    )
+
+
+class BranchRevocation(RevocationRun):
+    MODEL = "revocation_branch"
+    IN_BRANCH = True
+    OBSERVATIONS = (
+        "reachedArrivedOnRecord",
+        "reachedRevokedFirst",
+        "reachedDone",
+        "reachedRefusedAfterLostRead",
+    )
+
+
+@pytest.mark.parametrize(
+    "trace",
+    itf.replays(
+        "tests/test_revocation.py::"
+        "test_each_run_of_the_revocation_model_checks_as_the_model_on_both_engines"
+    ),
+    ids=lambda trace: trace.name,
+)
+def test_each_run_of_the_revocation_model_checks_as_the_model_on_both_engines(trace, held_backend):
+    """A run of `revocation.qnt` ending with the walk over, replayed on an engine step by step: at
+    each step the tape gains what the step records, the walk is held where the model's is, and
+    once it is over the task has completed with each op's answer."""
+    adapter = (BranchRevocation if trace.main == "revocation_branch" else SequentialRevocation)(
+        *held_backend
+    )
+    try:
+        _replay.replay_taped(itf.states(trace.file), adapter)
+    finally:
+        adapter.close()

@@ -1,4 +1,5 @@
 import AgentFirm
+import Vectors.Json
 
 /-!
 Emit the agent firm's models' answers on a fixed set of inputs as JSON, which the Python tests run
@@ -6,28 +7,18 @@ against `examples.agentfirm`:
 
     lake exe firm_vectors > ../firm_vectors.json   (`just formal-vectors`)
 
-| part          | the model                          | the code it is checked against                     |
-|---------------|------------------------------------|----------------------------------------------------|
-| `entitlement` | `Entitlement.entitlement`, `lines` | `examples.agentfirm.sla.contract.entitlement`     |
-| `cap`         | `Cap.credits`, gated or not        | `examples.agentfirm.sla.claim.admitted`, behind `positive` or not |
+| part          | the model                          | the code it is checked against                 |
+|---------------|------------------------------------|------------------------------------------------|
+| `entitlement` | `Entitlement.entitlement`, `lines` | `examples.agentfirm.sla.contract.entitlement`  |
+| `cap`         | `Cap.credits`, gated or not        | `examples.agentfirm.sla.claim.admitted`,       |
+|               |                                    | behind `positive` or not                       |
 
 The inputs include the paper's contract and others, so a row checks the code on terms the paper
 never states.
 -/
 
 open AgentFirm
-
-def q : String := "\""
-
-def kv (k v : String) : String := q ++ k ++ q ++ ": " ++ v
-
-def obj (fields : List String) : String := "{" ++ String.intercalate ", " fields ++ "}"
-
-def arr (items : List String) : String := "[" ++ String.intercalate ", " items ++ "]"
-
-def str (s : String) : String := q ++ s ++ q
-
-def flag (b : Bool) : String := if b then "true" else "false"
+open Vectors.Json
 
 /-! ## Entitlement -/
 
@@ -40,6 +31,9 @@ def enterprise (covered : Int) : Contract :=
 
 open Entitlement in
 def standard : Contract := ⟨600000, [⟨9990, 10⟩, ⟨9900, 20⟩], 15, 0, 480, 0, 20⟩
+
+open Entitlement in
+def oneTier : Contract := ⟨600000, [⟨9990, 10⟩], 15, 5, 480, 10, 50⟩
 
 def month : Int := 720 * 60
 
@@ -57,7 +51,10 @@ def entitlementInputs : List (Contract × Telemetry) :=
     (enterprise 333, ⟨month, [⟨0, 1, 16⟩]⟩),
     (enterprise 999999, ⟨month, [⟨0, 43, 16⟩]⟩),
     (standard, ⟨month, [⟨10000, 10360, 40⟩]⟩),
-    (standard, ⟨month, [⟨0, 600, 40⟩]⟩) ]
+    (standard, ⟨month, [⟨0, 600, 40⟩]⟩),
+    -- availability exactly at a tier, and a response and a restoration exactly at their deadlines
+    (standard, ⟨month, [⟨0, 432, 10⟩]⟩),
+    (oneTier, ⟨month, [⟨0, 480, 15⟩]⟩) ]
 
 open Entitlement in
 def tierJson (t : Tier) : String :=

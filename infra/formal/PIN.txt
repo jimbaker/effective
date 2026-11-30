@@ -2,34 +2,43 @@
 # Install via `just formal-setup`; run via `just formal` (fast) / `just formal-verify` (slow).
 # Sibling precedent: infra/absurd/PIN.txt.
 
-quint            0.32.0     # npm @informalsystems/quint; integrity enforced by
-                            # package-lock.json (sha512-9Yoji7DU6moRm1ofDaN+ftdxNcEG…)
+quint            0.34.0     # npm @informalsystems/quint; integrity enforced by
+                            # package-lock.json (sha512-+lErYsupIixqctj52iu1ddw+0zQ5…)
                             # via `npm ci --ignore-scripts` — never install globally.
+                            # 0.34.0 was published 2026-11-22; the user waived the
+                            # 7-day wait on 2026-11-24, since the gates run it in the
+                            # network-less container.
 
-apalache         0.56.1     # fetched by quint on first `verify` into ~/.quint/.
-                            # apalache-dist-0.56.1/apalache/lib/apalache.jar sha256:
-apalache.jar.sha256  4753c0ebb2cbb266e2c6ac19ab5ca3827d726cc80fd1fc5d7c1eeb64736cd60b
+apalache         0.62.4     # fetched by quint on first `verify` into ~/.quint/;
+                            # quint 0.34.0's DEFAULT_APALACHE_VERSION_TAG.
+                            # apalache-dist-0.62.4/apalache/lib/apalache.jar sha256:
+apalache.jar.sha256  e5223915507b65cc5f1638bd037ede60f8a4fc1644aff46355779f9b05df9262
                             # Provenance: two independent fetches agree, on two
-                            # machines (~2026-06-20, Java 21.0.11; 2026-07-04,
-                            # Java 26.0.1). `just formal-verify`
-                            # re-checks this hash before every run and refuses on
-                            # mismatch. Bumping quint may bump the apalache version
+                            # machines (2026-11-23, Java 27.0.1 and 25.0.5), and the
+                            # release tarball's sha256 (8ac84884…) matches the
+                            # digest GitHub records for the asset. `formal-image`
+                            # checks the jar hash while building the image `formal-verify`
+                            # runs; `formal-setup` and `formal-verify-host` check the
+                            # installed jar before running it, and each refuses on
+                            # a mismatch. Bumping quint may bump the apalache version
                             # it fetches: update BOTH lines together and re-record
                             # the jar hash from two machines before trusting it.
 
-java             >= 17      # Apalache requirement; 21 and 26 both observed working.
-                            # Not installed by the recipe — bring your own JDK.
+java             >= 21      # a Java runtime; Apalache 0.62 requirement; 25 and 27
+                            # observed working.
+                            # Not installed by the recipe: bring your own Java runtime.
 
-rust-evaluator   v0.6.0     # fetched by `quint run` (the random simulator) only;
-                            # not needed for typecheck/verify. Present on one dev
-                            # machine, absent on another — deliberately unpinned until the
-                            # simulator is part of a gate.
+rust-evaluator   v0.8.0     # quint 0.34.0's default, fetched by `quint run` (the
+                            # random simulator) only; not needed for typecheck or
+                            # verify, so no gate runs it and no artifact hash is
+                            # recorded here until the simulator is part of a gate.
 
 # --- container sandbox (the formal-verify default; Containerfile alongside) ---
 
-base-image  docker.io/library/node@sha256:2fe369e969550cde8e867afc3fe370b260140cab4a23d467074295b42163d553
-                            # node 24 bookworm-slim, digest-pinned. The image tag is
-                            # effective-formal:<quint>-<apalache> (0.32.0-0.56.1).
+base-image  docker.io/library/node@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0
+                            # node 24 trixie-slim (openjdk-21 is in trixie, not
+                            # bookworm), digest-pinned. The image tag is
+                            # effective-formal:<quint>-<apalache> (0.34.0-0.62.4).
                             # npm ci + the Apalache fetch happen at IMAGE BUILD and
                             # the build fails on jar-hash mismatch, so a runnable
                             # image implies a verified jar; at run time the checks
@@ -40,5 +49,5 @@ base-image  docker.io/library/node@sha256:2fe369e969550cde8e867afc3fe370b260140c
 
 # Lean is pinned separately and already reproducible: formal/lean/lean-toolchain
 # (elan-managed) + lake-manifest.json (Mathlib et al., content-addressed).
-# The base image above is the 2026-09-09 node:24-bookworm-slim index digest, corroborated on
-# two machines.
+# The base image above is the node:24-trixie-slim index digest, last updated 2026-11-12,
+# corroborated on two machines on 2026-11-23.

@@ -1,109 +1,171 @@
-// Effective — budget accrual under gather: confluence, operationally (v2 of the Quint models)
+// Effective: a measured budget under gather, each branch held to its share
 //
-// The companion to `formal/lean/Effective/Budget.lean`. Lean owns the ALGEBRA: it proves
-// Model-B accrual is permutation-invariant for ALL inputs (`executedB_perm_invariant`) by
-// modeling the concurrent branches as a `Multiset` — confluence definitional, the N!
-// orderings collapsed to one theorem. It also exhibits the Model-S counterexample as a
-// decidable fact (`shared_gate_order_dependent`) and the "lock is not enough" coincidence
-// (`shared_lock_insufficient`, axiom-free).
+// A run spends against a measured ceiling: a model call before a gather, the gather's branches,
+// and a model call after it. The code (`DurableHandler._run_gather`, `_enforce_measured`,
+// `govern.Share`) gives each branch an equal share of what the run had left when the gather
+// began, `(ceiling - base) / n`, where `base` is the run's spend then. Before each of a branch's
+// model calls the gate compares the branch's own spend with its share, and once the spend has
+// reached the share the call is refused with `BudgetRefused`, which the branch may catch and go on
+// from. A tool call is not checked. A branch that does not catch its refusal raises, and the round
+// raises the refusals at its barrier. The barrier folds each branch's spend into the run's meter,
+// whether the round completed or raised; the run catches the round's refusal and makes its last
+// model call, which the run's ceiling gates.
 //
-// This model is the §8.3 OPERATIONAL cross-check: that the divergence is reachable in the
-// step relation under NONDETERMINISTIC scheduling — a scheduler actually produces it — not a
-// re-proof of the algebra. Same split as gather.qnt: Quint explores interleavings; Lean
-// proves the pure facts. gather.qnt:126-130 punted exactly this (branch effects in
-// completion order, index-order confluence "Lean's via T2"); here it is made explicit.
+// The design toggles are rules the code rejects:
+// - `sharedMeter`: every branch reads one meter, the run's spend with each branch's spend so far.
+//   Which ops run then depends on how the branches interleave (`Budget.lean`'s
+//   `shared_gate_order_dependent`). A `cost.CostBudget` shared by the branches is a seam for this
+//   design in the code, but its `BudgetExceeded` does not follow the model's refusal
+//   continuations, so this arm is not replayed.
+// - `foldRefused: false`: a round that raised does not fold its branches' spend, as a run spawned
+//   before `cost.Feature.BUDGET_SHARES` does; the run's last call is then gated by a meter short
+//   of what was spent.
+//
+// Lean proves that each branch decides alone for every program and every share
+// (`Budget.lean`'s `drained_run_eq_alone`); this model checks the rules around the gather that
+// the proof leaves out, the share's base and the barrier's fold, on one instance, and its runs
+// are replayed on both engines (`tests/test_budget_replay.py`).
 
 module budget_confluence {
-  type Op = { id: int, cost: int }
+  type Op = { id: int, metered: bool, cost: int, catches: bool }
+  type Event = { branch: int, id: int, ran: bool }
+  type Branch = { pc: int, spent: int, raised: bool }
+  type Alone = { events: List[Event], spent: int, raised: bool }
+
+  pure def ask(id: int): Op = { id: id, metered: true, cost: 6, catches: true }
+  pure def uncaught(id: int): Op = { id: id, metered: true, cost: 6, catches: false }
+  pure def tool(id: int): Op = { id: id, metered: false, cost: 0, catches: true }
+
+  pure val ceiling: int = 14
+  pure val firstCall: Op = { id: 1, metered: true, cost: 4, catches: true }
+  pure val lastCall: Op = { id: 9, metered: true, cost: 6, catches: true }
+  // Branch 0 asks twice, catches the refusal of its second ask, and calls a tool; branch 1 asks
+  // twice and does not catch.
+  pure val progs: List[List[Op]] = [[ask(10), ask(11), tool(12)], [ask(20), uncaught(21)]]
+  pure val n: int = 2
+
+  pure val design = { sharedMeter: false, foldRefused: true }
 
   // --- state ---
-  var branches: List[List[Op]]   // remaining ops per branch; interleaving is what we explore
-  var spent: int                 // Model S: one shared meter
-  var spentPer: List[int]        // Model B: a meter per branch
-  var executed: Set[int]         // the observable: op ids that ran
+  var pc: str               // "first", "gather", "last", "done"
+  var meter: int            // the run's measured spend, the meter its own gate reads
+  var base: int             // the run's spend when the gather began
+  var br: List[Branch]
+  var events: List[Event]   // the branches' ops in the order they ran or were refused
+  var lastRan: str          // "", "ran", or "refused": the last call's outcome
+  var last: (str, int)      // the step that led here
 
-  pure val limit: int = 10       // the shared ceiling (Model S)
-  pure val perBudget: int = 5    // limit / #branches — the per-branch partition (Model B)
+  pure def spend(o: Op): int = if (o.metered) o.cost else 0
+  pure def finished(b: Branch, i: int): bool = b.raised or b.pc >= progs[i].length()
 
-  // The scenario: branch 0 = [a1(6), a2(6)], branch 1 = [b1(6)].
-  pure val branchSpecs: List[List[Op]] =
-    [ [ { id: 10, cost: 6 }, { id: 11, cost: 6 } ],
-      [ { id: 20, cost: 6 } ] ]
+  val share: int = (ceiling - base) / n
+  val branchSpend: int = br.foldl(0, (s, b) => s + b.spent)
+  val active: Set[int] = br.indices().filter(i => not(finished(br[i], i)))
+  val roundRaised: bool = br.indices().exists(i => br[i].raised)
 
-  // The schedule-INDEPENDENT outcome (each branch bounded by its own recorded prefix):
-  // branch 0 runs a1 then a2 refuses (spentPer 6 >= 5); branch 1 runs b1. Computable from
-  // inputs — this is the confluent semantics Lean proves invariant.
-  pure val canonicalExecuted: Set[int] = Set(10, 20)
+  // The gate a branch's op meets.
+  def admits(i: int, o: Op): bool =
+    not(o.metered) or (
+      if (design.sharedMeter) meter + branchSpend < ceiling else br[i].spent < share
+    )
 
-  pure val noOps: List[Op] = []
-
-  // TOGGLE (the gather.qnt `handlerFixed` idiom): the accrual model under test.
-  //  false = Model B: each branch gates against its OWN budget — confluent. The gate below
-  //          HOLDS (TLC confirms operationally what Lean proves for all inputs).
-  //  true  = Model S: one shared meter, gated mid-fold. Flip and `verify --invariant=confluent`
-  //          returns the [a1,a2,b1] schedule with executed {10,11} != {10,20} — the operational
-  //          witness of Effective.Budget.shared_gate_order_dependent. NOTE the model is atomic
-  //          (stepBranch reads-then-writes `spent` in one action = a LOCKED meter) and STILL
-  //          non-confluent: the lock fixes the total, not the trip.
-  pure val sharedMeter: bool = false
-
-  // === §8.3 imported from Lean (the pure facts this model does NOT re-derive) ===
-  // Effective.Budget.operational_run_eq_executedB: the interleaved per-branch fold reaches the
-  // multiset aggregate `executedB` on EVERY draining schedule (proved by a conservation law,
-  // no interleaving enumeration) — so Model-B confluence holds for all inputs. This Quint run
-  // is the operational cross-check on the witness scenario, not the source of that ∀.
-  assume Lean_operationalRunEqAggregate = true
+  // What branch i does run alone under `limit`: the reference the interleaved run is held to.
+  pure def alone(i: int, limit: int): Alone =
+    progs[i].foldl({ events: List(), spent: 0, raised: false }, (s, o) =>
+      if (s.raised) s
+      else if (not(o.metered) or s.spent < limit)
+        { events: s.events.append({ branch: i, id: o.id, ran: true }),
+          spent: s.spent + spend(o), raised: false }
+      else
+        { events: s.events.append({ branch: i, id: o.id, ran: false }),
+          spent: s.spent, raised: not(o.catches) })
 
   action init = all {
-    branches' = branchSpecs, spent' = 0, spentPer' = [0, 0], executed' = Set() }
-
-  // branch indices with work left
-  val activeBranches: Set[int] =
-    branches.indices().filter(i => branches[i].length() > 0)
-
-  // step one active branch head — the interleaving Quint exists to explore. The gate refuses
-  // an op once the relevant budget is exhausted (spend is monotone, so refusal halts the
-  // branch: every later op refuses too).
-  action stepBranch = if (activeBranches == Set())
-    all { false, branches' = branches, spent' = spent, spentPer' = spentPer, executed' = executed }
-  else {
-    nondet i = oneOf(activeBranches)
-    val op = branches[i].head()
-    val exhausted = if (sharedMeter) spent >= limit else spentPer[i] >= perBudget
-    if (exhausted)
-      all {                                    // PARK: refuse this op; the branch halts
-        branches' = branches.replaceAt(i, noOps),
-        spent' = spent, spentPer' = spentPer, executed' = executed }
-    else
-      all {                                    // RUN: accrue into the relevant meter, advance
-        executed' = executed.union(Set(op.id)),
-        spent' = if (sharedMeter) spent + op.cost else spent,
-        spentPer' = if (sharedMeter) spentPer else spentPer.replaceAt(i, spentPer[i] + op.cost),
-        branches' = branches.replaceAt(i, branches[i].tail()) }
+    pc' = "first", meter' = 0, base' = 0,
+    br' = [{ pc: 0, spent: 0, raised: false }, { pc: 0, spent: 0, raised: false }],
+    events' = List(), lastRan' = "", last' = ("init", 0),
   }
 
-  val atTerminal: bool = activeBranches == Set()
+  // The call before the gather runs: nothing is spent yet.
+  action runFirst = all {
+    pc == "first",
+    pc' = "gather", meter' = meter + firstCall.cost, base' = meter + firstCall.cost,
+    br' = br, events' = events, lastRan' = lastRan, last' = ("first", 0),
+  }
 
-  // Stutter at a drained configuration so a terminal state is not reported as a deadlock
-  // (the gather.qnt role its always-enabled `deliver` plays). Safety-only; enabled solely
-  // once all branches have drained or parked.
+  // One op of a branch with work left: run, or refused and caught or raised. Which branch steps
+  // is the schedule.
+  action branchStep = if (pc != "gather" or active == Set())
+    all { false, pc' = pc, meter' = meter, base' = base, br' = br, events' = events,
+          lastRan' = lastRan, last' = last }
+  else {
+    nondet i = oneOf(active)
+    val b = br[i]
+    val o = progs[i][b.pc]
+    val ran = admits(i, o)
+    all {
+      br' = br.replaceAt(i,
+        if (ran) { pc: b.pc + 1, spent: b.spent + spend(o), raised: false }
+        else { pc: b.pc + 1, spent: b.spent, raised: not(o.catches) }),
+      events' = events.append({ branch: i, id: o.id, ran: ran }),
+      pc' = pc, meter' = meter, base' = base, lastRan' = lastRan, last' = ("branch", i),
+    }
+  }
+
+  // The barrier: every branch has finished, and their spend is folded into the run's meter.
+  action barrier = all {
+    pc == "gather", active == Set(),
+    pc' = "last",
+    meter' = if (not(roundRaised) or design.foldRefused) meter + branchSpend else meter,
+    base' = base, br' = br, events' = events, lastRan' = lastRan, last' = ("barrier", 0),
+  }
+
+  // The run, having caught the round's refusal if it raised one, makes its last call, which the
+  // run's ceiling gates.
+  action runLast = all {
+    pc == "last",
+    pc' = "done",
+    lastRan' = if (meter < ceiling) "ran" else "refused",
+    meter' = if (meter < ceiling) meter + lastCall.cost else meter,
+    base' = base, br' = br, events' = events, last' = ("last", 0),
+  }
+
   action stutter = all {
-    atTerminal,
-    branches' = branches, spent' = spent, spentPer' = spentPer, executed' = executed }
+    pc == "done",
+    pc' = pc, meter' = meter, base' = base, br' = br, events' = events, lastRan' = lastRan,
+    last' = ("stutter", 0),
+  }
 
-  action step = any { stepBranch, stutter }
+  action step = any { runFirst, branchStep, barrier, runLast, stutter }
 
-  // --- invariant ---
+  // --- invariants ---
 
-  // Confluence: every reachable terminal's executed bag is the schedule-independent value.
-  //  Model B: HOLDS on every interleaving.
-  //  Model S: VIOLATED — a reachable terminal has executed {10,11} (a1,a2 ran, b1 refused),
-  //           differing from another schedule's {10,20}. The counterexample IS the schedule.
-  val confluent: bool = atTerminal implies (executed == canonicalExecuted)
+  // Once the round is over, each branch has done what it does run alone under its share: the same
+  // ops ran and were refused, the same spend, and the same raise.
+  val roundOver: bool = pc == "last" or pc == "done"
+  invariant branchesDecideAlone: bool = roundOver implies br.indices().forall(i =>
+    val a = alone(i, share)
+    events.select(e => e.branch == i) == a.events and br[i].spent == a.spent
+      and br[i].raised == a.raised)
 
-  // Expected to be violated: a schedule drains every branch, so `confluent` is checked at a
-  // terminal it can fail on.
-  val neverAtTerminal: bool = not(atTerminal)
+  // The last call runs only while what the run has spent is under the ceiling.
+  invariant lastUnderCeiling: bool =
+    lastRan == "ran" implies firstCall.cost + branchSpend < ceiling
 
-  val vars = (branches, spent, spentPer, executed)
+  // --- observations ---
+  observation reachedDone: bool = pc == "done"
+  observation reachedCaughtGoesOn: bool =
+    roundOver and events.select(e => e.branch == 0 and e.id == 12) != List()
+  observation reachedRoundRaised: bool = roundOver and roundRaised
+  observation reachedLastRefused: bool = lastRan == "refused"
+
+  // --- witnesses: schedules of the round, each replayed on both engines and registered to be
+  // violated (`tests/test_budget_replay.py`) ---
+  def doneWith(order: List[int]): bool =
+    pc == "done" and events.foldl(List(), (l, e) => l.append(e.branch)) == order
+  val neverDoneBranchZeroFirst: bool = not(doneWith([0, 0, 0, 1, 1]))
+  val neverDoneBranchOneFirst: bool = not(doneWith([1, 1, 0, 0, 0]))
+  val neverDoneInterleaved: bool = not(doneWith([0, 1, 0, 1, 0]))
+
+  val vars = (pc, meter, base, br, events, lastRan, last)
 }

@@ -12,7 +12,7 @@ every permutation of every row, because they are the ones an implementation gets
 `(A-tags)`: the model tags asks and reasons with abstract Nats; Python carries `Ask` objects and
 reason strings. The mapping is positional and total — tag `n` becomes `Ask("p{n}", ...)` /
 `"reason-{n}"` — so a row's fused payload ORDER is observable, which is the half of the fold that
-is not order-free.
+is not order-free. A spend `n` becomes `Exceeded(n, 1.0)`.
 
 Each row's expected ruling decodes from the vector file alone, so a `combine` that fused its
 payload in the wrong order fails here. The rows are finite: they show the live function agrees
@@ -27,7 +27,20 @@ from typing import Any
 
 import pytest
 
-from effective.govern import Ask, Park, Proceed, Refusal, Refuse, combine
+from effective.govern import (
+    Ask,
+    BudgetRefused,
+    Exceeded,
+    Park,
+    Proceed,
+    Refusal,
+    Refuse,
+    Refused,
+    combine,
+    refused,
+)
+from effective.keys import Key
+from effective.ops import AppendLedgerRow, LedgerRow
 
 _VECTORS_PATH = Path(__file__).resolve().parents[1] / "formal" / "govern_vectors.json"
 VECTORS: list[dict[str, Any]] = json.loads(_VECTORS_PATH.read_text())
@@ -48,8 +61,9 @@ def _verdict(spec: dict[str, Any]):
             return Proceed()
         case {"kind": "park", "asks": asks}:
             return Park(tuple(_ask(t) for t in asks))
-        case {"kind": "refuse", "reasons": reasons}:
-            return Refuse(tuple(Refusal(f"p{t}", f"reason-{t}") for t in reasons))
+        case {"kind": "refuse", "reasons": reasons, "spent": spent}:
+            refusals = tuple(Refusal(f"p{t}", f"reason-{t}") for t in reasons)
+            return Refuse(refusals, None if spent is None else Exceeded(spent, 1.0))
     raise AssertionError(f"unknown verdict in the vector file: {spec}")
 
 
@@ -90,6 +104,28 @@ def test_every_permutation_fuses_its_payloads_in_its_own_order(row: dict[str, An
                 assert list(fused) == asks
             case Proceed():
                 assert (refusals, asks) == ([], [])
+
+
+OP = AppendLedgerRow(row=LedgerRow(event_id=Key.parse("e1"), kind="commitment"))
+
+
+@pytest.mark.parametrize("row", ROWS)
+def test_every_permutation_raises_the_same_exception(row: dict[str, Any]):
+    """`spent_isSome_perm`, and what the gate makes of it: a budget's refusal anywhere in the
+    council is raised as `BudgetRefused`, which a loop does not route around."""
+    verdicts = [_verdict(v) for v in row["verdicts"]]
+    raised = set()
+    for order in permutations(verdicts):
+        match combine(order):
+            case Refuse() as refusal:
+                raised.add(type(refused(OP, refusal)))
+    match row["ruling"]:
+        case {"kind": "refuse", "spent": None}:
+            assert raised == {Refused}
+        case {"kind": "refuse"}:
+            assert raised == {BudgetRefused}
+        case _:
+            assert raised == set()
 
 
 @pytest.mark.parametrize("row", ROWS)

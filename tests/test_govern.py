@@ -2,8 +2,9 @@
 
 Infra-free: the gate is driven directly through `drive_through` (the same instrument
 `test_permission.py` uses), with a hand-driven generator where a park's suspend/resume has to be
-observed op by op. The durable park — worker-death, resume, exactly-once — is the Quint model's
-half (`formal/quint/govern_park.qnt`) plus `test_govern_durable.py` on the pg-test container.
+observed op by op. The durable park, its ruling read back by name on replay, is the Quint
+model's half (`formal/quint/govern_park.qnt`, replayed on both engines by
+`test_govern_replay.py`) plus `test_govern_durable.py` on the pg-test container.
 
 The central case here is the **fused park**: two heterogeneous policies (a run-scoped accumulator
 and an approval classifier) blocking the same op must produce ONE `AwaitEvent` carrying BOTH
@@ -278,7 +279,7 @@ def test_a_gate_that_never_settles_refuses_rather_than_parking_forever():
 
     with pytest.raises(Refused, match=f"did not settle after {MAX_PASSES}"):
         _keep_answering()
-    # One park per ruling the gate may absorb, as `govern_park.qnt` refuses at `maxPasses`.
+    # One park per ruling the gate may absorb, as `govern_park.qnt` refuses at `MAX_PASSES`.
     assert all(isinstance(op, AwaitEvent) for op in parks)
     assert len(parks) == MAX_PASSES
 

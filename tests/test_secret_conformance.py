@@ -17,11 +17,10 @@ A reference `r` is `SecretRef(scope="s", name=str(r), purpose="p")`, its credent
 with the `Secret` itself. Every row also checks that no canary appears anywhere the run wrote.
 
 A tool span over a pydantic model holding a `Secret` refuses to be built, where the model, which
-has no models, shows the secret's reference (`spans_refuse`). Where the model's refusal names a
-reference, the Python's may name another or none:
-`to_jsonable_python` refuses a `Secret` as an unknown type without naming it, and `held` names
-the secret it meets first, which need not be the first in the value. A row checks that a named
-reference is one the value holds.
+has no models, shows the secret's reference (`spans_refuse`). The model's theorems hold whichever
+of a value's references a refusal names, and a row lists them all. The Python's refusal names one
+or none: `to_jsonable_python` refuses a `Secret` as an unknown type without naming it, and `held`
+names the secret its walk meets first. A row checks that a named reference is one it lists.
 """
 
 import io
@@ -171,11 +170,11 @@ def shows(text: str, expected: list[dict[str, int]]) -> bool:
     return True
 
 
-def refusal_names(refused: BaseException, raw: Any) -> bool:
-    """A refusal names no reference, or one the value holds, and never a credential."""
+def refusal_names(refused: BaseException, names: set[str]) -> bool:
+    """Whether a refusal names no reference, or one of `names`."""
     if isinstance(refused, SecretRecorded):
         named = refused.ref.name
-        return named in held_refs(raw) and f"s/{named}" in str(refused)
+        return named in names and f"s/{named}" in str(refused)
     return isinstance(refused, PydanticSerializationError)
 
 
@@ -328,6 +327,13 @@ def spans_refuse(row: Mapping[str, Any], shape: str) -> bool:
     )
 
 
+def named(row: Mapping[str, Any]) -> set[str]:
+    """The references a row's refusal may name: those the model lists, or, where the model displays
+    what the Python refuses or the cache drops, those the value holds."""
+    listed = {str(atom["ref"]) for atom in row.get("refused", ())}
+    return listed or held_refs(row["value"])
+
+
 @pytest.mark.parametrize("shape", PAIRS)
 @pytest.mark.parametrize("row", SURFACES, ids=lambda row: f"{row['surface']}:{row['value']}")
 def test_a_surface_writes_what_the_model_says(row, shape):
@@ -340,7 +346,7 @@ def test_a_surface_writes_what_the_model_says(row, shape):
         if "refused" in row or spans_refuse(row, shape):
             with pytest.raises((SecretRecorded, PydanticSerializationError)) as refused:
                 written_to(v)
-            assert refusal_names(refused.value, row["value"])
+            assert refusal_names(refused.value, named(row))
             assert not any(c in f"{refused.value} {refused.value.args}" for c in secrets)
             continue
         written, left = written_to(v)
@@ -437,7 +443,7 @@ def test_a_run_over_a_tape_asks_and_records_what_the_model_says(row):
     run = program(row["program"], ctx, adapter, seen)
     refused = attempt(lambda: DurableHandler(ctx, adapter).run(run))
     failed, text = refused is not None, f"{refused} {getattr(refused, 'args', ())}"
-    assert refused is None or refusal_names(refused, row["program"])
+    assert refused is None or refusal_names(refused, held_refs(row["program"]))
     assert (adapter.asked, failed) == (row["asked"], row["failed"])
     secrets = canaries(row["program"]) | {canary(1000 + r) for r in range(16)}
     assert not any(c in f"{text} {ctx.log!r} {first.log!r}" for c in secrets)

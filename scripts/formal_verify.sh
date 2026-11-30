@@ -13,25 +13,25 @@ PIN=infra/formal/PIN.txt
 QUINT="$PWD/infra/formal/node_modules/.bin/quint"
 [ -x "$QUINT" ] || { echo "formal-verify: no pinned quint — run 'just formal-setup' first." >&2; exit 1; }
 
-APALACHE=$(awk '$1=="apalache"{print $2}' $PIN)
-JAR="$HOME/.quint/apalache-dist-$APALACHE/apalache/lib/apalache.jar"
-[ -f "$JAR" ] || { echo "formal-verify: apalache dist missing — run 'just formal-setup' first." >&2; exit 1; }
-EXPECT=$(awk '$1=="apalache.jar.sha256"{print $2}' $PIN)
-ACTUAL=$(sha256sum "$JAR" | cut -d' ' -f1)
-if [ "$EXPECT" != "$ACTUAL" ]; then
-    echo "formal-verify: apalache.jar sha256 MISMATCH (expected $EXPECT, got $ACTUAL) — refusing." >&2
-    exit 1
-fi
+bash scripts/formal_apalache_check.sh formal-verify
 
 # FORMAL_REGISTRY names another list, as `just formal-verify-slow` does.
 # shellcheck source=scripts/formal_checks.sh
 source "${FORMAL_REGISTRY:-scripts/formal_checks.sh}"
 cd formal/quint
 
+# A check that must pass. quint exits 0 on an observation it looked for and missed, so a run with
+# `--search-observations` must also list each one reached (`all_observed`, in the registry).
 run_check() {
     echo "==> $*"
-    local t0=$SECONDS
-    "$QUINT" "$@"
+    local t0=$SECONDS out rc=0
+    out=$("$QUINT" "$@" 2>&1) || rc=$?
+    echo "$out"
+    (( rc == 0 )) || exit "$rc"
+    if [[ " $* " == *" --search-observations "* ]] && ! all_observed "$out"; then
+        echo "    OBSERVATIONS FAILED: quint reached no observation, or missed one" >&2
+        exit 1
+    fi
     echo "    (done in $((SECONDS-t0))s)"
 }
 
@@ -62,6 +62,7 @@ run_tooth() {
     local dir
     dir=$(mktemp -d)
     sed "s/$from/$to/" "$file" > "$dir/bug_$file"
+    cp common.qnt "$dir/"  # the module the models import
     local out
     # shellcheck disable=SC2086
     if out=$(cd "$dir" && "$QUINT" verify "bug_$file" $args 2>&1); then
@@ -78,16 +79,31 @@ run_tooth() {
     echo "    broke, as it must"
 }
 
+# Each entry's time goes to the timing log (scripts/formal_timing.py), the entry as the container
+# gate names it, so the two logs compare entry by entry.
+times=$(mktemp)
+trap 'rm -f "$times"' EXIT
+t0=$SECONDS
+timed() {
+    local label=$1 start=$SECONDS
+    shift
+    "$@"
+    printf '%s\t%s\n' "$label" "$((SECONDS-start))" >> "$times"
+}
 for c in "${FORMAL_CHECKS[@]}"; do
     # shellcheck disable=SC2086
-    run_check $c
+    timed "check|$c" run_check $c
 done
 for v in "${FORMAL_EXPECT_VIOLATION[@]}"; do
     IFS='|' read -r file args what <<< "$v"
-    run_expect_violation "$file" "$args" "$what"
+    timed "violation|$v" run_expect_violation "$file" "$args" "$what"
 done
 for t in "${FORMAL_TEETH[@]}"; do
     IFS='|' read -r file from to args what <<< "$t"
-    run_tooth "$file" "$from" "$to" "$args" "$what"
+    timed "tooth|$t" run_tooth "$file" "$from" "$to" "$args" "$what"
 done
-echo "formal-verify (host): ${#FORMAL_CHECKS[@]} checks + ${#FORMAL_EXPECT_VIOLATION[@]} expected violations + ${#FORMAL_TEETH[@]} teeth passed."
+recipe=formal-verify-host
+[[ -z $FORMAL_REGISTRY ]] || recipe="formal-verify-host:$(basename "$FORMAL_REGISTRY" .sh)"
+{ cat "$times"; printf 'total\t%s\n' "$((SECONDS-t0))"; } \
+    | (cd ../.. && python3 scripts/formal_timing.py "$recipe" --jobs 1)
+echo "formal-verify (host): ${#FORMAL_CHECKS[@]} checks + ${#FORMAL_EXPECT_VIOLATION[@]} expected violations + ${#FORMAL_TEETH[@]} teeth passed in $((SECONDS-t0))s."

@@ -1,231 +1,337 @@
-import Mathlib.Logic.Function.Defs
+import Mathlib.Logic.Function.Basic
+import Mathlib.Data.List.Nodup
+import Effective.Scopes
 
 /-!
-# Effective: names track (T1: no aliasing / invariant I1)
+# Effective: the walk gives every op it places a key of its own
 
-Formalizes durable `gather` checkpoint keying from Effective's operational
-semantics. A checkpoint name is generated from its nesting path of
-gather frames `(g, i)` (the gather-occurrence id `g` and the branch index `i`)
-plus the local step index.
+A durable run stores each op's checkpoint under a key, and a replay finds the checkpoint again by
+recomputing the key. Two ops placed under one key would share a checkpoint: the second would
+replay the first's result. This file models how the code numbers a run's ops and proves that it
+gives each op a distinct key.
 
-This file is the first two nodes of the proof DAG:
+The code's rule is `FramePosition` in `effective.keys.frame`, which every walk (recording, replay,
+the durable handler, the fork drivers) holds one of per **thread of control**:
 
-* **L1.1**: the `Key` type and the two encoders (`key`, the correct one;
-  `keyBad`, the buggy one).
-* **L1.2**: the *regression*, the cross-gather collision, reproduced
-  as a `decide`-checked fact. The bug was that the key prefix used only the branch
-  index `i` (`gather:i:`), dropping the gather id `g` (`gather:g:i:`), so two
-  *different* gathers at the same branch index produced the same name and one
-  gather's `Step-Replay` fired on the other's stale checkpoint.
+* a step's key is its own identity under the thread's frames, at its **occurrence**: the count of
+  earlier placements of the same full key in the thread (`FramePosition.place`), stored as `#N`
+  past the first;
+* a sleep's identity is `sleep:{n}`, `n` the thread's sleep ordinal (`next_sleep`), then placed as
+  a step is;
+* a gather takes the thread's next gather ordinal `g` (`next_gather`), and its branch `i` runs as a
+  fresh thread under the frame `gather:{g},{i};`;
+* a race takes the thread's next race ordinal `r` (`next_race`), its branch `i` runs as a fresh
+  thread under `race:{r},{i};`, and the race itself records its choice and its endings under
+  `race:{r};` (`race_choice`, `race_endings`);
+* a scope runs its body in the same thread under one more frame, its atom, so the body shares the
+  thread's ordinals and placement counts (`RecordingHandler._scope`).
 
-We model the structured encoding `key : Key → List Nat` (node L1.3, which
-sidesteps string parsing) and prove *that* injective (`key_injective`).
+`walk` is that rule over a workflow tree, and `walk_nodup` the theorem: the keys one walk places
+are pairwise distinct, for every tree. The key here is structured (frames, identity, occurrence);
+`Scopes.lean` proves the stored string determines the frames' atoms and the identity, and the rest
+of the way to distinct strings rests on the code's refusals (`formal/correspondence/name-encoding.md`'s
+Assumptions). `KeyVectors.lean` holds this walk to the code's: `tests/test_key_walk_conformance.py`
+records, replays, and durably runs each fixture tree and requires the code's keys to be ones this
+walk places.
 
-## The deferred boundary, named
+A step here is placed unnumbered: the code places a key that already carries an occurrence as
+written, and refuses an author's numbered step name, await name, and ledger id.
 
-One tier is *deliberately* not proved in Lean: the runtime **serialization**
-
-  `serialize : Key → String`
-
-which is the bytes the handlers emit (`gather:{g},{i};{step}` for a gathered leaf,
-`ledger;{id}`, `step;{name}`). The obligation it carries is
-
-> **(A-serialize)** `serialize` is injective on well-formed keys; equivalently,
-> it factors through `key` by an injective string encoding, so
-> `serialize k₁ = serialize k₂ → k₁ = k₂`.
-
-We do **not** discharge (A-serialize) here: a Lean proof would have to model the
-behavior of Python's `str`, the regress the `formal/quint` README refuses
-(*we have turtles, but not all the way down*). The model↔code gap is held by
-agency rather than a formal harness. (A-serialize) is a **named assumption,
-discharged in the codebase** two ways:
-
-* **By construction.** `compose_key` (`src/effective/keys/processor.py`) is the
-  single op-key producer, and the statics it composes are *parsed*
-  (`src/effective/keys/grammar.py`): a value reaching a hole must be a well-formed
-  **atom**, and an atom may not contain a separator, so arity is countable from the
-  bytes with no registry. Nothing is escaped; a delimiter-bearing value is
-  *refused*. Every key opens with its own **arm term** (`step;ledger:x` is not
-  `ledger:x`), so the arms' regions are disjoint by construction. `op_key(Gather)`
-  *raises*: a gather has no aliasable content-key, so its leaves are keyed only by
-  the positional `gather:{g},{i};` frame, which **is** this file's `key` frame
-  structure serialized. The delimiter aliasing this forecloses is `Scopes.lean`'s
-  `flattenBad` foil at the key layer: `(a, 12)` vs `(a1, 2)`.
-
-  For the tier argument: the encoding is a grammar with a parser, so injectivity
-  is a property of a parse/render pair, which is closer to dischargeable than a
-  property of Python's string formatting. It is still not discharged here.
-* **By sampling.** `tests/test_op_key_injectivity.py` (`op_key(Gather)` raises;
-  adjacent interpolations are refused), `tests/test_gather.py`
-  `test_two_same_arity_gathers_get_distinct_positional_keys`, and the
-  cross-backend `tests/test_conformance.py`
-  `test_durable_gather_keys_distinct_across_two_same_shaped_gathers`.
-
-`Scopes.lean` *does* prove the string layer for the **scope** grammar
-(`flatten_injective_on`, L1.8): the one interpolation whose split-at-`/`
-argument is clean enough to induct on. The gather-path and arm-tag serializations
-stay in the by-construction and sampling tiers by choice: a parameter grid samples
-op-shape × value-shape × delimiter × `PYTHONHASHSEED` × backend, and a left inverse
-over the grammar, `parse (render k) = some k`, would prove them for every key.
+Two counterexamples show why the numbering is needed, each a collision checked by `decide`: a gather frame that
+drops the gather's ordinal (the collision between two gathers' calls), and a step placed with
+no occurrence.
 -/
 
 namespace Effective.Keys
 
-/-- A gather frame: the gather-occurrence id `g` and the branch index `i`. -/
-abbrev Frame := Nat × Nat
-
-/-- A checkpoint location: the nesting path of gather frames, outermost first. -/
-abbrev Loc := List Frame
-
-/-- A structured checkpoint key: its location and the local step index. -/
-structure Key where
-  loc : Loc
-  step : Nat
+/-- A frame on a key's path: an author's scope atom, a gather branch `gather:{g},{i}`, a race
+    branch `race:{r},{i}`, or the race's own record frame `race:{r}`. -/
+inductive Fr where
+  | scope (a : String)
+  | gather (g i : Nat)
+  | race (r i : Nat)
+  | raceRec (r : Nat)
 deriving DecidableEq, Repr
 
-/-- Correct keying: every frame contributes *both* its gather id and its branch
-    index, then the step. Injective — that proof is L1.3, `key_injective` below.
+/-- A placed key: the frames outermost first, the op's own identity (`step;tool:a`, `sleep:3`,
+    `choice`), and its occurrence in the thread, `1` for the bare key and `N` for `#N`. -/
+structure Key where
+  frames : List Fr
+  ident : String
+  occ : Nat
+deriving DecidableEq, Repr
 
-    Runtime correspondence: a `Frame = (g, i)` is the handler's monotonic
-    `_gather_seq` (`g`) paired with the branch index (`i`) — see
-    `recording.py` / `absurd.py` — so the runtime `gather:{g}:{i}:` path *builds*
-    this `key`'s frame order, `flatMap (fun f => [f.1, f.2])`. `op_key(Gather)`
-    raises rather than emitting a non-path key, so a gather never contributes an
-    aliasable content-key; only its leaves are named, by this structure. -/
-def key (k : Key) : List Nat :=
-  (k.loc.flatMap (fun f => [f.1, f.2])) ++ [k.step]
+/-- A workflow tree: what a walk meets, in order. A step stands for every op the walk places by
+    its own identity (a step, an await, a ledger append, an artifact). -/
+inductive Op where
+  | step (ident : String)
+  | sleep
+  | gather (branches : List (List Op))
+  | race (branches : List (List Op))
+  | scoped (atom : String) (body : List Op)
 
-/-- Buggy keying (the cross-gather collision): the gather id `g` is dropped, keeping
-    only the branch index `i`. Not injective — see `keyBad_not_injective`. -/
-def keyBad (k : Key) : List Nat :=
-  (k.loc.map (fun f => f.2)) ++ [k.step]
+/-- One thread of control's ordinals, `FramePosition`: the next gather, race and sleep ordinals,
+    and how many times each full key (frames and identity) has been placed. -/
+structure Pos where
+  gather : Nat
+  race : Nat
+  sleep : Nat
+  placed : List Fr × String → Nat
 
-/-- Two distinct sibling gathers (`g = 0` vs `g = 1`), same branch, same step. -/
-def collideA : Key := ⟨[(0, 0)], 0⟩
-def collideB : Key := ⟨[(1, 0)], 0⟩
+/-- A fresh thread: every ordinal at zero and nothing placed. A gather's or a race's branch starts
+    one. -/
+def Pos.fresh : Pos := ⟨0, 0, 0, fun _ => 0⟩
 
-/-- **L1.2 (regression, by `decide`).** Under the buggy keying the two distinct
-    keys collide: the gather id that would tell them apart was thrown away. -/
-example : keyBad collideA = keyBad collideB ∧ collideA ≠ collideB := by decide
+/-- `FramePosition.place`: the key at its next occurrence, and the count raised. -/
+def Pos.place (σ : Pos) (fs : List Fr) (n : String) : Pos × Key :=
+  let c := σ.placed (fs, n) + 1
+  ({ σ with placed := Function.update σ.placed (fs, n) c }, ⟨fs, n, c⟩)
 
-/-- The fix, on the *same* witnesses: correct keying keeps `g`, so the two keys
-    do not collide. -/
-example : key collideA ≠ key collideB := by decide
+mutual
+/-- The keys a thread places walking `ops` under `path` from `σ`, and the thread's ordinals
+    after. -/
+def walk (path : List Fr) : Pos → List Op → Pos × List Key
+  | σ, [] => (σ, [])
+  | σ, o :: os =>
+      let a := walkOp path σ o
+      let b := walk path a.1 os
+      (b.1, a.2 ++ b.2)
 
-/-- **L1.2 as the named property.** `keyBad` is not injective — the negative half
-    of invariant I1. (The positive half, `Function.Injective key`, is L1.3.) -/
-theorem keyBad_not_injective : ¬ Function.Injective keyBad := by
-  intro h
-  exact absurd (h (show keyBad collideA = keyBad collideB by decide)) (by decide)
+/-- The keys one op places. -/
+def walkOp (path : List Fr) : Pos → Op → Pos × List Key
+  | σ, .step n =>
+      let p := σ.place path n
+      (p.1, [p.2])
+  | σ, .sleep =>
+      let p := ({ σ with sleep := σ.sleep + 1 } : Pos).place path ("sleep:" ++ toString σ.sleep)
+      (p.1, [p.2])
+  | σ, .gather bs =>
+      ({ σ with gather := σ.gather + 1 }, branches path (.gather σ.gather) 0 bs)
+  | σ, .race bs =>
+      ({ σ with race := σ.race + 1 },
+        ⟨path ++ [.raceRec σ.race], "choice", 1⟩ :: branches path (.race σ.race) 0 bs
+          ++ [⟨path ++ [.raceRec σ.race], "endings", 1⟩])
+  | σ, .scoped a body => walk (path ++ [.scope a]) σ body
 
-/-- Core of L1.3: the structured encoding is injective on the underlying
-    `(loc, step)` data. Proven by induction on the two location lists in lockstep —
-    the step rides along untouched until the base case, where it is finally
-    compared. -/
-private theorem enc_inj :
-    ∀ (la lb : Loc) (sa sb : Nat),
-      la.flatMap (fun f => [f.1, f.2]) ++ [sa]
-        = lb.flatMap (fun f => [f.1, f.2]) ++ [sb] →
-      la = lb ∧ sa = sb := by
-  intro la
-  induction la with
-  | nil =>
-      intro lb sa sb h
-      cases lb with
-      | nil => simpa using h
-      | cons b lb' => obtain ⟨gb, ib⟩ := b; simp at h
-  | cons a la' ih =>
-      intro lb sa sb h
-      obtain ⟨ga, ia⟩ := a
-      cases lb with
-      | nil => simp at h
-      | cons b lb' =>
-          obtain ⟨gb, ib⟩ := b
-          simp only [List.flatMap_cons, List.cons_append, List.nil_append,
-            List.cons.injEq] at h
-          obtain ⟨hg, hi, hrest⟩ := h
-          obtain ⟨hloc, hs⟩ := ih lb' sa sb hrest
-          subst hg; subst hi; subst hloc; subst hs
-          exact ⟨rfl, rfl⟩
+/-- The keys of branches `i, i+1, …`, each a fresh thread under the frame `frame i`. -/
+def branches (path : List Fr) (frame : Nat → Fr) : Nat → List (List Op) → List Key
+  | _, [] => []
+  | i, b :: bs => (walk (path ++ [frame i]) Pos.fresh b).2 ++ branches path frame (i + 1) bs
+end
 
-/-- **L1.3.** The correct keying is injective — distinct checkpoints get distinct
-    names. This is the *positive* half of invariant I1, the one `decide` cannot
-    reach (it quantifies over all keys, of which there are infinitely many). -/
-theorem key_injective : Function.Injective key := by
-  rintro ⟨la, sa⟩ ⟨lb, sb⟩ h
-  simp only [key] at h
-  obtain ⟨hloc, hs⟩ := enc_inj la lb sa sb h
-  subst hloc; subst hs
-  rfl
+/-! ## The stored string -/
 
-/-- The §2.4 prefix `p_{g,i}` on the structured layer: running a checkpoint inside
-    branch `i` of gather `g` prepends the frame `(g, i)` to its location path. -/
-def underBranch (g i : Nat) (k : Key) : Key := ⟨(g, i) :: k.loc, k.step⟩
+/-- A frame's atom: `gather_prefix`, `race_prefix` and the race record's frame in
+    `effective.keys.processor`, or the author's scope atom. -/
+def Fr.atom : Fr → String
+  | .scope a => a
+  | .gather g i => s!"gather:{g},{i}"
+  | .race r i => s!"race:{r},{i}"
+  | .raceRec r => s!"race:{r}"
 
-/-- **L1.4 (domain disjointness).** Two positions with different `(g, i)` frames —
-    different branches of one gather (`i ≠ i'`) *or* different gathers (`g ≠ g'`) —
-    never produce the same name, for any inner keys. The cross-gather collision is
-    exactly the `g ≠ g'` case of this failing. Follows from `key_injective`: equal
-    names force equal keys, hence equal head frames, contradicting `hne`. -/
-theorem branch_disjoint {g i g' i' : Nat} (hne : (g, i) ≠ (g', i')) (k k' : Key) :
-    key (underBranch g i k) ≠ key (underBranch g' i' k') := by
-  intro h
-  have hu := key_injective h
-  simp only [underBranch, Key.mk.injEq, List.cons.injEq] at hu
-  exact hne hu.1.1
+/-- The string a key is stored under: `Scopes.flatten` over the frames' atoms and the identity,
+    then `#N` past the first occurrence (`Key.occurrence`). -/
+def Key.stored (k : Key) : String :=
+  String.ofList (Scopes.flatten (k.frames.map (·.atom.toList)) k.ident.toList)
+    ++ if k.occ ≤ 1 then "" else s!"#{k.occ}"
 
-/-- Concrete (the sibling case of `branch_disjoint`): branches 0 and 1 of the same
-    gather give the *same* inner key distinct names — the bug scenario, now ruled
-    out at the branch level. The `(7,0) ≠ (7,1)` side-condition is itself `decide`d. -/
-example (k : Key) : key (underBranch 7 0 k) ≠ key (underBranch 7 1 k) :=
-  branch_disjoint (by decide) k k
+/-! ## Counterexamples -/
 
-/-- **L1.5 (Gather totality — the export).** Across a whole gather `g`, the name
-    assignment `(branch index, inner key) ↦ name` is injective: no two checkpoints
-    anywhere in the fan-out share a name. A finite map's disjoint union `⨄ᵢ Cᵢ` is
-    defined exactly when its key assignment has no collisions, so this *is* the
-    (Gather) side-condition discharged on the encoder side — the lemma the Quint
-    model imports as an assumption rather than re-deriving at every state. -/
-theorem gather_naming_injective (g : Nat) :
-    Function.Injective (fun p : Nat × Key => key (underBranch g p.1 p.2)) := by
-  rintro ⟨i, ki, ks⟩ ⟨j, ki', ks'⟩ h
-  have hu := key_injective h
-  simp only [underBranch, Key.mk.injEq, List.cons.injEq, Prod.mk.injEq] at hu
-  obtain ⟨⟨⟨_, hij⟩, hloc⟩, hstep⟩ := hu
-  subst hij; subst hloc; subst hstep
-  rfl
+/-- Two gathers of one branch each, the same step in both. -/
+def twoGathers : List Op := [.gather [[.step "step;tool:a"]], .gather [[.step "step;tool:a"]]]
 
-/-! ## Trust check (click these; output renders in the VS Code Infoview)
+/-- A gather frame with its ordinal dropped: `gather:{i}` for `gather:{g},{i}`. -/
+def dropOrdinal : Fr → Fr
+  | .gather _ i => .gather 0 i
+  | f => f
 
-`#print axioms` is the structural review check for the whole Lean side: it reports
-exactly which axioms a theorem rests on. For this regression it reports **"does not
-depend on any axioms"** — `decide` produced a fully axiom-free kernel proof (not
-even `propext`/`Classical.choice`/`Quot.sound`). In particular it does **not** list
-`Lean.ofReduceBool`, which `native_decide` would add: that absence is the payoff of
-`decide` over `native_decide` — the *kernel* verified the computation, so the
-compiler stays out of the trusted base. (A stray `sorryAx` here would mean an
-unfinished proof; a stray `ofReduceBool`, that we trusted the compiler.) -/
+/-- **The gather ordinal's regression, by `decide`.** Without the ordinal the two gathers' steps
+    are placed under one key. -/
+example :
+    (walk [] Pos.fresh twoGathers).2.map (fun k => { k with frames := k.frames.map dropOrdinal })
+      = [⟨[.gather 0 0], "step;tool:a", 1⟩, ⟨[.gather 0 0], "step;tool:a", 1⟩] := by decide
 
-#check keyBad_not_injective   -- ¬ Function.Injective keyBad
-#print axioms keyBad_not_injective
+/-- The walk on the same tree: the second gather is `gather:1,0`. -/
+example :
+    (walk [] Pos.fresh twoGathers).2
+      = [⟨[.gather 0 0], "step;tool:a", 1⟩, ⟨[.gather 1 0], "step;tool:a", 1⟩] := by decide
 
-#check key_injective          -- Function.Injective key
-#print axioms key_injective
+/-- **The occurrence's regression, by `decide`.** One step twice in a thread: with the occurrence
+    dropped, the two placements share a key; the walk places the second at `#2`. -/
+example :
+    (walk [] Pos.fresh [.step "step;tool:a", .step "step;tool:a"]).2.map (·.occ) = [1, 2]
+      ∧ (walk [] Pos.fresh [.step "step;tool:a", .step "step;tool:a"]).2.map
+          (fun k => (k.frames, k.ident)) = [([], "step;tool:a"), ([], "step;tool:a")] := by decide
 
-#check branch_disjoint
-#print axioms branch_disjoint
-#check gather_naming_injective
-#print axioms gather_naming_injective
+/-! ## The proof -/
 
--- Frame-order correspondence (§2.4): one gather frame `(g, i)` then a step
--- serializes as `[g, i, step]` — the same order the runtime `gather:{g}:{i}:`
--- path emits. Definitional, so a frame-order regression breaks the build.
-example (g i s : Nat) : key ⟨[(g, i)], s⟩ = [g, i, s] := rfl
+/-- The first frame past a thread's scopes: `none` for a key the thread placed itself, and the
+    branch or record frame for a key placed under one of the thread's gathers or races. -/
+def lead : List Fr → Option Fr
+  | [] => none
+  | .scope _ :: m => lead m
+  | f :: _ => some f
 
--- The encodings side by side: the collision, then the fix.
-#eval keyBad collideA   -- [0, 0]
-#eval keyBad collideB   -- [0, 0]   ← same ⇒ the bug
-#eval key    collideA   -- [0, 0, 0]
-#eval key    collideB   -- [1, 0, 0] ← differs in the gather id g ⇒ the fix
+/-- The ordinals only grow. -/
+structure Grows (σ σ' : Pos) : Prop where
+  gather : σ.gather ≤ σ'.gather
+  race : σ.race ≤ σ'.race
+  placed : ∀ x, σ.placed x ≤ σ'.placed x
+
+theorem Grows.refl (σ : Pos) : Grows σ σ := ⟨Nat.le_refl _, Nat.le_refl _, fun _ => Nat.le_refl _⟩
+
+theorem Grows.trans {σ₁ σ₂ σ₃ : Pos} (a : Grows σ₁ σ₂) (b : Grows σ₂ σ₃) : Grows σ₁ σ₃ :=
+  ⟨Nat.le_trans a.gather b.gather, Nat.le_trans a.race b.race,
+    fun x => Nat.le_trans (a.placed x) (b.placed x)⟩
+
+/-- Where a key a thread placed between `σ` and `σ'` sits in the thread's numbering: placed by the
+    thread itself at an occurrence counted in that span, or under a gather or race whose ordinal
+    was handed out in it. -/
+def Span (σ σ' : Pos) (k : Key) : Option Fr → Prop
+  | none => σ.placed (k.frames, k.ident) < k.occ ∧ k.occ ≤ σ'.placed (k.frames, k.ident)
+  | some (.gather g _) => σ.gather ≤ g ∧ g < σ'.gather
+  | some (.race r _) => σ.race ≤ r ∧ r < σ'.race
+  | some (.raceRec r) => σ.race ≤ r ∧ r < σ'.race
+  | some (.scope _) => False
+
+/-- Every key a walk from `σ` to `σ'` places lies under `path`, in the span. -/
+def Placed (path : List Fr) (σ σ' : Pos) (ks : List Key) : Prop :=
+  ∀ k ∈ ks, ∃ m, k.frames = path ++ m ∧ Span σ σ' k (lead m)
+
+theorem Span.widen {σ₁ σ₂ σ₃ σ₄ : Pos} {k : Key} {l : Option Fr}
+    (a : Grows σ₁ σ₂) (b : Grows σ₃ σ₄) (h : Span σ₂ σ₃ k l) : Span σ₁ σ₄ k l := by
+  match l, h with
+  | none, ⟨h₁, h₂⟩ => exact ⟨Nat.lt_of_le_of_lt (a.placed _) h₁, Nat.le_trans h₂ (b.placed _)⟩
+  | some (.gather _ _), ⟨h₁, h₂⟩ => exact ⟨Nat.le_trans a.gather h₁, Nat.lt_of_lt_of_le h₂ b.gather⟩
+  | some (.race _ _), ⟨h₁, h₂⟩ => exact ⟨Nat.le_trans a.race h₁, Nat.lt_of_lt_of_le h₂ b.race⟩
+  | some (.raceRec _), ⟨h₁, h₂⟩ => exact ⟨Nat.le_trans a.race h₁, Nat.lt_of_lt_of_le h₂ b.race⟩
+
+/-- Two spans that meet at `σ₂` share no key. -/
+theorem Span.disjoint {σ₁ σ₂ σ₃ : Pos} {k : Key} {l : Option Fr}
+    (a : Span σ₁ σ₂ k l) (b : Span σ₂ σ₃ k l) : False := by
+  match l, a, b with
+  | none, ⟨_, h₂⟩, ⟨h₃, _⟩ => exact absurd (Nat.lt_of_lt_of_le h₃ h₂) (Nat.lt_irrefl _)
+  | some (.gather _ _), ⟨_, h₂⟩, ⟨h₃, _⟩ => exact absurd (Nat.lt_of_lt_of_le h₂ h₃) (Nat.lt_irrefl _)
+  | some (.race _ _), ⟨_, h₂⟩, ⟨h₃, _⟩ => exact absurd (Nat.lt_of_lt_of_le h₂ h₃) (Nat.lt_irrefl _)
+  | some (.raceRec _), ⟨_, h₂⟩, ⟨h₃, _⟩ => exact absurd (Nat.lt_of_lt_of_le h₂ h₃) (Nat.lt_irrefl _)
+
+/-- A key under one of `branches`' frames: `frame j` for some `j ≥ i`. -/
+def Under (path : List Fr) (frame : Nat → Fr) (i : Nat) (ks : List Key) : Prop :=
+  ∀ k ∈ ks, ∃ j, i ≤ j ∧ ∃ m, k.frames = path ++ frame j :: m
+
+/-- Placing a key counts it in its own span. -/
+theorem place_ok (σ : Pos) (path : List Fr) (n : String) :
+    Grows σ (σ.place path n).1 ∧ Placed path σ (σ.place path n).1 [(σ.place path n).2] := by
+  refine ⟨⟨Nat.le_refl _, Nat.le_refl _, fun x => ?_⟩, ?_⟩
+  · by_cases hx : x = (path, n)
+    · subst hx; simp [Pos.place]
+    · simp [Pos.place, Function.update_of_ne hx]
+  · intro k hk
+    simp only [List.mem_singleton] at hk
+    subst hk
+    exact ⟨[], by simp [Pos.place], by simp [Pos.place, Span, lead]⟩
+
+mutual
+theorem walk_ok (path : List Fr) : ∀ (σ : Pos) (ops : List Op),
+    Grows σ (walk path σ ops).1 ∧ Placed path σ (walk path σ ops).1 (walk path σ ops).2
+      ∧ (walk path σ ops).2.Nodup
+  | σ, [] => ⟨Grows.refl σ, by simp [walk, Placed], by simp [walk]⟩
+  | σ, o :: os => by
+      obtain ⟨g₁, p₁, n₁⟩ := walkOp_ok path σ o
+      obtain ⟨g₂, p₂, n₂⟩ := walk_ok path (walkOp path σ o).1 os
+      simp only [walk]
+      refine ⟨g₁.trans g₂, ?_, ?_⟩
+      · intro k hk
+        rcases List.mem_append.1 hk with hk | hk
+        · obtain ⟨m, hm, hs⟩ := p₁ k hk
+          exact ⟨m, hm, hs.widen (Grows.refl σ) g₂⟩
+        · obtain ⟨m, hm, hs⟩ := p₂ k hk
+          exact ⟨m, hm, hs.widen g₁ (Grows.refl _)⟩
+      · refine List.nodup_append.2 ⟨n₁, n₂, fun k hk k' hk' he => ?_⟩
+        subst he
+        obtain ⟨m, hm, hs⟩ := p₁ k hk
+        obtain ⟨m', hm', hs'⟩ := p₂ k hk'
+        obtain rfl : m = m' := List.append_cancel_left (hm.symm.trans hm')
+        exact hs.disjoint hs'
+
+theorem walkOp_ok (path : List Fr) : ∀ (σ : Pos) (o : Op),
+    Grows σ (walkOp path σ o).1 ∧ Placed path σ (walkOp path σ o).1 (walkOp path σ o).2
+      ∧ (walkOp path σ o).2.Nodup
+  | σ, .step n => by
+      simp only [walkOp]
+      obtain ⟨g, p⟩ := place_ok σ path n
+      exact ⟨g, p, List.nodup_singleton _⟩
+  | σ, .sleep => by
+      simp only [walkOp]
+      obtain ⟨g, p⟩ := place_ok { σ with sleep := σ.sleep + 1 } path ("sleep:" ++ toString σ.sleep)
+      have g₀ : Grows σ { σ with sleep := σ.sleep + 1 } := ⟨Nat.le_refl _, Nat.le_refl _, fun _ => Nat.le_refl _⟩
+      exact ⟨g₀.trans g, fun k hk => by
+        obtain ⟨m, hm, hs⟩ := p k hk
+        exact ⟨m, hm, hs.widen g₀ (Grows.refl _)⟩, List.nodup_singleton _⟩
+  | σ, .gather bs => by
+      simp only [walkOp]
+      obtain ⟨u, nd⟩ := branches_ok path (.gather σ.gather) (fun _ _ h => by cases h; rfl) 0 bs
+      refine ⟨⟨Nat.le_succ _, Nat.le_refl _, fun _ => Nat.le_refl _⟩, fun k hk => ?_, nd⟩
+      obtain ⟨j, -, m, hm⟩ := u k hk
+      exact ⟨.gather σ.gather j :: m, hm, by simp [Span, lead]⟩
+  | σ, .race bs => by
+      simp only [walkOp]
+      obtain ⟨u, nd⟩ := branches_ok path (.race σ.race) (fun _ _ h => by cases h; rfl) 0 bs
+      have notRec : ∀ k ∈ branches path (.race σ.race) 0 bs, k.frames ≠ path ++ [.raceRec σ.race] := by
+        intro k hk he
+        obtain ⟨j, -, m, hm⟩ := u k hk
+        have := List.append_cancel_left (hm.symm.trans he)
+        simp at this
+      refine ⟨⟨Nat.le_refl _, Nat.le_succ _, fun _ => Nat.le_refl _⟩, fun k hk => ?_, ?_⟩
+      · simp only [List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hk
+        rcases hk with (rfl | hk) | rfl
+        · exact ⟨[.raceRec σ.race], rfl, by simp [Span, lead]⟩
+        · obtain ⟨j, -, m, hm⟩ := u k hk
+          exact ⟨.race σ.race j :: m, hm, by simp [Span, lead]⟩
+        · exact ⟨[.raceRec σ.race], rfl, by simp [Span, lead]⟩
+      · refine List.nodup_append.2 ⟨List.nodup_cons.2 ⟨fun hk => notRec _ hk rfl, nd⟩,
+          List.nodup_singleton _, fun k hk k' hk' he => ?_⟩
+        simp only [List.mem_singleton] at hk'
+        subst hk'
+        rcases List.mem_cons.1 hk with rfl | hk
+        · simp at he
+        · exact notRec k hk (by rw [he])
+  | σ, .scoped a body => by
+      simp only [walkOp]
+      obtain ⟨g, p, nd⟩ := walk_ok (path ++ [.scope a]) σ body
+      refine ⟨g, fun k hk => ?_, nd⟩
+      obtain ⟨m, hm, hs⟩ := p k hk
+      exact ⟨.scope a :: m, by simp [hm], hs⟩
+
+theorem branches_ok (path : List Fr) (frame : Nat → Fr) (inj : Function.Injective frame) :
+    ∀ (i : Nat) (bs : List (List Op)),
+      Under path frame i (branches path frame i bs) ∧ (branches path frame i bs).Nodup
+  | _, [] => ⟨by simp [branches, Under], by simp [branches]⟩
+  | i, b :: bs => by
+      obtain ⟨-, p, n₁⟩ := walk_ok (path ++ [frame i]) Pos.fresh b
+      obtain ⟨u, n₂⟩ := branches_ok path frame inj (i + 1) bs
+      have here : ∀ k ∈ (walk (path ++ [frame i]) Pos.fresh b).2, ∃ m, k.frames = path ++ frame i :: m :=
+        fun k hk => by
+          obtain ⟨m, hm, -⟩ := p k hk
+          exact ⟨m, by simp [hm]⟩
+      simp only [branches]
+      refine ⟨fun k hk => ?_, List.nodup_append.2 ⟨n₁, n₂, fun k hk k' hk' he => ?_⟩⟩
+      · rcases List.mem_append.1 hk with hk | hk
+        · obtain ⟨m, hm⟩ := here k hk
+          exact ⟨i, Nat.le_refl _, m, hm⟩
+        · obtain ⟨j, hj, m, hm⟩ := u k hk
+          exact ⟨j, Nat.le_of_succ_le hj, m, hm⟩
+      · subst he
+        obtain ⟨m, hm⟩ := here k hk
+        obtain ⟨j, hj, m', hm'⟩ := u k hk'
+        have h := List.append_cancel_left (hm.symm.trans hm')
+        simp only [List.cons.injEq] at h
+        exact absurd (inj h.1) (by omega)
+end
+
+/-- **The theorem.** The keys one walk places are pairwise distinct, for every workflow tree: no
+    two ops the walk places share a structured key. -/
+theorem walk_nodup (ops : List Op) : (walk [] Pos.fresh ops).2.Nodup :=
+  (walk_ok [] Pos.fresh ops).2.2
 
 end Effective.Keys

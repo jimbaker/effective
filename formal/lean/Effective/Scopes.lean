@@ -1,79 +1,112 @@
 import Mathlib.Logic.Function.Defs
+import Effective.Core.Code
 
 /-!
-# Effective: names track, the scope grammar (T1; nodes L1.6–L1.8)
+# Effective: a stored key splits back into its frames and its op's own key
 
-Formalizes the scope grammar: the *string-serialization* layer that `Keys.lean`'s
-deferred boundary leaves unproved, proved here for scopes. A scoped
-durable name is `flatten scope name`: terminated atoms, then a canonical name
-free of the terminator. The model spells the terminator `/`; the implementation
-terminates each frame atom with the term separator `;` (`scope_prefix` in
-`effective.keys.frame`, which refuses an atom carrying it), so a step `s` inside
-`scoped(a:1, scoped(b:2, …))` records as `a:1;b:2;step:s`. The model's separator-free name
-is a second gap: an implementation name may carry `;`, and the op arm that
-opens every op key (`step;`) marks where the frames end.
+A checkpoint is stored under one string: the frames of the place the op ran in, each atom ended
+by the term separator `;`, then the op's own key, its identity. A frame is an author's scope atom
+(`rec:0`) or one the substrate mints for a branch (`gather:0,1`, `race:2,0`). The identity is
+what `compose_key` built for the op (`step;tool:x`, `ledger;e1`, `sleep:3`), and it may hold `;`
+itself. So the string can be read back only if the reader knows where the frames end, and the
+code's reader, `split_frames` in `effective.keys.frame`, ends them at the first term that opens
+with an op arm other than a frame's, or at the last term when none does.
 
-Three nodes of the proof DAG:
+This file proves that rule sound: on pairs the code composes, `flatten` is injective, so distinct
+(frames, identity) pairs are stored under distinct strings, whatever the frames' kinds and depth.
 
-* **L1.6**: the defs: `Atom` / `Scope` / `flatten`, and the delimiter-free
-  `flattenBad` foil (what interpolating atoms *without* the terminating `/`
-  would compute).
-* **L1.7**: the regression. `flattenBad` aliases `("a", "12")` with
-  `("a1", "2")`, `keyBad`'s string-layer sibling, `decide`-checked; `flatten`
-  separates the same witnesses.
-* **L1.8**: the theorem. On the `WF` domain, `flatten` is injective: split
-  at the first `/` recovers the head atom, induction recovers the rest.
+* **The frame rule.** A frame atom holds no `;` and does not open with a non-frame op arm.
+  `scope_prefix` refuses both (`ArmFrame` for the second), and `Scoped` refuses every arm for an
+  author.
+* **The identity rule.** The identity opens with a non-frame op arm, or is one term (holds no
+  `;`), as a race's choice record `race:{r};choice` leaves `choice`.
 
-The composed gather×scope stack (structural `/`-free prefixes over scoped
-names) is L1.9, open: it wants a scope-frame kind unified into `Keys.Key`.
+Two counterexamples show why each rule is needed, each a collision checked by `decide`: `flattenBad` drops the
+terminator, and `armFrame` lets a frame open with an op arm, which reads back as the start of the
+op's key. The arm set is the code's (`ARM_TAGS` less `FRAME_ARMS`), held to it by
+`ScopeVectors.lean`'s vectors.
 -/
 
 namespace Effective.Scopes
 
-/-- An atom: the characters between two `/`s. The grammar constraints
-    (nonempty, `/`-free) ride as `WF` hypotheses rather than a subtype,
-    keeping `decide` usable on concrete witnesses. -/
+/-- An atom: the characters of one frame, between two separators. -/
 abbrev Atom := List Char
 
-/-- A scope: an atom list, flattened as `(atom "/")*`. -/
+/-- A path: the frames outermost first, each stored as `atom ;`. -/
 abbrev Scope := List Atom
 
-/-- The flattening: each atom slash-terminated, then the canonical
-    name (the implementation's `"rec:0;" + "step;code:seg,0,audit"`, with `;`). -/
-def flatten (s : Scope) (name : List Char) : List Char :=
-  (s.flatMap (fun a => a ++ ['/'])) ++ name
+/-- The term separator, `TERM_SEPARATOR` in `effective.keys.grammar`. -/
+def sep : Char := ';'
 
-/-- The foil: delimiter-free concatenation, which is what a scope interpolation
-    *without* the reserved terminator would compute. Not injective (L1.7). -/
-def flattenBad (s : Scope) (name : List Char) : List Char :=
-  s.flatMap id ++ name
+/-- The stored string: each frame ended by the separator, then the identity (`frame_path`, then
+    `Key.prefixed`). -/
+def flatten (s : Scope) (identity : List Char) : List Char :=
+  (s.flatMap (fun a => a ++ [sep])) ++ identity
 
-/-- Well-formed: every atom nonempty and `/`-free, plus a `/`-free canonical
-    name. Injectivity uses only the `/`-freedom halves;
-    nonemptiness is the grammar's legibility choice (no `x//y` keys). -/
-def WF (s : Scope) (name : List Char) : Prop :=
-  (∀ a ∈ s, a ≠ [] ∧ '/' ∉ a) ∧ '/' ∉ name
+/-- The op arms that are not frames: `ARM_TAGS` less `FRAME_ARMS` in `effective.keys.frame`. -/
+def arms : List (List Char) :=
+  ["step", "event", "ledger", "ledger-read", "artifact", "sleep", "monitor"].map String.toList
 
-/-- The L1.7 witnesses: scope `["a"]` + name `"12"` vs scope `["a1"]` + name `"2"`. -/
+/-- A string's first term: everything before its first separator. -/
+def term (l : List Char) : List Char := l.takeWhile (· != sep)
+
+/-- A term's tag: everything before its first `:`. -/
+def tag (t : List Char) : List Char := t.takeWhile (· != ':')
+
+/-- Whether a string's first term opens with a non-frame op arm. -/
+def Opens (l : List Char) : Prop := tag (term l) ∈ arms
+
+instance (l : List Char) : Decidable (Opens l) := by unfold Opens; infer_instance
+
+/-- A frame atom the code composes: nonempty, free of the separator, and not led by an op arm. -/
+def Frame (a : Atom) : Prop := a ≠ [] ∧ sep ∉ a ∧ ¬ Opens a
+
+/-- An identity the code composes: led by an op arm, or a single term. -/
+def Identity (n : List Char) : Prop := Opens n ∨ sep ∉ n
+
+instance (a : Atom) : Decidable (Frame a) := by unfold Frame; infer_instance
+instance (n : List Char) : Decidable (Identity n) := by unfold Identity; infer_instance
+
+/-- Well-formed: every frame and the identity as the code composes them. -/
+def WF (s : Scope) (identity : List Char) : Prop := (∀ a ∈ s, Frame a) ∧ Identity identity
+
+instance (s : Scope) (n : List Char) : Decidable (WF s n) := by unfold WF; infer_instance
+
+/-- The foil for the terminator: frames concatenated with no separator. -/
+def flattenBad (s : Scope) (identity : List Char) : List Char :=
+  s.flatMap id ++ identity
+
+/-- The terminator's witnesses: scope `["a"]` + `"12"` and scope `["a1"]` + `"2"`. -/
 def collideA : Scope × List Char := ([['a']], ['1', '2'])
 def collideB : Scope × List Char := ([['a', '1']], ['2'])
 
-/-- **L1.7 (regression, by `decide`).** Without the delimiter both flatten to
-    `"a12"` — two distinct (scope, name) pairs, one durable key: the aliasing
-    class a terminated flattening forecloses. -/
+/-- **The terminator's regression, by `decide`.** Without it both are stored as `a12`. -/
 example :
     flattenBad collideA.1 collideA.2 = flattenBad collideB.1 collideB.2
       ∧ collideA ≠ collideB := by decide
 
-/-- The fix, on the *same* witnesses: the terminated flattening separates them
-    (`"a/12"` vs `"a1/2"`). -/
+/-- The fix, on the same witnesses: `a;12` and `a1;2`. -/
 example : flatten collideA.1 collideA.2 ≠ flatten collideB.1 collideB.2 := by decide
 
-/-- Core of L1.8: two `/`-free prefixes followed by `/` split a list the same
-    way — the "split at the first `/`" argument, as list induction. -/
-private theorem split_at_first_slash :
-    ∀ (a₁ a₂ t₁ t₂ : List Char), '/' ∉ a₁ → '/' ∉ a₂ →
-      a₁ ++ '/' :: t₁ = a₂ ++ '/' :: t₂ → a₁ = a₂ ∧ t₁ = t₂ := by
+/-- The frame rule's witnesses: a frame `sleep:3` over `step;tool:y`, and no frame over the
+    identity `sleep:3;step;tool:y`, which opens with an arm and so is one the code reads. -/
+def armFrame : Scope × List Char := (["sleep:3".toList], "step;tool:y".toList)
+def armIdentity : Scope × List Char := ([], "sleep:3;step;tool:y".toList)
+
+/-- **The frame rule's regression, by `decide`.** A frame led by an op arm is stored as the
+    bare identity it begins: the two pairs differ, flatten alike, and only the frame rule rules
+    the first out, since its atom holds no separator. -/
+example :
+    flatten armFrame.1 armFrame.2 = flatten armIdentity.1 armIdentity.2
+      ∧ armFrame ≠ armIdentity
+      ∧ WF armIdentity.1 armIdentity.2
+      ∧ (∀ a ∈ armFrame.1, sep ∉ a)
+      ∧ ¬ WF armFrame.1 armFrame.2 := by decide
+
+/-- Two separator-free atoms each followed by the separator split a list the same way. -/
+private theorem split_at_first_sep :
+    ∀ (a₁ a₂ t₁ t₂ : List Char), sep ∉ a₁ → sep ∉ a₂ →
+      a₁ ++ sep :: t₁ = a₂ ++ sep :: t₂ → a₁ = a₂ ∧ t₁ = t₂ := by
   intro a₁
   induction a₁ with
   | nil =>
@@ -82,86 +115,72 @@ private theorem split_at_first_slash :
       | nil => simpa using h
       | cons c rest =>
           simp only [List.nil_append, List.cons_append, List.cons.injEq] at h
-          -- h.1 : '/' = c, so '/' heads a₂ — contradicting its '/'-freedom
           exact absurd (by simp [← h.1]) h₂
   | cons c₁ rest₁ ih =>
       intro a₂ t₁ t₂ h₁ h₂ h
       cases a₂ with
       | nil =>
           simp only [List.cons_append, List.nil_append, List.cons.injEq] at h
-          -- h.1 : c₁ = '/', so '/' heads a₁ — contradicting its '/'-freedom
           exact absurd (by simp [h.1]) h₁
       | cons c₂ rest₂ =>
           simp only [List.cons_append, List.cons.injEq] at h
           obtain ⟨hc, hrest⟩ := h
-          have h₁' : '/' ∉ rest₁ := fun m => h₁ (List.mem_cons_of_mem _ m)
-          have h₂' : '/' ∉ rest₂ := fun m => h₂ (List.mem_cons_of_mem _ m)
+          have h₁' : sep ∉ rest₁ := fun m => h₁ (List.mem_cons_of_mem _ m)
+          have h₂' : sep ∉ rest₂ := fun m => h₂ (List.mem_cons_of_mem _ m)
           obtain ⟨ha, ht⟩ := ih rest₂ t₁ t₂ h₁' h₂' hrest
           subst hc; subst ha; subst ht
           exact ⟨rfl, rfl⟩
 
-/-- A scoped flattening rearranged to expose its first `/`. -/
-private theorem flatten_cons (a : Atom) (s : Scope) (name : List Char) :
-    flatten (a :: s) name = a ++ '/' :: flatten s name := by
-  simp [flatten, List.flatMap_cons, List.append_assoc]
+/-- A separator-free atom is its own first term. -/
+theorem term_of_free : ∀ (a : Atom), sep ∉ a → term a = a
+  | [], _ => rfl
+  | c :: rest, h => by
+      have hc : c ≠ sep := fun e => h (by simp [e])
+      have hr : sep ∉ rest := fun m => h (List.mem_cons_of_mem _ m)
+      have ih := term_of_free rest hr
+      simp only [term] at ih ⊢
+      simp [hc, ih]
 
-/-- A cons-headed flattening contains `/`; an empty-scope one is just the name.
-    (The disequality engine for the nil-vs-cons cases of L1.8.) -/
-private theorem slash_mem_flatten_cons (a : Atom) (s : Scope) (name : List Char) :
-    '/' ∈ flatten (a :: s) name := by
-  simp [flatten_cons]
+/-- A separator-free atom followed by the separator is the first term of what it begins. -/
+theorem term_of_frame : ∀ (a s : List Char), sep ∉ a → term (a ++ sep :: s) = a
+  | [], s, _ => by simp [term]
+  | c :: rest, s, h => by
+      have hc : c ≠ sep := fun e => h (by simp [e])
+      have hr : sep ∉ rest := fun m => h (List.mem_cons_of_mem _ m)
+      have ih := term_of_frame rest s hr
+      simp only [term] at ih ⊢
+      simp [hc, ih]
 
-/-- **L1.8 (the theorem).** On well-formed inputs the flattening is injective:
-    distinct (scope, canonical-name) pairs get distinct durable keys. This is
-    the positive half; L1.7 is `flattenBad`'s negative half. -/
+/-- A frame ended by the separator is a code word: two frames that begin one list are the same
+    frame, followed by the same rest (split at the first separator). -/
+theorem atom_prefixFree :
+    Code.PrefixFree Frame (fun a => a ++ [sep]) := by
+  intro a b s t ha hb h
+  simp only [List.append_assoc, List.singleton_append] at h
+  exact split_at_first_sep a b s t ha.2.1 hb.2.1 h
+
+/-- No identity begins with a frame: one led by an arm would make the frame's atom its first
+    term, which the frame rule says opens with no arm; a single term holds no separator. -/
+theorem identity_unprefixed :
+    Code.Unprefixed Frame (fun a => a ++ [sep]) Identity := by
+  rintro t b s ht ⟨-, hfree, hopen⟩ rfl
+  simp only [List.append_assoc, List.singleton_append] at ht
+  rcases ht with hleads | hsingle
+  · apply hopen
+    unfold Opens at hleads ⊢
+    rwa [term_of_frame b s hfree, ← term_of_free b hfree] at hleads
+  · exact hsingle (by simp)
+
+/-- **The theorem.** On the pairs the code composes, the stored string determines the frames and
+    the identity: distinct places in a run, under any frames, are stored under distinct strings.
+    The frames ended by the separator are a prefix code and no identity begins with one
+    (`Code.flatMap_append_injective`). -/
 theorem flatten_injective_on :
     ∀ (s₁ s₂ : Scope) (n₁ n₂ : List Char),
       WF s₁ n₁ → WF s₂ n₂ →
-      flatten s₁ n₁ = flatten s₂ n₂ → s₁ = s₂ ∧ n₁ = n₂ := by
-  intro s₁
-  induction s₁ with
-  | nil =>
-      intro s₂ n₁ n₂ w₁ w₂ h
-      cases s₂ with
-      | nil => exact ⟨rfl, by simpa [flatten] using h⟩
-      | cons a rest =>
-          -- flatten [] n₁ = n₁ is '/'-free; the right side contains '/'
-          exfalso
-          have hmem : '/' ∈ flatten (a :: rest) n₂ := slash_mem_flatten_cons a rest n₂
-          have hn : flatten ([] : Scope) n₁ = n₁ := by simp [flatten]
-          exact w₁.2 (by rw [← h, hn] at hmem; exact hmem)
-  | cons a₁ rest₁ ih =>
-      intro s₂ n₁ n₂ w₁ w₂ h
-      cases s₂ with
-      | nil =>
-          exfalso
-          have hmem : '/' ∈ flatten (a₁ :: rest₁) n₁ := slash_mem_flatten_cons a₁ rest₁ n₁
-          have hn : flatten ([] : Scope) n₂ = n₂ := by simp [flatten]
-          exact w₂.2 (by rw [h, hn] at hmem; exact hmem)
-      | cons a₂ rest₂ =>
-          rw [flatten_cons, flatten_cons] at h
-          have hfree₁ : '/' ∉ a₁ := (w₁.1 a₁ List.mem_cons_self).2
-          have hfree₂ : '/' ∉ a₂ := (w₂.1 a₂ List.mem_cons_self).2
-          obtain ⟨ha, ht⟩ := split_at_first_slash a₁ a₂ _ _ hfree₁ hfree₂ h
-          have w₁' : WF rest₁ n₁ := ⟨fun a m => w₁.1 a (List.mem_cons_of_mem _ m), w₁.2⟩
-          have w₂' : WF rest₂ n₂ := ⟨fun a m => w₂.1 a (List.mem_cons_of_mem _ m), w₂.2⟩
-          obtain ⟨hs, hn⟩ := ih rest₂ n₁ n₂ w₁' w₂' ht
-          subst ha; subst hs; subst hn
-          exact ⟨rfl, rfl⟩
-
-/-! ## Trust check (click these; output renders in the VS Code Infoview)
-
-Same discipline as `Keys.lean`: the `decide` regressions should report
-axiom-free; the induction theorem should list at most `propext` — never
-`sorryAx` (unfinished) or `Lean.ofReduceBool` (compiler trusted). -/
-
-#check flatten_injective_on
-#print axioms flatten_injective_on
-
--- The encodings side by side: the collision, then the fix.
-#eval flattenBad collideA.1 collideA.2  -- "a12".toList
-#eval flattenBad collideB.1 collideB.2  -- "a12".toList  ← same ⇒ the aliasing
-#eval flatten collideA.1 collideA.2     -- "a/12".toList
-#eval flatten collideB.1 collideB.2     -- "a1/2".toList ← differs at the delimiter ⇒ the fix
+      flatten s₁ n₁ = flatten s₂ n₂ → s₁ = s₂ ∧ n₁ = n₂ :=
+  fun s₁ s₂ n₁ n₂ w₁ w₂ h =>
+    Code.flatMap_append_injective atom_prefixFree identity_unprefixed s₁ s₂ n₁ n₂
+      w₁.1 w₂.1 w₁.2 w₂.2 h
 
 end Effective.Scopes

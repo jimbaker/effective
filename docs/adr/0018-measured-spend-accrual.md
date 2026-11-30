@@ -143,7 +143,7 @@ owned by `DurableHandler`.
 
 | design | verdict | evidence |
 |---|---|---|
-| per-branch subtotal, folded at the gather barrier in branch-index order | confluent on every schedule, lock-free by construction (proved for a flat gather of fixed op lists under a fixed branch-local limit) | Lean `Effective.Budget.operational_run_eq_executedB` (a conservation law) and its corollary `operational_confluent`; Quint `budget_confluence.qnt` `confluent` |
+| per-branch subtotal, folded at the gather barrier in branch-index order | confluent on every schedule, lock-free by construction (proved for a flat gather of branch programs that go on by the gate's answer, each under a fixed branch-local limit) | Lean `Effective.Budget.drained_run_eq_alone` (a conservation law) and its corollary `operational_confluent`; Quint `budget_confluence.qnt` `branchesDecideAlone` |
 | one shared meter gated mid-branch | the trip fires at a schedule-dependent op, so replay diverges | Lean `shared_gate_order_dependent`; the `sharedMeter = true` tooth in [`scripts/formal_checks.sh`](../../scripts/formal_checks.sh) |
 | a shared meter behind a lock | still non-confluent: a lock cures lost updates, not the trip's schedule dependence | Lean `shared_lock_insufficient`; the Quint model is atomic and still violates confluence |
 

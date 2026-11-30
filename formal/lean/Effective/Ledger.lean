@@ -1,117 +1,241 @@
 import Effective.Step
-import Mathlib.Data.List.Basic
+import Effective.Core.Run
 import Mathlib.Logic.Relation
 
 /-!
-# Effective — rules track (T3: append-only ledger / invariant I5)
+# Effective: a run with crashes keeps its rows and its answers
 
-Formalizes invariant **I5** of Effective's operational semantics on the `Step`
-relation of `Effective.Step`: the ledger `L` is **append-only** — it grows
-monotonically in prefix order along any run, and re-committing an already-recorded
-event-id is a no-op (idempotent by `eid`).
+A task's run is a sequence of attempts over one program, the ops `P` it places. Between two
+moves of an attempt, the world moves too, and an attempt can die. The moves of a run:
 
-The §8.2 T3 nodes:
+* an op of `P` steps (`Step.Step`) and the attempt goes on;
+* an attempt dies after its append wrote the ledger and before its checkpoint was recorded: the
+  window `DurableHandler._record_ledger` writes the row in, then `ctx.step` records it;
+* an attempt dies anywhere else, or is restarted: the next attempt walks `P` again from its first
+  op, keeping what was recorded and forgetting the clock's wakes (`restart`);
+* an event is delivered; the clock wakes a bounded wait; another task's row lands under a free
+  id.
 
-* **L3.2 (`advance_ledger_mono`)** — one forward step extends `L` as a prefix.
-* **L3.3 (`ledger_monotone`)** — the reflexive-transitive closure preserves the
-  prefix order: `σ →* σ'` implies `σ.L <+: σ'.L`.
-* **L3.4 (`ledger_idem`, `advance_nodup`)** — re-committing a recorded `eid` is a
-  no-op; the ledger stays duplicate-free along a run.
-* **L3.5 (`L_not_function_of_C`, `C_not_function_of_L`)** — the *modest* direction of
-  non-derivability: in the model, neither bookkeeper is a function of the other. The
-  *architectural* invariant (append-only enforced by a DB trigger; the inspect path
-  cannot reach the ledger) is outside this model.
+Along any run:
+
+* the ledger keeps every row it holds, the checkpoints every answer, and the events every payload
+  (`rows_stay`, `answers_stay`, `events_stay`), so an op whose answer is recorded, and an
+  unbounded await whose event is delivered, answer every later attempt alike;
+* a retry of the window answers what the dead attempt wrote, as a run with no crash answers it
+  (`retry_answers_the_written_row`);
+* from a ledger whose rows written by this task are its own appends', a program whose plain
+  appends write each id at one placement is never refused, however it crashes
+  (`never_refused`).
+
+Two counterexamples show why the store's table distinguishes writers and placements, each checked
+by `decide`: refusing a placement's own row would refuse the retry of the window, and taking any
+row of the task would drop the second placement's row without refusing the append.
 -/
 
 namespace Effective.Ledger
 
 open Effective.Step
 
-/-- The continuing post-state of an outcome. `parked` halts, so it has none. -/
-def contState : Outcome → Option State
+/-- The state an outcome goes on in; parking and a refusal end the attempt. -/
+def cont : Outcome → Option State
   | .next _ σ => some σ
-  | .commit σ => some σ
-  | .parked _ => none
+  | .parked | .refused => none
 
-/-- One forward move of the configuration: some op steps in `σ`, and its outcome
-    continues into `σ'`. -/
-def Advances (ω : Name → Val) (σ σ' : State) : Prop :=
-  ∃ op o, Step ω op σ o ∧ contState o = some σ'
+/-- One move of a run of `task` over the program `P`. -/
+inductive Move (ω : Name → Val) (task : Task) (P : List Op) : State → State → Prop where
+  | op {o op σ σ'} (hp : op ∈ P) (h : Step ω task op σ o) (hc : cont o = some σ') :
+      Move ω task P σ σ'
+  | crash {n eid p c σ} (hp : Op.append n eid p c ∈ P) (h : σ.C n = none) (hl : σ.L eid = none) :
+      Move ω task P σ (σ.write eid ⟨writerOf task n c, p⟩)
+  | restart {σ} : Move ω task P σ { σ with woke := fun _ => false }
+  | deliver {e x σ} (he : σ.E e = none) :
+      Move ω task P σ { σ with E := Function.update σ.E e (some x) }
+  | wake {n e σ} (hp : Op.await n e true ∈ P) :
+      Move ω task P σ { σ with woke := Function.update σ.woke n true }
+  | foreign {eid r σ} (hl : σ.L eid = none) (ht : ∀ m, r.writer ≠ some (task, m)) :
+      Move ω task P σ (σ.write eid r)
 
-/-- **L3.2 (per-step monotonicity).** Every forward move extends the ledger: `σ.L`
-    is a prefix of `σ'.L`. Every rule but `append` leaves `L` untouched
-    (prefix-refl); `append` grows it by appending (prefix-append). -/
-theorem advance_ledger_mono (ω : Name → Val) {σ σ'} (h : Advances ω σ σ') :
-    σ.L <+: σ'.L := by
-  obtain ⟨op, o, hstep, hcont⟩ := h
-  cases hstep with
-  | run h    => simp only [contState, Option.some.injEq] at hcont; subst hcont; exact List.prefix_refl _
-  | replay h => simp only [contState, Option.some.injEq] at hcont; subst hcont; exact List.prefix_refl _
-  | resume h => simp only [contState, Option.some.injEq] at hcont; subst hcont; exact List.prefix_refl _
-  | park h   => simp [contState] at hcont
-  | append h => simp only [contState, Option.some.injEq] at hcont; subst hcont; exact List.prefix_append _ _
-  | idem h   => simp only [contState, Option.some.injEq] at hcont; subst hcont; exact List.prefix_refl _
+theorem write_same (σ : State) (eid : Eid) (r : Row) : (σ.write eid r).L eid = some r := by
+  simp [State.write]
 
-/-- **T3 / L3.3 (append-only).** Along any run `σ →* σ'` (the reflexive-transitive
-    closure of `Advances`), the ledger only grows: `σ.L` is a prefix of `σ'.L`.
-    Induction on the closure, using transitivity of the prefix order and L3.2. -/
-theorem ledger_monotone (ω : Name → Val) {σ σ'}
-    (h : Relation.ReflTransGen (Advances ω) σ σ') : σ.L <+: σ'.L := by
-  induction h with
-  | refl => exact List.prefix_refl _
-  | tail _ hlast ih => exact ih.trans (advance_ledger_mono ω hlast)
+theorem write_other (σ : State) {eid eid' : Eid} (r : Row) (h : eid' ≠ eid) :
+    (σ.write eid r).L eid' = σ.L eid' := by
+  simp [State.write, h]
 
-/-- **L3.4 (idempotent by `eid`).** If `eid` is already recorded, committing it again
-    is a no-op — the outcome is `commit σ`, with `L` unchanged. The `append` rule's
-    guard (`eid ∉ L`) is what forbids the duplicate; only `idem` can fire. -/
-theorem ledger_idem (ω : Name → Val) {eid σ o}
-    (hin : eid ∈ σ.L) (h : Step ω (.ledger eid) σ o) : o = .commit σ := by
+/-- **A move keeps every row, every answer and every event.** A rule writes the ledger only under
+    a free id, records only under a name with no checkpoint, and an event is delivered only
+    once. -/
+theorem move_keeps (ω : Name → Val) (task : Task) (P : List Op) {σ σ'}
+    (h : Move ω task P σ σ') :
+    (∀ eid r, σ.L eid = some r → σ'.L eid = some r) ∧
+      (∀ n a, σ.C n = some a → σ'.C n = some a) ∧
+      (∀ e x, σ.E e = some x → σ'.E e = some x) := by
+  have keepW : ∀ (τ : State) eid r, τ.L eid = none →
+      ∀ eid' r', τ.L eid' = some r' → (τ.write eid r).L eid' = some r' := by
+    intro τ eid r hl eid' r' h'
+    have hne : eid' ≠ eid := fun e => by subst e; simp_all
+    rw [write_other τ r hne]; exact h'
+  have keepA : ∀ (τ : State) n a, τ.C n = none →
+      ∀ m b, τ.C m = some b → (τ.answer n a).C m = some b := by
+    intro τ n a hn m b hm
+    have hne : m ≠ n := fun e => by subst e; simp_all
+    simp [State.answer, Tape.record_other _ _ hne, hm]
   cases h with
-  | append hnin => exact absurd hin hnin
-  | idem _      => rfl
+  | op _ hs hc =>
+    cases hs <;> simp only [cont, Option.some.injEq, reduceCtorEq] at hc <;> subst hc
+    all_goals first
+      | exact ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
+      | exact ⟨fun _ _ h => h, keepA _ _ _ (by assumption), fun _ _ h => h⟩
+      | exact ⟨fun e r h => keepW _ _ _ (by assumption) e r h,
+          keepA _ _ _ (by assumption), fun _ _ h => h⟩
+  | crash _ _ hl =>
+    exact ⟨keepW _ _ _ hl, fun _ _ h => by simpa [State.write] using h, fun _ _ h => h⟩
+  | restart => exact ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
+  | @deliver e x _ he =>
+    refine ⟨fun _ _ h => h, fun _ _ h => h, fun e' x' h' => ?_⟩
+    have hne : e' ≠ e := fun h => by subst h; simp_all
+    simpa [Function.update_of_ne hne] using h'
+  | wake _ => exact ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
+  | foreign hl _ =>
+    exact ⟨keepW _ _ _ hl, fun _ _ h => by simpa [State.write] using h, fun _ _ h => h⟩
 
-/-- **L3.4 (no duplicates).** A forward step preserves duplicate-freedom of the
-    ledger: `append` only fires when `eid ∉ L`, so the new entry is fresh. -/
-theorem advance_nodup (ω : Name → Val) {σ σ'}
-    (hnd : σ.L.Nodup) (h : Advances ω σ σ') : σ'.L.Nodup := by
-  obtain ⟨op, o, hstep, hcont⟩ := h
-  cases hstep with
-  | run h    => simp only [contState, Option.some.injEq] at hcont; subst hcont; exact hnd
-  | replay h => simp only [contState, Option.some.injEq] at hcont; subst hcont; exact hnd
-  | resume h => simp only [contState, Option.some.injEq] at hcont; subst hcont; exact hnd
-  | park h   => simp [contState] at hcont
-  | append h => simp only [contState, Option.some.injEq] at hcont; subst hcont
-                rw [List.nodup_append]
-                refine ⟨hnd, by simp, ?_⟩
-                intro a ha b hb
-                simp only [List.mem_singleton] at hb
-                subst hb
-                exact fun heq => h (heq ▸ ha)
-  | idem h   => simp only [contState, Option.some.injEq] at hcont; subst hcont; exact hnd
+/-- **The ledger keeps its rows.** Along any run, a row on record stays, unchanged: the first
+    write under an id is the one every later reader is answered. -/
+theorem rows_stay (ω : Name → Val) (task : Task) (P : List Op) {σ σ'}
+    (h : Relation.ReflTransGen (Move ω task P) σ σ') {eid r} (hr : σ.L eid = some r) :
+    σ'.L eid = some r :=
+  have inv : Run.Invariant (Move ω task P) (fun τ => τ.L eid = some r) :=
+    fun _ _ hτ hm => (move_keeps ω task P hm).1 _ _ hτ
+  inv.along h hr
 
-/-- **L3.5 (non-derivability — the modest, type-level direction).** The ledger is not
-    a function of the checkpoints: two states share `C` yet differ in `L`. So `L`
-    cannot be computed from `C`. -/
-theorem L_not_function_of_C :
-    ∃ σ₁ σ₂ : State, σ₁.C = σ₂.C ∧ σ₁.L ≠ σ₂.L :=
-  ⟨⟨fun _ => none, [], fun _ => none⟩, ⟨fun _ => none, [0], fun _ => none⟩, rfl, by simp⟩
+/-- **The checkpoints keep their answers.** Along any run, an answer recorded under a name stays,
+    so with `replay_stable` every later attempt answers an op whose answer was recorded as the
+    attempt that recorded it did. -/
+theorem answers_stay (ω : Name → Val) (task : Task) (P : List Op) {σ σ'}
+    (h : Relation.ReflTransGen (Move ω task P) σ σ') {n a} (ha : σ.C n = some a) :
+    σ'.C n = some a :=
+  have inv : Run.Invariant (Move ω task P) (fun τ => τ.C n = some a) :=
+    fun _ _ hτ hm => (move_keeps ω task P hm).2.1 _ _ hτ
+  inv.along h ha
 
-/-- **L3.5 (the converse direction).** Nor is `C` a function of `L`: two states share
-    `L` yet differ in `C`. The two bookkeepers are independent in the model. -/
-theorem C_not_function_of_L :
-    ∃ σ₁ σ₂ : State, σ₁.L = σ₂.L ∧ σ₁.C ≠ σ₂.C :=
-  ⟨⟨fun _ => none, [], fun _ => none⟩,
-   ⟨fun n => if n = 0 then some 0 else none, [], fun _ => none⟩,
-   rfl, by intro h; have := congrFun h 0; simp at this⟩
+/-- **The events keep their payloads.** Along any run, a delivered event stays as delivered, so an
+    unbounded await, which records nothing, answers every later attempt with the same payload. -/
+theorem events_stay (ω : Name → Val) (task : Task) (P : List Op) {σ σ'}
+    (h : Relation.ReflTransGen (Move ω task P) σ σ') {e x} (hx : σ.E e = some x) :
+    σ'.E e = some x :=
+  have inv : Run.Invariant (Move ω task P) (fun τ => τ.E e = some x) :=
+    fun _ _ hτ hm => (move_keeps ω task P hm).2.2 _ _ hτ
+  inv.along h hx
 
-/-! ## Trust check -/
+/-- **The retry of the window answers the written row.** An attempt that wrote its append's row
+    and died before its checkpoint leaves a state in which the append answers its own payload, as
+    the attempt would have, and is not refused. -/
+theorem retry_answers_the_written_row (ω : Name → Val) (task : Task) {n : Name} {eid : Eid}
+    {p : Val} {c : Bool} {σ : State} {o : Outcome} (hn : σ.C n = none)
+    (h : Step ω task (.append n eid p c) (σ.write eid ⟨writerOf task n c, p⟩) o) :
+    o = .next (.v p) ((σ.write eid ⟨writerOf task n c, p⟩).answer n (.v p)) := by
+  have ht : Takes task n c ⟨writerOf task n c, p⟩ := by
+    cases c
+    · exact Or.inr (Or.inr rfl)
+    · exact Or.inl rfl
+  exact step_deterministic ω task h
+    (.held (by simpa [State.write] using hn) (write_same σ eid _) ht)
 
-#check @ledger_monotone
-#print axioms ledger_monotone
-#check @ledger_idem
-#print axioms ledger_idem
-#print axioms advance_nodup
-#print axioms L_not_function_of_C
-#print axioms C_not_function_of_L
+/-- The program's plain appends write each id at one placement; claims may write it anywhere. -/
+def OnePlacement (P : List Op) : Prop :=
+  ∀ n m eid p q, Op.append n eid p false ∈ P → Op.append m eid q false ∈ P → n = m
+
+/-- Every row this task wrote on the ledger was written by a plain append of `P`, at its
+    placement. -/
+def OwnRows (task : Task) (P : List Op) (σ : State) : Prop :=
+  ∀ eid r m, σ.L eid = some r → r.writer = some (task, m) → ∃ p, Op.append m eid p false ∈ P
+
+/-- A move keeps `OwnRows`: this task writes a row only by an append of `P`, with no writer for a
+    claim and its placement for a plain append, and another task's row is another task's. -/
+theorem move_ownRows (ω : Name → Val) (task : Task) (P : List Op) {σ σ'}
+    (hσ : OwnRows task P σ) (h : Move ω task P σ σ') : OwnRows task P σ' := by
+  intro eid r m hr hw
+  have old : σ.L eid = some r → ∃ p, Op.append m eid p false ∈ P := fun h => hσ eid r m h hw
+  have mine : ∀ n c p, Op.append n eid p c ∈ P → writerOf task n c = some (task, m) →
+      ∃ p, Op.append m eid p false ∈ P := by
+    intro n c p hp hwr
+    cases c
+    · simp only [writerOf, Bool.false_eq_true, ↓reduceIte, Option.some.injEq, Prod.mk.injEq,
+        true_and] at hwr
+      subst hwr; exact ⟨p, hp⟩
+    · simp [writerOf] at hwr
+  cases h with
+  | op hp hs hc =>
+    cases hs <;> simp only [cont, Option.some.injEq, reduceCtorEq] at hc <;> subst hc
+    case land n eid' p c hn hl =>
+      by_cases he : eid = eid'
+      · subst he
+        simp only [State.answer, State.write, Function.update_self, Option.some.injEq] at hr
+        subst hr; exact mine n c p hp hw
+      · exact old (by simpa [State.answer, State.write, he] using hr)
+    all_goals exact old hr
+  | @crash n eid' p c _ hp _ _ =>
+    by_cases he : eid = eid'
+    · subst he
+      simp only [State.write, Function.update_self, Option.some.injEq] at hr
+      subst hr; exact mine n c p hp hw
+    · exact old (by simpa [State.write, he] using hr)
+  | restart => exact old hr
+  | deliver _ => exact old hr
+  | wake _ => exact old hr
+  | @foreign eid' r' _ _ hne =>
+    by_cases he : eid = eid'
+    · subst he
+      simp only [State.write, Function.update_self, Option.some.injEq] at hr
+      subst hr; exact absurd hw (hne m)
+    · exact old (by simpa [State.write, he] using hr)
+
+/-- **A program whose plain appends write each id at one placement is never refused**, along any
+    run with any crashes, restarts, deliveries, wakes and other tasks' rows, from a ledger whose
+    rows written by this task are its own plain appends' (an empty one, say). A refusal needs a
+    row this task wrote at another placement, and every such row was written by a plain append of
+    `P` at its placement. -/
+theorem never_refused (ω : Name → Val) (task : Task) (P : List Op) (one : OnePlacement P)
+    {σ₀ σ} (h₀ : OwnRows task P σ₀) (h : Relation.ReflTransGen (Move ω task P) σ₀ σ)
+    {op} (hp : op ∈ P) : ¬ Step ω task op σ .refused := by
+  have inv : Run.Invariant (Move ω task P) (OwnRows task P) :=
+    fun _ _ hτ hm => move_ownRows ω task P hτ hm
+  have own := inv.along h h₀
+  intro hs
+  cases hs with
+  | @refuse n eid p _ r _ hl ht =>
+    simp only [Takes, Bool.false_eq_true, false_or] at ht
+    match hw : r.writer, ht with
+    | none, ht => exact ht trivial
+    | some (t, m), ht =>
+      simp only [Leaves, not_or, not_not] at ht
+      obtain ⟨rfl, hne⟩ := ht
+      obtain ⟨q, hq⟩ := own eid r m hl hw
+      exact hne (one _ _ _ _ _ hq hp)
+
+/-! ## Counterexamples -/
+
+/-- A store that refuses this task's row at any placement, its own included. -/
+def TakesNotOwn (task : Task) (_n : Name) (claim : Bool) (r : Row) : Bool :=
+  claim || match r.writer with
+    | none => true
+    | some (t, _) => t != task
+
+/-- **The retry's regression, by `decide`.** Task `0` wrote `e7` at placement `3` and died. The
+    store's table takes the retry's own row; a store that took only another task's would refuse
+    the retry, and the run would fail on the row it wrote. -/
+example :
+    decide (Takes 0 3 false ⟨some (0, 3), 42⟩) = true ∧ TakesNotOwn 0 3 false ⟨some (0, 3), 42⟩ = false :=
+  by decide
+
+/-- A store that takes every row of the task, whatever its placement. -/
+def TakesAny (_task : Task) (_n : Name) (_claim : Bool) (_r : Row) : Bool := true
+
+/-- **The lost row's regression, by `decide`.** Placement `5` appends `e7` after placement `3` did:
+    the table refuses it; taking any row would answer `5` with `3`'s payload `42`, so `5`'s row
+    would be lost and nothing would say so. -/
+example :
+    decide (Takes 0 5 false ⟨some (0, 3), 42⟩) = false ∧ TakesAny 0 5 false ⟨some (0, 3), 42⟩ = true :=
+  by decide
 
 end Effective.Ledger

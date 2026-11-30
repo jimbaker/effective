@@ -1,7 +1,7 @@
 name = "effective"
 version = "0.1.0"
 keywords = ["math"]
-defaultTargets = ["Effective", "AgentFirm"]
+defaultTargets = ["Effective", "AgentFirm", "Audit"]
 
 [leanOptions]
 pp.unicode.fun = true # pretty-prints `fun a ↦ b`
@@ -20,16 +20,30 @@ name = "Effective"
 [[lean_lib]]
 name = "AgentFirm"
 
+[[lean_lib]]
+name = "Vectors"
+# The JSON printers the vector programs share (see Vectors/Json.lean).
+
+[[lean_lib]]
+name = "Audit"
+# Fails the build when a theorem rests on an axiom outside the standard three (see Audit.lean).
+
 [[lean_exe]]
 name = "enforce_vectors"
-root = "Main"
-# Emits the machine-derived measured-trip conformance vectors as JSON (see Main.lean,
+root = "EnforceVectors"
+# Emits the machine-derived measured-trip conformance vectors as JSON (see EnforceVectors.lean,
 # `just formal-vectors`). The Python conformance test consumes the committed output.
 
 [[lean_exe]]
 name = "decide_vectors"
 root = "DecideVectors"
 # The same, for the permission cascade's decision (see DecideVectors.lean, Effective/Decide.lean).
+
+[[lean_exe]]
+name = "choice_vectors"
+root = "ChoiceVectors"
+# The same, for a race's choice over one batch and over a sequence (see ChoiceVectors.lean,
+# Effective/Choice.lean).
 
 [[lean_exe]]
 name = "govern_vectors"
@@ -42,10 +56,34 @@ root = "RetryVectors"
 # The same, for the edge's decision on a raised error (see RetryVectors.lean, Effective/Retry.lean).
 
 [[lean_exe]]
+name = "retry_label_vectors"
+root = "RetryLabelVectors"
+# The transition table's reasons a `world` read stays sound, and which leave a run's counts at
+# zero, which tests/test_retry_conformance.py holds to transitions.py (see RetryLabelVectors.lean).
+
+[[lean_exe]]
 name = "config_vectors"
 root = "ConfigVectors"
 # Emits the config combinator's conformance vectors, which tests/test_config_conformance.py runs
 # against effective.config.combinator (see ConfigVectors.lean, Effective/Config.lean).
+
+[[lean_exe]]
+name = "scope_vectors"
+root = "ScopeVectors"
+# Emits the stored-key model's vectors, which tests/test_scope_conformance.py holds to
+# effective.keys.frame and to the keys real runs store (see ScopeVectors.lean, Effective/Scopes.lean).
+
+[[lean_exe]]
+name = "key_vectors"
+root = "KeyVectors"
+# Emits the walk's vectors, which tests/test_key_walk_conformance.py holds to the keys the
+# recording and replay walks place (see KeyVectors.lean, Effective/Keys.lean).
+
+[[lean_exe]]
+name = "ledger_vectors"
+root = "LedgerVectors"
+# Emits the append table's vectors, which tests/test_ledger_conformance.py holds to both engines'
+# ledgers (see LedgerVectors.lean, Effective/Step.lean).
 
 [[lean_exe]]
 name = "secret_vectors"
@@ -58,3 +96,9 @@ name = "firm_vectors"
 root = "FirmVectors"
 # Emits the agent firm's conformance vectors, which tests/test_agentfirm_contract.py and the firm's
 # other suites run against examples.agentfirm (see FirmVectors.lean, AgentFirm/).
+
+[[lean_exe]]
+name = "decl_index"
+root = "DeclIndex"
+# Prints the declarations a document may cite, which scripts/link_check.py checks citations
+# against (see DeclIndex.lean, `just formal-vectors`).

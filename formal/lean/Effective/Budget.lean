@@ -3,209 +3,266 @@ import Mathlib.Data.Multiset.Basic
 import Mathlib.Data.List.Perm.Basic
 import Mathlib.Algebra.BigOperators.Group.List.Basic
 import Mathlib.Logic.Relation
+import Effective.Core.Run
 
 /-!
-# Effective — budget accrual under `gather`: confluence as permutation-invariance
+# Effective: a measured budget under `gather`, and why each branch decides alone
 
-The operational question: when concurrent `gather`
-branches accrue spend, is the observable a function of the **inputs** or of the
-**schedule**? Replay is valid only if it is schedule-independent — i.e. **confluent**.
+When the branches of a `gather` spend against a measured budget, the question is whether what
+they do depends on how their steps interleave. Replay is sound only if it does not.
 
-Two designs, formalized so the comparison is like-for-like at the point that matters:
+The code gives each branch a share of the budget when the `gather` begins
+(`govern.Share`, read by `DurableHandler._enforce_measured`). The gate checks a metered op, a
+model call, against the branch's own spend before it runs, and refuses it once that spend has
+reached the share. A tool call is not checked and adds nothing to the measured spend. A refusal
+is delivered into the branch as `BudgetRefused`, which the branch may catch and go on from. The
+barrier folds each branch's spend into the run's, in branch-index order.
 
-* **Model B (per-branch subtotals, barrier fold)** — each branch accrues against its own
-  budget. The *operational* content is `operational_run_eq_executedB`: an interleaved
-  `Step` relation over a BAG of running branches (one op of any branch at a time — the real
-  concurrency) reaches, on **every** draining schedule, the *same* executed bag
-  `executedB`. Confluence then falls out (`operational_confluent`), and the algebraic
-  `executedB_perm_invariant` records that the aggregate itself ignores branch order. The
-  proof is a **conservation law**: `finalFrom` (current `exe` + every branch's remaining
-  contribution) is invariant under each step — so no interleaving enumeration is needed and
-  **no lock** is needed, because there is no shared cell to guard.
-* **Model S (one shared meter, gated mid-fold)** — the gate reads the running partial sum,
-  so the observable is a *left fold over an ordered list*, order-dependent
-  (`shared_gate_order_dependent`). The model is already *atomic* (`ranFrom` reads-then-writes
-  in one step), i.e. the meter is **locked**, and it is *still* non-confluent — a lock does
-  not restore confluence.
+The model below has those rules. A branch is a program that runs an op and goes on by what the
+gate answered, so it may catch a refusal; each branch carries its own spend and its own limit,
+the share it was given. The theorem `drained_run_eq_alone` says that every run that drains the
+branches, under every schedule, ends with what each branch does when run alone: the same events
+(which op of which branch ran or was refused) and the same final spend for each branch. Each
+branch's spend is therefore fixed before the barrier folds it, so the fold's result is too.
+
+The proof is a conservation law. `finalFrom` is what the run has done plus what each branch will
+still do from where it stands; no step changes it, since a step reads one branch's spend alone.
+
+With one meter shared by every branch, which ops run depends on the order, even when each read
+and update of the meter is atomic (`shared_gate_order_dependent`, `shared_lock_insufficient`).
+The handler's measured-budget gate reads each branch's own spend; a `cost.CostBudget` shared by
+the branches is a gate of the shared kind.
 -/
 
 namespace Effective.Budget
 
 open Relation
 
-/-- An op: an identity and a cost. -/
-abbrev Op := ℕ × ℕ
+/-! ## A branch's program and the gate -/
 
-def ident (o : Op) : ℕ := o.1
-def cost (o : Op) : ℕ := o.2
+/-- What the gate tells a branch of one of its ops: the op ran, or the branch's share refused it. -/
+inductive Outcome
+  | ran
+  | refused
+  deriving DecidableEq
 
-/-- The mid-fold **gate**: fold ops left-to-right threading accrued `spent`; an op RUNS iff
-    the accumulated spend has not yet reached `limit`, and once it has, this op — and every
-    op after it — is refused (spend is monotone). Returns the ids that ran, in order. -/
-def ranFrom (limit : ℕ) : ℕ → List Op → List ℕ
+/-- An op of a branch: its id, whether the gate checks it, and its cost. In the code a metered op
+    is a model call, checked against the branch's share; a tool call is not checked. -/
+structure Op where
+  id : ℕ
+  metered : Bool
+  cost : ℕ
+
+/-- What an op adds to the measured spend when it runs: its cost if it is metered, and nothing
+    otherwise. -/
+def Op.spend (o : Op) : ℕ := if o.metered then o.cost else 0
+
+/-- The gate: an op runs when it is not metered, or when the spend so far is under the limit. -/
+def admits (limit spent : ℕ) (o : Op) : Bool := !o.metered || decide (spent < limit)
+
+/-- A branch's program. It is done, or it runs an op and goes on by the gate's answer. A refusal
+    is delivered into the branch, which may catch it and go on, as a workflow may catch
+    `BudgetRefused`; a branch that does not catch it is done. -/
+inductive Prog
+  | done
+  | op (o : Op) (k : Outcome → Prog)
+
+/-- A running branch: its index in the `gather`, its program from here, what it has spent, and
+    its limit, the share it was given when the `gather` began. -/
+structure Branch where
+  idx : ℕ
+  prog : Prog
+  spent : ℕ
+  limit : ℕ
+
+/-- What happened at one op: the branch's index, the op's id, and the gate's answer. -/
+abbrev Event := ℕ × ℕ × Outcome
+
+/-- What a branch does when it runs alone from a spend: its events, and its final spend. -/
+def alone (i limit : ℕ) : ℕ → Prog → Multiset Event × ℕ
+  | spent, .done => (0, spent)
+  | spent, .op o k =>
+    if admits limit spent o then
+      ((i, o.id, .ran) ::ₘ (alone i limit (spent + o.spend) (k .ran)).1,
+        (alone i limit (spent + o.spend) (k .ran)).2)
+    else
+      ((i, o.id, .refused) ::ₘ (alone i limit spent (k .refused)).1,
+        (alone i limit spent (k .refused)).2)
+
+/-- What a running branch will still do, run alone from where it stands. -/
+def contrib (b : Branch) : Multiset Event × ℕ := alone b.idx b.limit b.spent b.prog
+
+/-! ## The interleaved run -/
+
+/-- A configuration of the `gather`: the bag of running branches (the order among them is
+    forgotten, which is the concurrency), the events so far, and the final spend of each branch
+    that has finished, by its index. -/
+structure Config where
+  bag : Multiset Branch
+  exe : Multiset Event
+  spends : Multiset (ℕ × ℕ)
+
+/-- One step of some branch in the bag. `run`: the gate admits the branch's op, which runs and
+    adds its spend. `refuse`: the gate refuses it, and the branch goes on by its refusal.
+    `finish`: a branch that is done leaves the bag with its spend, which the barrier folds. Which
+    branch steps is the schedule. -/
+inductive Step : Config → Config → Prop
+  | run {i o k spent limit bag exe spends} (h : admits limit spent o = true) :
+      Step ⟨⟨i, .op o k, spent, limit⟩ ::ₘ bag, exe, spends⟩
+        ⟨⟨i, k .ran, spent + o.spend, limit⟩ ::ₘ bag, (i, o.id, .ran) ::ₘ exe, spends⟩
+  | refuse {i o k spent limit bag exe spends} (h : admits limit spent o = false) :
+      Step ⟨⟨i, .op o k, spent, limit⟩ ::ₘ bag, exe, spends⟩
+        ⟨⟨i, k .refused, spent, limit⟩ ::ₘ bag, (i, o.id, .refused) ::ₘ exe, spends⟩
+  | finish {i spent limit bag exe spends} :
+      Step ⟨⟨i, .done, spent, limit⟩ ::ₘ bag, exe, spends⟩ ⟨bag, exe, (i, spent) ::ₘ spends⟩
+
+/-- The conserved quantity: the events and the final spends the run will have once every branch
+    has finished. It is what has happened so far, plus what each running branch will still do
+    from where it stands. -/
+def finalFrom (c : Config) : Multiset Event × Multiset (ℕ × ℕ) :=
+  (c.exe + (c.bag.map (fun b => (contrib b).1)).sum,
+    c.spends + c.bag.map (fun b => (b.idx, (contrib b).2)))
+
+/-- Each step keeps `finalFrom`. A `run` or a `refuse` moves one event from the branch's part to
+    what has happened; a `finish` moves the branch's spend to the finished spends. Each case
+    reads one branch, so none depends on the others. -/
+theorem step_preserves_finalFrom {c c'} (h : Step c c') : finalFrom c' = finalFrom c := by
+  cases h with
+  | @run i o k spent limit bag exe spends hgate =>
+    simp only [finalFrom, contrib, alone, hgate, ite_true, Multiset.map_cons, Multiset.sum_cons]
+    simp only [Multiset.cons_add, Multiset.add_cons]
+  | @refuse i o k spent limit bag exe spends hgate =>
+    simp only [finalFrom, contrib, alone, hgate, Bool.false_eq_true, ite_false,
+      Multiset.map_cons, Multiset.sum_cons]
+    simp only [Multiset.cons_add, Multiset.add_cons]
+  | @finish i spent limit bag exe spends =>
+    simp only [finalFrom, contrib, alone, Multiset.map_cons, Multiset.sum_cons, zero_add,
+      Multiset.cons_add, Multiset.add_cons]
+
+/-- `finalFrom` keeps its starting value along every run, since every step keeps it. -/
+theorem finalFrom_conserved {s t : Config} (h : ReflTransGen Step s t) :
+    finalFrom t = finalFrom s := by
+  have keeps_start : Run.Invariant Step (fun c => finalFrom c = finalFrom s) :=
+    fun _ _ hc hstep => (step_preserves_finalFrom hstep).trans hc
+  exact keeps_start.along h rfl
+
+/-- **Each branch decides alone.** Every run from the start that drains the bag, under any
+    schedule, ends with the events each branch makes when run alone, and with each branch's final
+    spend as it is when run alone. -/
+theorem drained_run_eq_alone (bag : Multiset Branch) {t : Config}
+    (h : ReflTransGen Step ⟨bag, 0, 0⟩ t) (ht : t.bag = 0) :
+    t.exe = (bag.map (fun b => (contrib b).1)).sum ∧
+      t.spends = bag.map (fun b => (b.idx, (contrib b).2)) := by
+  have hc := finalFrom_conserved h
+  simp only [finalFrom, ht, Multiset.map_zero, Multiset.sum_zero, add_zero, zero_add,
+    Prod.mk.injEq] at hc
+  exact hc
+
+/-- Two draining runs from the same start agree, on the events and on every branch's spend. -/
+theorem operational_confluent (bag : Multiset Branch) {t t' : Config}
+    (h : ReflTransGen Step ⟨bag, 0, 0⟩ t) (ht : t.bag = 0)
+    (h' : ReflTransGen Step ⟨bag, 0, 0⟩ t') (ht' : t'.bag = 0) :
+    t.exe = t'.exe ∧ t.spends = t'.spends := by
+  obtain ⟨he, hs⟩ := drained_run_eq_alone bag h ht
+  obtain ⟨he', hs'⟩ := drained_run_eq_alone bag h' ht'
+  exact ⟨he.trans he'.symm, hs.trans hs'.symm⟩
+
+/-! ## Draining runs exist -/
+
+/-- One branch finishes: from any spend, some run takes the branch out of the bag, each of its ops
+    run or refused. Induction on the program. -/
+theorem branch_drains (bag : Multiset Branch) (i limit : ℕ) :
+    ∀ (p : Prog) (spent : ℕ) (exe : Multiset Event) (spends : Multiset (ℕ × ℕ)),
+      ∃ exe' spends', ReflTransGen Step ⟨⟨i, p, spent, limit⟩ ::ₘ bag, exe, spends⟩
+        ⟨bag, exe', spends'⟩ := by
+  intro p
+  induction p with
+  | done => exact fun spent exe spends => ⟨exe, _, ReflTransGen.single Step.finish⟩
+  | op o k ih =>
+    intro spent exe spends
+    cases hgate : admits limit spent o
+    · obtain ⟨exe', spends', hrun⟩ :=
+        ih .refused spent ((i, o.id, .refused) ::ₘ exe) spends
+      exact ⟨exe', spends', ReflTransGen.head (Step.refuse hgate) hrun⟩
+    · obtain ⟨exe', spends', hrun⟩ :=
+        ih .ran (spent + o.spend) ((i, o.id, .ran) ::ₘ exe) spends
+      exact ⟨exe', spends', ReflTransGen.head (Step.run hgate) hrun⟩
+
+/-- **A run drains.** From any configuration some schedule empties the bag, so the theorems above,
+    which speak of draining runs, speak of runs that exist. Induction on the bag, one branch at a
+    time. -/
+theorem a_run_drains (c : Config) : ∃ t, ReflTransGen Step c t ∧ t.bag = 0 := by
+  obtain ⟨bag, exe, spends⟩ := c
+  induction bag using Multiset.induction_on generalizing exe spends with
+  | empty => exact ⟨⟨0, exe, spends⟩, ReflTransGen.refl, rfl⟩
+  | cons b bag ih =>
+    obtain ⟨exe', spends', h₁⟩ := branch_drains bag b.idx b.limit b.prog b.spent exe spends
+    obtain ⟨t, h₂, ht⟩ := ih exe' spends'
+    exact ⟨t, h₁.trans h₂, ht⟩
+
+/-! ## A branch that catches its refusal
+
+A witness that the model's runs include the code's case: a branch with a limit of 5 asks (cost
+6), is refused its second ask, catches the refusal, and calls a tool, which the gate does not
+check. -/
+
+/-- A model call of cost 6. -/
+def ask (id : ℕ) : Op := ⟨id, true, 6⟩
+
+/-- A tool call, which the gate does not check. -/
+def tool (id : ℕ) : Op := ⟨id, false, 0⟩
+
+/-- Ask, ask again, and call the tool whatever the second ask's answer was. -/
+def askAskTool : Prog :=
+  .op (ask 1) fun _ => .op (ask 2) fun _ => .op (tool 3) fun _ => .done
+
+theorem caught_refusal_goes_on :
+    alone 0 5 0 askAskTool =
+      ((0, 1, .ran) ::ₘ (0, 2, .refused) ::ₘ (0, 3, .ran) ::ₘ 0, 6) := rfl
+
+/-! ## One meter shared by every branch -/
+
+/-- An op for the shared meter: an id and a cost. -/
+abbrev SharedOp := ℕ × ℕ
+
+/-- One meter shared by every branch, read in the order the ops ran: an op runs while the spend
+    so far is under `limit`, and once it is not, this op and every later one is refused. Returns
+    the ids that ran. -/
+def ranShared (limit : ℕ) : ℕ → List SharedOp → List ℕ
   | _, [] => []
   | spent, o :: rest =>
-    if spent < limit then ident o :: ranFrom limit (spent + cost o) rest
+    if spent < limit then o.1 :: ranShared limit (spent + o.2) rest
     else []
 
-/-- Ids that ran under a per-branch meter, from a clean start. -/
-def ranIds (limit : ℕ) (ops : List Op) : List ℕ := ranFrom limit 0 ops
-
-/-! ## Model B — the aggregate, and its permutation-invariance (the algebraic side) -/
-
-/-- **Model B aggregate.** The concurrent branches are a `Multiset`; each runs against its own
-    budget `pb`; the executed-id bag is the multiset union. -/
-def executedB (pb : ℕ) (branches : Multiset (List Op)) : Multiset ℕ :=
-  branches.bind (fun b => (ranIds pb b : Multiset ℕ))
-
-/-- The aggregate as a sum of per-branch coe-lists — the bridge used to connect the
-    operational fold's conserved quantity to `executedB`. -/
-theorem executedB_coe (pb : ℕ) (branches : List (List Op)) :
-    executedB pb (branches : Multiset (List Op))
-      = (branches.map (fun b => (ranIds pb b : Multiset ℕ))).sum := by
-  simp [executedB, Multiset.bind, Multiset.map_coe, Multiset.sum_coe, Multiset.join]
-
-/-- **Algebraic permutation-invariance of the aggregate.** Two branch orderings that are
-    permutations coerce to the same `Multiset`, so `executedB` agrees. On its own this only
-    says a function of a multiset ignores its input's list order; the *operational* weight is
-    carried by `operational_run_eq_executedB` below, which proves the interleaved fold equals
-    this aggregate. The two compose into confluence. -/
-theorem executedB_perm_invariant (pb : ℕ) {l l' : List (List Op)} (h : l.Perm l') :
-    executedB pb (l : Multiset (List Op)) = executedB pb (l' : Multiset (List Op)) :=
-  congrArg (executedB pb) (Multiset.coe_eq_coe.mpr h)
-
-/-- **The barrier sum is permutation-invariant** — a citation anchor for `List.Perm.sum_eq`
-    (the commutative-monoid reason a per-branch fold needs no lock); no new content. -/
-theorem barrier_sum_perm_invariant {l l' : List ℕ} (h : l.Perm l') : l.sum = l'.sum :=
-  h.sum_eq
-
-/-! ## Model B — the operational fold: the interleaved `Step` relation reaches the aggregate
-
-This is the non-hollow core. `executedB` is the *aggregate*; here we model the *operational*
-interleaved fold as a step relation and prove every draining run reaches that aggregate. -/
-
-/-- A branch mid-run: its remaining ops and its own accrued spend — a per-branch cell touched
-    by no other branch (the source of confluence). -/
-abbrev BranchState := List Op × ℕ
-
-/-- A configuration of the interleaved fold: a BAG of running branches (order among the
-    branches forgotten — the concurrency) and the executed-id bag so far. -/
-structure Config where
-  bag : Multiset BranchState
-  exe : Multiset ℕ
-
-/-- One op-step of *some* branch in the bag — the interleaving the handler's threads realize.
-    `run`: gate open (`spent < pb`), the head op runs (id joins `exe`; the branch advances and
-    accrues). `halt`: gate shut, the branch is refused and leaves the bag (its remaining work
-    drops — the park). `drained`: an empty branch leaves the bag. Which branch steps is the
-    schedule. -/
-inductive Step (pb : ℕ) : Config → Config → Prop
-  | run {o rest spent bag exe} (h : spent < pb) :
-      Step pb ⟨(o :: rest, spent) ::ₘ bag, exe⟩
-             ⟨(rest, spent + cost o) ::ₘ bag, ident o ::ₘ exe⟩
-  | halt {o rest spent bag exe} (h : ¬ spent < pb) :
-      Step pb ⟨(o :: rest, spent) ::ₘ bag, exe⟩ ⟨bag, exe⟩
-  | drained {spent bag exe} :
-      Step pb ⟨([], spent) ::ₘ bag, exe⟩ ⟨bag, exe⟩
-
-/-- What a branch state will still contribute if drained from here (its own gated fold). -/
-def contrib (pb : ℕ) (bs : BranchState) : Multiset ℕ := (ranFrom pb bs.2 bs.1 : Multiset ℕ)
-
-/-- The **conserved quantity**: what `exe` WILL be once the whole bag drains — the current
-    `exe` plus every branch's remaining contribution. Each step moves ids from a branch's
-    contribution into `exe` (or drops a shut-gate/empty branch whose contribution is empty),
-    so this total never changes. -/
-def finalFrom (pb : ℕ) (c : Config) : Multiset ℕ :=
-  c.exe + (c.bag.map (contrib pb)).sum
-
-/-- The starting configuration: every branch un-run with a zero meter, nothing executed. -/
-def initConfig (branches : List (List Op)) : Config :=
-  ⟨(branches.map (fun b => (b, 0)) : Multiset BranchState), 0⟩
-
-/-- **Each step conserves `finalFrom`.** Three cases, each a local multiset computation:
-    a `run` moves `ident o` from the branch's contribution into `exe`; a `halt` drops a branch
-    whose contribution is already empty (gate shut ⇒ `ranFrom … = []`); a `drained` drops an
-    empty branch (contribution `[]`). -/
-theorem step_preserves_finalFrom (pb : ℕ) {c c'} (h : Step pb c c') :
-    finalFrom pb c' = finalFrom pb c := by
-  cases h with
-  | @run o rest spent bag exe hgate =>
-    have hr : ranFrom pb spent (o :: rest) = ident o :: ranFrom pb (spent + cost o) rest := by
-      simp [ranFrom, hgate]
-    simp only [finalFrom, contrib, Multiset.map_cons, Multiset.sum_cons, hr]
-    rw [← Multiset.cons_coe]
-    simp only [Multiset.cons_add, Multiset.add_cons]
-  | @halt o rest spent bag exe hgate =>
-    have hr : ranFrom pb spent (o :: rest) = [] := by simp [ranFrom, hgate]
-    simp [finalFrom, contrib, Multiset.map_cons, Multiset.sum_cons, hr]
-  | @drained spent bag exe =>
-    simp [finalFrom, contrib, Multiset.map_cons, Multiset.sum_cons, ranFrom]
-
-/-- **Operational confluence to the aggregate.** Every draining run of the interleaved fold —
-    ANY schedule of per-branch op-steps from the start — reaches the *same* executed bag,
-    `executedB pb ↑branches`. Proof: `finalFrom` is conserved along the run, equals
-    `executedB` at the start, and equals `exe` at a drained (empty-bag) terminal. This is the
-    ∀ the header claims — now earned operationally, not by the modeling choice alone. -/
-theorem operational_run_eq_executedB (pb : ℕ) (branches : List (List Op)) {term : Config}
-    (hrun : ReflTransGen (Step pb) (initConfig branches) term) (hterm : term.bag = 0) :
-    term.exe = executedB pb (branches : Multiset (List Op)) := by
-  have hconserve : finalFrom pb term = finalFrom pb (initConfig branches) := by
-    clear hterm
-    induction hrun with
-    | refl => rfl
-    | tail _ hlast ih => rw [step_preserves_finalFrom pb hlast]; exact ih
-  have hterm_exe : finalFrom pb term = term.exe := by
-    simp [finalFrom, hterm]
-  have hinit : finalFrom pb (initConfig branches)
-      = executedB pb (branches : Multiset (List Op)) := by
-    simp only [finalFrom, initConfig, ranIds, executedB_coe, zero_add,
-      Multiset.map_coe, Multiset.sum_coe, List.map_map]
-    rfl
-  rw [← hterm_exe, hconserve, hinit]
-
-/-- Two draining runs from the same start agree — the confluence the replay path needs. -/
-theorem operational_confluent (pb : ℕ) (branches : List (List Op)) {t t' : Config}
-    (h : ReflTransGen (Step pb) (initConfig branches) t) (ht : t.bag = 0)
-    (h' : ReflTransGen (Step pb) (initConfig branches) t') (ht' : t'.bag = 0) :
-    t.exe = t'.exe := by
-  rw [operational_run_eq_executedB pb branches h ht,
-      operational_run_eq_executedB pb branches h' ht']
-
-/-! ## Model S — the shared-meter gate is order-dependent (not a multiset function) -/
-
-/-- **Non-confluence of Model S.** Two permutations of one branch-set whose shared-meter
-    executed-id lists differ: `[a₁, a₂, b₁]` runs `{a₁,a₂}` then refuses `b₁`; `[a₁, b₁, a₂]`
-    runs `{a₁,b₁}` then refuses `a₂` (limit 10, each cost 6). The observable depends on the
-    schedule — replay-invalid. The model is atomic (locked), so this divergence survives a
-    lock. -/
+/-- **A shared meter depends on the order.** Two orders of the same ops run different ids: with a
+    limit of 10 and each op costing 6, `[a₁, a₂, b₁]` runs `a₁` and `a₂` and refuses `b₁`, while
+    `[a₁, b₁, a₂]` runs `a₁` and `b₁` and refuses `a₂`. The meter's read and update are one step,
+    as a lock makes them, so the difference survives a lock. -/
 theorem shared_gate_order_dependent :
-    ∃ l l' : List Op, l.Perm l' ∧ ranIds 10 l ≠ ranIds 10 l' := by
+    ∃ l l' : List SharedOp, l.Perm l' ∧ ranShared 10 0 l ≠ ranShared 10 0 l' := by
   refine ⟨[(10, 6), (11, 6), (20, 6)], [(10, 6), (20, 6), (11, 6)], ?_, ?_⟩
   · decide
   · decide
 
-/-- **A lock does not restore confluence, stated axiom-free.** The two schedules are genuine
-    permutations (proved by explicit constructors — no `Decidable`/`Quot`, so this stays
-    axiom-free), yet the atomic (locked) shared meter runs different ids. For THIS
-    uniform-cost witness the *total* happens to coincide (both run two ops of cost 6 before
-    the trip), so a lock — which only makes the meter equal the actual spend — cannot even
-    see the divergence. With heterogeneous costs the total diverges too (a strictly worse
-    failure); the claim to keep is: a lock restores neither the trip nor, in general, the
-    total. -/
+/-- **A lock does not restore the order's independence.** The two orders are permutations, given
+    by their constructors so the proof uses no axiom, and each runs two ops before the meter
+    trips, so they spend the same; yet they run different ids. A lock makes the meter equal what
+    was spent, and here the totals already agree, so a lock cannot see the difference. -/
 theorem shared_lock_insufficient :
-    let l : List Op := [(10, 6), (11, 6), (20, 6)]
-    let l' : List Op := [(10, 6), (20, 6), (11, 6)]
-    l.Perm l' ∧ (ranIds 10 l).length = (ranIds 10 l').length ∧ ranIds 10 l ≠ ranIds 10 l' := by
+    let l : List SharedOp := [(10, 6), (11, 6), (20, 6)]
+    let l' : List SharedOp := [(10, 6), (20, 6), (11, 6)]
+    l.Perm l' ∧ (ranShared 10 0 l).length = (ranShared 10 0 l').length ∧
+      ranShared 10 0 l ≠ ranShared 10 0 l' := by
   refine ⟨(List.Perm.swap (20, 6) (11, 6) []).cons (10, 6), ?_, ?_⟩
   · rfl
   · decide
 
 /-! ## Trust check -/
 
-#check @operational_run_eq_executedB
-#print axioms operational_run_eq_executedB
+#print axioms drained_run_eq_alone
 #print axioms operational_confluent
-#print axioms executedB_perm_invariant
+#print axioms a_run_drains
+#print axioms caught_refusal_goes_on
 #print axioms shared_gate_order_dependent
 #print axioms shared_lock_insufficient
 

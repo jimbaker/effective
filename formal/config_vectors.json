@@ -522,5 +522,15 @@
   {"op": "value", "orders": [[{"q": 4, "p": 3}, {"p": 1, "q": 2}], [{"p": 3, "q": 4}, {"q": 2, "p": 1}]], "canonical": [{"p": 3, "q": 4}, {"p": 1, "q": 2}]},
   {"op": "value", "orders": [{"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}], "canonical": {"$secret": {"name": "odoo", "purpose": "erp", "scope": "firm"}}},
   {"op": "value", "orders": [{"on": true, "key": {"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}, "n": 3}, {"n": 3, "key": {"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}, "on": true}], "canonical": {"key": {"$secret": {"name": "odoo", "purpose": "erp", "scope": "firm"}}, "n": 3, "on": true}},
-  {"op": "value", "orders": [{"z": 1, "aa": 2, "a_": 3, "a0": 4}, {"a_": 3, "z": 1, "a0": 4, "aa": 2}], "canonical": {"a0": 4, "a_": 3, "aa": 2, "z": 1}}
+  {"op": "value", "orders": [{"z": 1, "aa": 2, "a_": 3, "a0": 4}, {"a_": 3, "z": 1, "a0": 4, "aa": 2}], "canonical": {"a0": 4, "a_": 3, "aa": 2, "z": 1}},
+  {"op": "join", "left": {"p": 1, "q": 2}, "right": {"q": 2, "p": 1}, "joins": true},
+  {"op": "join", "left": {"p": 1, "q": 2}, "right": {"p": 2, "q": 1}, "joins": false},
+  {"op": "join", "left": {"b": {"y": 1, "x": 2}}, "right": {"b": {"x": 2, "y": 1}}, "joins": true},
+  {"op": "join", "left": [1, 2], "right": [2, 1], "joins": false},
+  {"op": "join", "left": [1, 1], "right": [1], "joins": false},
+  {"op": "join", "left": {"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}, "right": {"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}, "joins": true},
+  {"op": "join", "left": {"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}, "right": {"$secret": {"scope": "firm", "name": "odoo", "purpose": "read"}}, "joins": false},
+  {"op": "join", "left": {"$secret": {"scope": "firm", "name": "odoo", "purpose": "erp"}}, "right": {"$secret": {"scope": "odoo", "name": "firm", "purpose": "erp"}}, "joins": false},
+  {"op": "join", "left": "1", "right": "01", "joins": false},
+  {"op": "join", "left": true, "right": false, "joins": false}
 ]

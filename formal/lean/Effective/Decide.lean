@@ -1,33 +1,29 @@
 import Mathlib.Data.Nat.Basic
 
 /-!
-# Effective — the permission cascade's decision `decide`, formalized once
+# Effective: the permission cascade's decision `decide`
 
-The governed-boundaries note (§8.2) named the asymmetry this file closes: budget's measured trip
-is one pure transition with a Lean reference and machine-derived conformance vectors
-(`EnforceMeasured.lean`), while permission's decision lived *inside* its `@op_layer` driver and had
-no formal reference at all. `src/effective/permission.py::decide` extracted the decision; this file
-is its model.
+This file models `decide` (`src/effective/permission.py`), the decision a permission cascade's
+`@op_layer` driver makes, and emits the vectors its conformance test runs through the live function.
 
 The transition is an **ordered fold** over tier verdicts: the first decisive verdict (`allow` /
 `deny`) wins, an `escalate` defers to the next, and an all-escalate run falls to the caller's
-`default`. What is proved here is the pure-axis half — the *ruling*, not the parking:
+`default`. What is proved here is the ruling; the parking it may lead to is modeled elsewhere:
 
-- **totality** — by construction, the codomain is `Decision` (`allow | deny`), so an `escalate`
-  can never leak out as an answer; even a misconfigured `escalate` default settles (fail-closed);
-- **fail-closed** — `no_allow_in_no_allow_out`: nothing in the fold can turn silence into an
+- **totality**: by construction the codomain is `Decision` (`allow | deny`), so the answer is
+  allow or deny, and an `escalate` default settles as a denial;
+- **fail-closed**: `no_allow_in_no_allow_out`: nothing in the fold can turn silence into an
   `allow`. This is the safety law the whole guard rests on;
-- **suffix absorption** — a decisive verdict absorbs every continuation, which is what makes the
-  Python driver's *eager* short-circuit sound. That short-circuit is not an optimization: a later
-  tier may park a human, so a settled cascade must never run it.
+- **suffix absorption**: a decisive verdict absorbs every continuation, which makes the Python
+  driver's eager short-circuit sound. The driver stops at the first decisive tier because a later
+  tier may park the op for a person, and a settled cascade must not ask one.
 
-Determinism needs no theorem — `decide` is a Lean function, so it is a function.
+Determinism needs no theorem: `decide` is a Lean function.
 
-Scope split: reachability and interleavings — an `escalate` reaching a human
-tier becoming an `AwaitEvent`, its park/resume under worker-death — are Quint's half, not modeled
-here. A reason is an abstract `ℕ` tag; the reason *strings* are a value-axis detail discharged by
-sampling in the Python conformance test (the same `(A-money)`-style boundary `EnforceMeasured.lean`
-takes for dollars).
+An `escalate` that reaches a person's tier becomes an `AwaitEvent`, and its park and resume
+across a worker's death are `formal/quint/govern_park.qnt`'s. A reason is an abstract `ℕ` tag;
+the Python conformance test samples the reason strings, as `EnforceMeasured.lean`'s `(A-money)`
+does for dollars.
 -/
 
 namespace Effective.Permission
@@ -75,7 +71,7 @@ def decide : List Verdict → Verdict → Decision
   | .deny r :: _, _ => .deny r
   | .escalate :: rest, d => decide rest d
 
-/-! ## Theorems — the facts every interpreter of the cascade must satisfy -/
+/-! ## Cascade theorems -/
 
 /-- **An allow settles immediately** — no later tier is consulted (and, in the driver, no later
     tier runs: this is what licenses skipping a human park). -/
@@ -125,7 +121,60 @@ theorem suffix_absorbed (pre : List Verdict) (v : Verdict) (hv : decisive v = tr
   | nil => cases v <;> simp_all [decide, decisive]
   | cons w ws ih => cases w <;> simp [decide, ih]
 
-/-! ## Teeth (rung-1): a buggy variant that drifts, caught by `decide` -/
+/-! ## The cascade as a policy
+
+`permission.as_policy` runs the same tiers under a `govern` gate, which owns the park. With
+`on_escalate="deny"` it is `decide`. With `on_escalate="park"` a cascade whose every tier defers
+asks a person, whatever the default. -/
+
+/-- A policy's ruling, before any answer: `park` asks the gate to. -/
+inductive Asked
+  | decided (d : Decision)
+  | park
+  deriving DecidableEq, Repr
+
+/-- `permission.as_policy` at an op no answer has settled. -/
+def policy (park : Bool) (vs : List Verdict) (d : Verdict) : Asked :=
+  if park && !vs.any decisive then .park else .decided (decide vs d)
+
+/-- A policy that denies where it cannot park is the cascade. -/
+theorem policy_deny (vs : List Verdict) (d : Verdict) :
+    policy false vs d = .decided (decide vs d) := by simp [policy]
+
+/-- Where a tier decides and none allows, the cascade denies, whatever its default. -/
+theorem decided_without_an_allow (vs : List Verdict) (d : Verdict) (hv : Verdict.allow ∉ vs)
+    (h : vs.any decisive = true) : decide vs d ≠ .allow := by
+  induction vs with
+  | nil => simp at h
+  | cons v rest ih =>
+    cases v with
+    | allow => simp at hv
+    | deny r => simp [decide]
+    | escalate => exact ih (fun m => hv (List.mem_cons_of_mem _ m)) (by simpa [decisive] using h)
+
+/-- A policy that parks allows an op only when a tier did: its default never decides. -/
+theorem parking_policy_allows_only_a_tiers_allow (vs : List Verdict) (d : Verdict)
+    (hv : Verdict.allow ∉ vs) : policy true vs d ≠ .decided .allow := by
+  unfold policy
+  split
+  · simp
+  · rename_i h
+    simp only [Bool.true_and, Bool.not_eq_true', Bool.not_eq_false] at h
+    exact fun e => decided_without_an_allow vs d hv h (Asked.decided.inj e)
+
+/-- A policy that parks does so exactly when every tier defers, no tiers included. -/
+theorem policy_parks_iff (vs : List Verdict) (d : Verdict) :
+    policy true vs d = .park ↔ ∀ v ∈ vs, v = .escalate := by
+  have : ∀ v, decisive v = false ↔ v = .escalate := by intro v; cases v <;> simp [decisive]
+  unfold policy
+  split
+  · rename_i h; simp at h; simpa [this] using h
+  · rename_i h; simp at h
+    obtain ⟨v, hv, hd⟩ := h
+    simp only [reduceCtorEq, false_iff, not_forall]
+    exact ⟨v, hv, by rw [← this]; simp [hd]⟩
+
+/-! ## Counterexample to allowing an all-deferring cascade -/
 
 /-- The fail-OPEN variant — the classic guard bug: an exhausted cascade permits instead of
     denying. Everything else is identical, so only the silence case distinguishes them. -/
@@ -142,12 +191,18 @@ theorem decideBad_diverges :
   refine ⟨[Verdict.escalate], Verdict.deny failClosedReason, ?_⟩
   decide
 
-/-! ## Conformance vectors — the machine-derived rows every interpreter is held to
+/-- A policy that lets the default rule where it should park: a default that allows lets an op
+    through that no tier allowed. -/
+theorem default_before_park_allows :
+    decide [Verdict.escalate] .allow = .allow ∧ policy true [Verdict.escalate] .allow = .park := by
+  decide
+
+/-! ## Conformance vectors
 
 Each row is `(verdicts, default) ↦ decision`, `decide`-verified against the model, and emitted to
 `formal/decide_vectors.json` by `lake exe decide_vectors` (`just formal-vectors`). The Python
-conformance test (`tests/test_decide_conformance.py`) runs the LIVE `permission.decide` — and the
-live `cascade` driver — against these rows. -/
+conformance test (`tests/test_decide_conformance.py`) runs the live `permission.decide` and
+`cascade` driver against these rows. -/
 
 /-- Inputs to one conformance row. (`fallback`, not `default`: the latter collides with
     `Inhabited.default` on the generated projection.) -/
@@ -197,7 +252,11 @@ theorem conformance_vectors_hold :
 #print axioms misconfigured_default_denies
 #print axioms no_allow_in_no_allow_out
 #print axioms suffix_absorbed
+#print axioms policy_deny
+#print axioms parking_policy_allows_only_a_tiers_allow
+#print axioms policy_parks_iff
 #print axioms decideBad_diverges
+#print axioms default_before_park_allows
 #print axioms conformance_vectors_hold
 
 end Effective.Permission

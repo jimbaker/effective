@@ -4,22 +4,22 @@ import Effective.Config
 # Effective: the finite config evaluator refines the config algebra
 
 `Effective/Config.lean` proves the algebra's laws of `Config = Path → Option Entry`, and the
-vector program (`ConfigVectors.lean`) evaluates `bothF`, `overF` and `withinF` over lists of
+vector program (`ConfigVectors.lean`) evaluates `bothF`, `overF`, and `withinF` over lists of
 entries. This file proves that those finite operations compute the proved ones, read through
 `lookupF`, so a vector row is an instance of a law's operation rather than a separate model.
 
-| result                                                   | theorem                            |
-|----------------------------------------------------------|------------------------------------|
-| `bothF` computes `both` over any number of parts, defined exactly when it is | `bothF_refines`; two parts: `bothF_refines_pair` |
-| `overF` computes `over`, defined exactly when it is      | `overF_refines`                    |
-| `withinF` computes `within`                              | `lookupF_withinF`                  |
-| what they return is valid: each name once, none a proper prefix of another | `bothF_valid`, `overF_valid`, `withinF_valid` |
-| a defined composition of well-typed configs is well-typed | `bothN_wellTyped`, `over_wellTyped`, `within_wellTyped` |
-| `over` keeps the base's declarations and schemas         | `over_keeps_declarations`          |
-| `over` succeeds exactly when the change's names are declared and its values admitted | `over_isSome_iff` |
-| a refusal lists every name whose operation refuses there, with its refusal, and no other; a `both` whose names all join lists instead each declared name a shorter one is a prefix of | `bothF_refusals`, `overF_refusals` |
-| why one name refuses: two schemas, two values, an undeclared name, a value not admitted | `bothAt_error`, `overAt_error` |
-| the names an update lists as undeclared are those the change declares and the base does not | `overF_undeclared` |
+| result                                                                                                                                                                                | theorem                                                 |
+|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------|
+| `bothF` computes `both` over any number of parts, defined exactly when it is                                                                                                          | `bothF_refines`; two parts: `bothF_refines_pair`        |
+| `overF` computes `over`, defined exactly when it is                                                                                                                                   | `overF_refines`                                         |
+| `withinF` computes `within`                                                                                                                                                           | `lookupF_withinF`                                       |
+| what they return is valid: each name once, none a proper prefix of another                                                                                                            | `bothF_valid`, `overF_valid`, `withinF_valid`           |
+| a defined composition of well-typed configs is well-typed                                                                                                                             | `bothN_wellTyped`, `over_wellTyped`, `within_wellTyped` |
+| `over` keeps the base's declarations and schemas                                                                                                                                      | `over_keeps_declarations`                               |
+| `over` succeeds exactly when the change's names are declared and its values admitted                                                                                                  | `over_isSome_iff`                                       |
+| a refusal lists every name whose operation refuses there, with its refusal, and no other; a `both` whose names all join lists instead each declared name a shorter one is a prefix of | `bothF_refusals`, `overF_refusals`                      |
+| why one name refuses: two schemas, two values, an undeclared name, a value not admitted                                                                                               | `bothAt_error`, `overAt_error`                          |
+| the names an update lists as undeclared are those the change declares and the base does not                                                                                           | `overF_undeclared`                                      |
 
 **Definedness, then refusals.** Refinement is stated on `Except.toOption`: the finite operation
 refuses exactly when the abstract one is undefined. The refusal theorems then say which names a
@@ -104,15 +104,6 @@ theorem namesF_pick (names : List Path) (f : Path → Option (Entry S V)) :
 
 /-! ## `both` over any number of parts -/
 
-/-- One part joined into what the parts before it give at `p`. -/
-def stepAt (p : Path) (acc : Except Refusal (Option (Entry S V))) (c : Config S V) :
-    Except Refusal (Option (Entry S V)) :=
-  acc.bind (bothAt · (c p))
-
-/-- `both` over `cs` at `p`, joined in part order from nothing, as Python's variadic `union`. -/
-def foldAt (cs : List (Config S V)) (p : Path) : Except Refusal (Option (Entry S V)) :=
-  cs.foldl (stepAt p) (.ok none)
-
 /-- `both` over any number of parts, two at a time from `empty`, each step checked. -/
 noncomputable def bothN (cs : List (Config S V)) : Option (Config S V) := cs.foldlM both empty
 
@@ -190,14 +181,10 @@ theorem bothN_eq_some (cs : List (Config S V)) (d : Config S V) :
     bothN cs = some d ↔ (∀ p, foldAt cs p = .ok (d p)) ∧ WF d :=
   foldlM_both_iff cs empty d WF_empty
 
-/-! ## `bothF` refines `bothN` -/
+/-! ## Refinement of `bothN` by `bothF` -/
 
 theorem nodup_canonSet {α : Type} [LinearOrder α] (l : List α) : (canonSet l).Nodup :=
   (List.perm_insertionSort _ _).nodup_iff.2 (List.nodup_dedup l)
-
-theorem joinF_eq (parts : List (FConfig S V)) (p : Path) :
-    joinF parts p = foldAt (parts.map lookupF) p := by
-  simp [joinF, foldAt, List.foldl_map, stepAt]
 
 theorem failsOf_nil {names : List Path} {f : Path → Except Refusal (Option (Entry S V))} :
     failsOf names f = [] ↔ ∀ p ∈ names, errOf (f p) = none := by
@@ -242,7 +229,7 @@ theorem bothF_refines (parts : List (FConfig S V)) :
   have hn : names.Nodup := nodup_canonSet _
   have off : ∀ p, p ∉ names → joinF parts p = .ok none := by
     intro p hp
-    rw [joinF_eq]
+    unfold joinF
     apply fold_none
     intro c hc
     obtain ⟨part, hpart, rfl⟩ := List.mem_map.1 hc
@@ -256,7 +243,7 @@ theorem bothF_refines (parts : List (FConfig S V)) :
     set c := pick names fun p => okSome (joinF parts p)
     have pt : ∀ p, foldAt (parts.map lookupF) p = .ok (lookupF c p) := by
       intro p
-      rw [← joinF_eq, lookupF_pick hn]
+      rw [← joinF.eq_1, lookupF_pick hn]
       by_cases hp : p ∈ names
       · obtain ⟨x, hx⟩ := errOf_none.1 (failsOf_nil.1 hf p hp)
         simp [hp, hx, okSome_ok]
@@ -290,7 +277,7 @@ theorem bothF_refines (parts : List (FConfig S V)) :
       apply failsOf_nil.2
       intro p _
       have := ((bothN_eq_some _ d).1 hb).1 p
-      rw [← joinF_eq] at this
+      rw [← joinF.eq_1] at this
       simp [this, errOf]
 
 /-- What `bothF` returns is valid: each name once, none a proper prefix of another. -/
@@ -313,7 +300,7 @@ theorem bothF_refines_pair {a b : FConfig S V} (va : ValidF a) :
     (bothF [a, b]).toOption.map lookupF = both (lookupF a) (lookupF b) := by
   rw [bothF_refines, List.map_cons, List.map_cons, List.map_nil, bothN_pair va.2]
 
-/-! ## `overF` refines `over` -/
+/-! ## Refinement of `over` by `overF` -/
 
 variable (admits : S → V → Bool)
 
@@ -387,7 +374,7 @@ theorem overF_valid {layer} {base change c : FConfig S V} (vb : ValidF base)
   · have := over_keeps_declarations admits hr.symm p
     cases hd : lookupF c p <;> cases hb : lookupF base p <;> simp_all
 
-/-! ## `withinF` refines `within` -/
+/-! ## Refinement of `within` by `withinF` -/
 
 theorem lookupF_withinF (head : Path) (c : FConfig S V) :
     lookupF (withinF head c) = within head (lookupF c) := by
@@ -419,7 +406,7 @@ theorem withinF_valid (head : Path) {c : FConfig S V} (vc : ValidF c) : ValidF (
     exact vc.1.map fun _ _ h => List.append_cancel_left h
   · rw [lookupF_withinF]; exact WF_within.2 vc.2
 
-/-! ## What a caller relies on -/
+/-! ## Typing of composed configs -/
 
 /-- A name's entry is typed when its bound value, if any, is one its schema admits. -/
 def TypedAt : Option (Entry S V) → Prop
@@ -536,7 +523,7 @@ theorem mem_collisionsF {c : FConfig S V} {p : Path} {r : Refusal} :
 /-- A name no part declares joins to nothing. -/
 theorem joinF_off {parts : List (FConfig S V)} {p : Path}
     (h : p ∉ canonSet (parts.flatMap (·.map (·.1)))) : joinF parts p = .ok none := by
-  rw [joinF_eq]
+  unfold joinF
   apply fold_none
   intro c hc
   obtain ⟨part, hpart, rfl⟩ := List.mem_map.1 hc

@@ -1,4 +1,5 @@
 import Effective.EnforceMeasured
+import Vectors.Json
 
 /-!
 Emit `Effective.EnforceMeasured.conformanceVectors` as JSON — the machine-derived conformance
@@ -12,33 +13,28 @@ The Python conformance test (`tests/test_enforce_measured_conformance.py`) runs 
 -/
 
 open Effective.EnforceMeasured
-
-/-- A double-quote, kept out of the interpolation grammar. -/
-def q : String := "\""
-
-/-- A JSON `"key": value` pair (value pre-rendered). -/
-def kv (k v : String) : String := q ++ k ++ q ++ ": " ++ v
-
-def obj (fields : List String) : String := "{" ++ String.intercalate ", " fields ++ "}"
+open Vectors.Json
 
 def grantJson : Grant → String
   | Grant.stop => obj [kv "stop" "true"]
   | Grant.add n => obj [kv "add" (toString n)]
+  | Grant.other => obj [kv "other" "true"]
 
 def grantsJson (gs : List Grant) : String :=
-  "[" ++ String.intercalate ", " (gs.map grantJson) ++ "]"
+  arr (gs.map grantJson)
 
 def outcomeJson : Outcome → String
-  | Outcome.cleared g t => obj [kv "kind" (q ++ "cleared" ++ q), kv "granted" (toString g),
+  | Outcome.cleared g t => obj [kv "kind" (str "cleared"), kv "granted" (toString g),
       kv "trips" (toString t)]
-  | Outcome.parked tr => obj [kv "kind" (q ++ "parked" ++ q), kv "trip" (toString tr)]
-  | Outcome.refused s c => obj [kv "kind" (q ++ "refused" ++ q), kv "spent" (toString s),
+  | Outcome.parked tr => obj [kv "kind" (str "parked"), kv "trip" (toString tr)]
+  | Outcome.refused s c => obj [kv "kind" (str "refused"), kv "spent" (toString s),
       kv "ceiling" (toString c)]
 
 def rowJson (vo : Vec × Outcome) : String :=
-  "  " ++ obj [kv "limit" (toString vo.1.limit), kv "meter" (toString vo.1.meter),
+  "  " ++ obj [kv "limit" ((vo.1.limit.map toString).getD "null"), kv "meter" (toString vo.1.meter),
     kv "fail" (toString vo.1.fail), kv "grants" (grantsJson vo.1.grants),
+    kv "granted" (toString vo.1.granted), kv "trips" (toString vo.1.trips),
     kv "outcome" (outcomeJson vo.2)]
 
 def main : IO Unit :=
-  IO.println ("[\n" ++ String.intercalate ",\n" (conformanceVectors.map rowJson) ++ "\n]")
+  IO.println (rows (conformanceVectors.map rowJson))

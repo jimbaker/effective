@@ -7,11 +7,11 @@ import Mathlib.Order.Basic
 The model of `examples.agentfirm.sla.contract.entitlement`, in integer cents and integer minutes, with Lean's `/`
 on `Int`, which rounds down for a positive divisor as Python's `//` does.
 
-| hypothesis                                               | where it enters                    |
-|----------------------------------------------------------|------------------------------------|
-| money is integer cents, and a percent of a fee rounds down | `cents`, every lemma              |
-| the contract and the telemetry are a fixed snapshot      | the function takes them as values  |
-| a contract's covered fee and its percents are not negative, its cap at most 50% | `0 ≤ c.covered`, `Nat` percents, `c.capPercent ≤ 50` |
+| hypothesis                                                                            | where it enters                                      |
+|---------------------------------------------------------------------------------------|------------------------------------------------------|
+| money is integer cents, and a percent of a fee rounds down                            | `cents`, every lemma                                 |
+| the contract and the telemetry are a fixed snapshot                                   | the function takes them as values                    |
+| a contract's covered fee and its percents are nonnegative, and its cap is at most 50% | `0 ≤ c.covered`, `Nat` percents, `c.capPercent ≤ 50` |
 -/
 
 namespace AgentFirm.Entitlement

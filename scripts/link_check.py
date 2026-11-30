@@ -1,14 +1,16 @@
 """Documentation link gate: a dangling doc link fails like a broken test.
 
 The scanned documents are the maintained layer, current by contract: `README.md`, the root agent
-guide (`AGENTS.md`, or `CLAUDE.md` in a tree that keeps that name), `docs/` and `wiki/`. Each
-cites the tree three ways, and each form is resolved:
+guide (`AGENTS.md`, or `CLAUDE.md` in a tree that keeps that name), `docs/`, `wiki/` and the
+formal tree's READMEs, which hold the proof sketches. The Python sources are read for formal
+names alone. Each form a document cites the tree in is resolved:
 
 | form                         | resolves against                                       |
 |------------------------------|--------------------------------------------------------|
 | a repo-rooted path           | the tracked tree, or a producer declared in GENERATED  |
 | `ADR-NNNN`                   | a row of the wiki's `## Decisions` table               |
 | `see §N` inside a document   | a numbered heading of that same document               |
+| `File.lean`'s `name`         | a declaration of that file, in the index its tool wrote |
 
 **A baseline with a ratchet, so pre-existing rot can be recorded once and the gate fails only
 on growth.** A baseline entry matching no current violation is an ERROR ("stale: delete it"),
@@ -94,6 +96,7 @@ class Kind(StrEnum):
     GONE = "gone"  # nothing by that name in the tracked tree
     ADR_UNKNOWN = "adr"  # ADR-00NN with no row in the `## Decisions` table
     SECTION = "section"  # `see §N` pointing at a section this document lacks
+    SYMBOL = "symbol"  # a Lean or Quint name its cited file does not declare
 
 
 @dataclass(frozen=True)
@@ -307,12 +310,117 @@ def dangling_sections(text: str) -> Iterator[str]:
             yield f"§{m.group(1)}"
 
 
+# --- formal symbols ---------------------------------------------------------
+
+# A document cites a proof by its file and its names, in two forms, each resolved against the
+# cited file alone:
+#
+#   `formal/lean/Effective/Step.lean`: `step_deterministic`, `replay_stable`.
+#   needs the per-branch fold (`Budget.lean`'s `shared_lock_insufficient`).
+#
+# A list is a cited file and a colon; it binds the backticked identifiers after it until the
+# sentence ends, another file is cited, or the paragraph ends. A parenthesis glosses the list
+# ("the Lean name for Python's `union`") and binds nothing, a file cited inside it included. The
+# possessive binds one name. A backticked token that is not an identifier (a tactic, a path)
+# binds nothing. A file is named by its repo path or by a suffix of one tracked path, and its
+# names are the ones its tool wrote to an index: `lake exe decl_index` for Lean,
+# `scripts/quint_index.py` for Quint.
+INDEXES = {".lean": "formal/lean/declarations.txt", ".qnt": "formal/quint/declarations.txt"}
+FORMAL_FILE_RE = re.compile(r"[\w./-]+\.(?:lean|qnt)")
+SYMBOL_POSSESSIVE_RE = re.compile(r"`([\w./-]+\.(?:lean|qnt))`'s `([^`\n]+)`")
+IDENT_RE = re.compile(r"[A-Za-z_][\w'₀-₉]*(?:\.[A-Za-z_][\w'₀-₉]*)*")
+SENTENCE_END_RE = re.compile(r"\.(?:\s|$)")
+
+
+def _list_citations(paragraph: str) -> Iterator[tuple[str, str]]:
+    """Each (cited file, name) a paragraph's lists bind, read left to right outside backticks."""
+    cited: str | None = None
+    depth = 0
+    at = 0
+    for span in BACKTICK_RE.finditer(paragraph):
+        between = paragraph[at : span.start()]
+        at = span.end()
+        for i, ch in enumerate(between):
+            depth += (ch == "(") - (ch == ")")
+            if depth == 0 and SENTENCE_END_RE.match(between, i):
+                cited = None
+        depth = max(depth, 0)
+        if depth > 0:
+            continue
+        token = span.group(1)
+        if FORMAL_FILE_RE.fullmatch(token):
+            cited = token if paragraph.startswith(":", span.end()) else None
+        elif cited is not None and IDENT_RE.fullmatch(token):
+            yield cited, token
+
+
+def symbol_citations(text: str) -> Iterator[tuple[str, str]]:
+    """Each (cited file, name) a document binds, paragraph by paragraph."""
+    for paragraph in re.split(r"\n\s*\n", text):
+        yield from _list_citations(paragraph)
+    for m in SYMBOL_POSSESSIVE_RE.finditer(text):
+        if IDENT_RE.fullmatch(m.group(2)):
+            yield m.group(1), m.group(2)
+
+
+def formal_file(cited: str) -> str | None:
+    """The one tracked `.lean` or `.qnt` file a citation names."""
+    suffix = cited.removeprefix("formal/")
+    hits = [
+        p
+        for p in _tracked(REPO)
+        if p.startswith("formal/") and (p == cited or p.endswith("/" + suffix))
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+@cache
+def _declarations(repo: Path) -> dict[str, frozenset[str]]:
+    """Each formal file's declarations, from the indexes Lean and Quint wrote.
+
+    A Lean line is `<module> <full name>`, a Quint line `<model file> <name>`.
+    """
+    by_file: dict[str, set[str]] = {}
+    for suffix, rel in INDEXES.items():
+        if not (index := repo / rel).exists():
+            continue
+        for line in index.read_text(encoding="utf-8").splitlines():
+            owner, name = line.split(" ", 1)
+            if suffix == ".lean":
+                path = "formal/lean/" + owner.replace(".", "/") + ".lean"
+            else:
+                path = "formal/quint/" + owner
+            by_file.setdefault(path, set()).add(name)
+    return {path: frozenset(names) for path, names in by_file.items()}
+
+
+def declares(path: str, name: str) -> bool:
+    """Whether a formal file declares `name`.
+
+    A Quint name must match exactly. A Lean name matches a declaration's full name or its last
+    parts: `replay_stable` and `Step.replay` both cite `Effective.Step.Step.replay`'s file.
+    """
+    names = _declarations(REPO).get(path, frozenset())
+    if path.endswith(".qnt"):
+        return name in names
+    return name in names or any(n.endswith("." + name) for n in names)
+
+
+def dangling_symbols(text: str) -> Iterator[str]:
+    """Each cited formal name its cited file does not declare, as `<file>:<name>`."""
+    for cited, name in symbol_citations(text):
+        path = formal_file(cited)
+        if path is None or not declares(path, name):
+            yield f"{cited}:{name}"
+
+
 def sources() -> Iterator[Path]:
     """Documents scanned as link SOURCES: the maintained layer, current by contract.
 
     `.html` under `docs/` is scanned too, so a `.md` and its rendered companion stay a pair to
-    the gate. Third-party input and vendored trees (`build/`, `formal/lean/.lake`) are not
-    ours to grade. A missing directory contributes no sources.
+    the gate. So is every page of the formal tree: its READMEs, sketches and correspondence
+    pages. Third-party input and vendored trees (`build/`, `formal/lean/.lake`) are not ours to
+    grade. A missing directory contributes no sources.
     """
     for name in ("AGENTS.md", "CLAUDE.md", "README.md"):
         if (p := REPO / name).exists():
@@ -320,6 +428,11 @@ def sources() -> Iterator[Path]:
     yield from sorted((REPO / "wiki").rglob("*.md"))
     for pattern in ("*.md", "*.html"):
         yield from sorted((REPO / "docs").rglob(pattern))
+    yield from (p for p in sorted((REPO / "formal").rglob("*.md")) if not _vendored(p))
+
+
+def _vendored(path: Path) -> bool:
+    return bool({".lake", "node_modules"}.intersection(path.relative_to(REPO).parts))
 
 
 def scan() -> list[Violation]:
@@ -334,11 +447,17 @@ def scan() -> list[Violation]:
             *((p, Kind.GONE) for p in relative_links(text, src) if not resolves_relative(p)),
             *((r, Kind.ADR_UNKNOWN) for r in unknown_adrs(text, adrs)),
             *((r, Kind.SECTION) for r in dangling_sections(text)),
+            *((r, Kind.SYMBOL) for r in dangling_symbols(text)),
         ]
         for ref, kind in refs:
             if (rel, ref) not in seen:
                 seen.add((rel, ref))
                 found.append(Violation(rel, ref, kind))
+    # The code cites proofs too; only the symbol rule reads it.
+    for src in sorted((REPO / "src").rglob("*.py")):
+        rel = src.relative_to(REPO).as_posix()
+        for ref in dict.fromkeys(dangling_symbols(src.read_text(encoding="utf-8"))):
+            found.append(Violation(rel, ref, Kind.SYMBOL))
     return sorted(found, key=lambda v: (v.source, v.path))
 
 

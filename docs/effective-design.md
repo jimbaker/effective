@@ -161,13 +161,11 @@ $$
 \;\textsf{(Await-Park)}
 $$
 
-$$
-\frac{\,\mathsf{eid}(\rho)\notin \mathsf{ids}(L)\,}{\langle \mathsf{ledger}(\rho);W,C,L,E\rangle \rightarrow \langle W,C,L\cdot\rho,E\rangle}
-\;\textsf{(Ledger-Append)}
-\qquad
-\frac{\,\mathsf{eid}(\rho)\in \mathsf{ids}(L)\,}{\langle \mathsf{ledger}(\rho);W,C,L,E\rangle \rightarrow \langle W,C,L,E\rangle}
-\;\textsf{(Ledger-Idem)}
-$$
+The ledger op's rules are those of [the ledger-window sketch](../formal/sketches/ledger-window.md), as
+`formal/lean/Effective/Step.lean` proves them: an append is checkpointed at its placement and
+replayed from it; with no checkpoint, it lands its row under a free event id, or answers the row
+on record when the append is a claim or the row's writer is unknown, another task or the append's
+own placement, and is refused otherwise; and the answer is recorded.
 
 ### 3.3 Gather, where injectivity lives
 
@@ -226,7 +224,7 @@ the key grammar speaks only to the first.
 
 The historical bug is exactly this: a prefix of $p_i = \texttt{gather:}i\texttt{:}$ dropped $g$, so
 a different gather's Step-Replay fired on a stale checkpoint. It is reproduced as a Lean
-`decide`-checked fact (`keyBad_not_injective`).
+`decide`-checked fact (`twoGathers` read through `dropOrdinal` in `Keys.lean`).
 
 A scope composes with the same machinery: $\mathsf{scoped}(s,b)$ runs $b$ under $\rightarrow_{s/}$,
 and nesting is nesting.
@@ -358,14 +356,13 @@ the walk op's placement to a layer, so two sibling `Step("same", …)` ops read
 `gather:0,0;step;tool:same` and `gather:0,1;step;tool:same` on every walk but replay, which runs no
 layers.
 
-The only enabled-set in the repo is in a model rather than in the code: `gather.qnt` picks
-`oneOf(activeBranches)` and explores every interleaving, and it declines to impose the recorder's
-branch order, saying that branch rows append *in completion order* and that the index-ordered
-concatenation is not re-imposed there ([`formal/quint/gather.qnt:123-134`](../formal/quint/gather.qnt#L123-L134), `:126-130`).
+`budget_confluence.qnt` steps branches through an explicit enabled set, `oneOf(active)`.
+`gather.qnt` takes a round as one step: a branch reads only the store and its own record, and the
+branches write checkpoints whose names `walk_nodup` keeps apart, so for its workflow their
+interleaving inside a round changes no branch's slot.
 
-**Branch-index ledger order is owned by nobody.** `gather.qnt` refers it outward to Lean's T2, and
-`Step.lean:25-29` defers gather back as compound, "inheriting determinism from the sub-relation".
-No composition lemma connects the two, so the referral closes a circle around an empty middle.
+**Branch-index ledger order is owned by nobody.** `gather.qnt` has no ledger, and `Step.lean`
+leaves `gather` out, as [the replay correspondence page](../formal/correspondence/replay.md)'s Exclusions say. No composition lemma connects the two.
 
 §3.5 has taken the partial-order arm, which leaves two questions sharper than the fork they
 replace. A schedule chosen by a harness is a *held generator frame*, the mechanism §4.2 refuses
@@ -1085,7 +1082,7 @@ Formalization is a **partition across tools**, not a pipeline.
 | **parameterized tests** | the correspondence boundary: serialization injectivity, cross-process determinism, cross-backend conformance, and the crash sweep at every op | an enumerable product (op shape × value shape × delimiter × hash seed × backend × crash point) that induction cannot see |
 
 The division is classical: the skilled one-time analytical work collapses the bulk mechanical
-search. `key_injective` lets Quint *assume* disjoint namespaces instead of re-deriving them per
+search. `walk_nodup` lets Quint *assume* disjoint namespaces instead of re-deriving them per
 state; `step_deterministic` lets it use a deterministic action instead of racing guards. **The
 proof is what turns an intractable check into a button.** Two honest caveats: it inverts the
 economics (state explosion is exponential, so the reduction makes the bulk work possible at all),
@@ -1095,28 +1092,31 @@ and it is a partition, so Lean hands Quint a precondition that shrinks an *indep
 
 | file | theorems | what they discharge |
 |---|---|---|
-| `Keys.lean` | `keyBad_not_injective`, `key_injective`, `branch_disjoint`, `gather_naming_injective` | the Gather rule's $\biguplus$ side condition, plus a keying that drops the gather id, refuted as a `decide`-checked regression |
-| `Scopes.lean` | `flatten_injective_on` | the scope string layer, in a model whose separator is `/` (the code's is `;`, [ADR-0016](adr/0016-formalization-and-operational-semantics.md) names the gap): split at the last `/` uniquely recovers $(s,n)$ |
-| `Step.lean` | `step_deterministic` (T2), `replay_stable` (L2.5) | the same op in the same state yields the same outcome, for a fixed oracle |
-| `Ledger.lean` | `ledger_monotone` (T3), `ledger_idem`, `advance_nodup`, `L_not_function_of_C`, `C_not_function_of_L` | append-only, idempotent by `eid`, and the two bookkeepers' non-derivability |
+| `Keys.lean` | `walk_nodup` | the Gather rule's $\biguplus$ side condition: the walk's numbering (occurrences, gather, race and sleep ordinals per thread, a fresh thread per branch, a scope sharing its thread's) gives every op a key of its own; a keying that drops the gather ordinal, refuted as a `decide`-checked regression |
+| `Scopes.lean` | `flatten_injective_on` | the stored string: on the pairs the code composes, a key's string determines its frames and its op's own key, at the rule `split_frames` reads frames back by |
+| `Step.lean` | `step_deterministic` (T2), `replay_stable` (L2.5), `appendStep_steps` | the same op in the same state yields the same outcome, for a fixed oracle, under the handler's rules: a recorded op replays, an await resumes, expires or parks, and an append lands, answers the held row or is refused by the store's table |
+| `Ledger.lean` | `rows_stay` (T3), `answers_stay`, `retry_answers_the_written_row`, `never_refused` | along a run with crashes, rows and answers stay, a retry of the window between an append's write and its checkpoint answers the row it wrote, and, from a ledger whose rows the task wrote are its own plain appends', a program whose plain appends write each id at one placement is never refused |
 | `Govern.lean` | `refuse_dominates`, `park_asks_fuse`, `no_silent_proceed`, `combine_kind_perm_invariant`, `empty_refusal_still_refuses`, `combineBad_diverges` | the verdict fold's fail-closed direction, order-freedom and constructor-based classification |
+| `Choice.lean` | `decide_winners`, `decide_timeout`, `decide_impossible`, `decide_waits`, `decide_keeps_earlier`, `decide_takes_least`, `decide_winners_length`, `decide_ignores_order`, `run_winners_least` | a race's choice: its rows in order, every earlier success kept, a batch's lowest successes first, the input's order forgotten, and over batches the `want` least successes by batch, then index |
 | `Decide.lean` | `allow_wins`, `deny_wins`, `escalate_defers`, `misconfigured_default_denies`, `decideBad_diverges` | the permission cascade's tier semantics |
 | `EnforceMeasured.lean` | `park_when_no_grant`, `zero_grant_refuses`, `run_overshoot_bound`, `run_overshoot_is_tight` | the measured ceiling, including how far one in-flight call can overshoot |
-| `Budget.lean` | `operational_run_eq_executedB`, `operational_confluent`, `step_preserves_finalFrom`, `executedB_perm_invariant`, `shared_gate_order_dependent`, `shared_lock_insufficient` | **schedule-independence of accrual**, and the two negative results that bound it |
+| `Budget.lean` | `drained_run_eq_alone`, `operational_confluent`, `step_preserves_finalFrom`, `shared_gate_order_dependent`, `shared_lock_insufficient` | **schedule-independence of a branch's budget**: each branch runs and is refused the calls it would alone, and spends the same; and the two negative results that bound it |
 
 **`Budget.lean` is the concurrency tier and deserves reading before anyone proposes a reduction.**
 `Step` is a genuine nondeterministic relation over a *multiset* of branch states, with `run`,
-`halt` and `drained` arms, so "which branch steps" is the schedule.
+`refuse`, and `finish` arms, so "which branch steps" is the schedule. A branch is a program that
+goes on by the gate's answer, so it may catch a refusal, and only its metered ops are gated.
 `operational_confluent` says two runs from one initial config that both drain reach the same
-executed bag, **under any schedule whatsoever**. It is obtained from a conservation law,
-`step_preserves_finalFrom`, one lemma per step rule and no enumeration.
+events (which op of which branch ran or was refused) and the same spend for each branch, **under
+any schedule whatsoever**. It is obtained from a conservation law, `step_preserves_finalFrom`, one
+lemma per step rule and no enumeration.
 
-Three qualifications the theorem's own file insists on, and they are what make it usable:
+Two qualifications the theorem's own file insists on, and they are what make it usable:
 
-- the observable is a `Multiset ℕ` of executed ids, so the result says **nothing** about row
-  order, the branch-index join, or total spend;
-- `executedB_perm_invariant` is self-described as hollow alone ("a function of a multiset ignores
-  its input's list order") and earns weight only composed with the operational theorem;
+- the observable is each branch's events and final spend, so the result says **nothing** about
+  row order or the order ops run in; the run's total after the barrier follows from the
+  per-branch spends only because the code folds them in a fixed order, which costs in natural
+  numbers cannot show;
 - `shared_gate_order_dependent` and `shared_lock_insufficient` are **proved negatives**: a
   mid-fold gate reading one shared meter is not a function of the bag, and **a lock does not
   rescue it**. The Lean model is already atomic, so the divergence survives atomicity. That is a
@@ -1146,10 +1146,9 @@ Two patterns recur and are worth stealing:
 
 | model | what it owns |
 |---|---|
-| `effective.qnt` | the base relation, `ledgerNodup`, and a `buggyLedger` toggle |
-| `gather.qnt` | branch interleaving through an explicit enabled-set, totality, `noDeadlock`, fairness-conditional liveness, and `handlerFixed=false` reproducing suspend-in-gather |
-| `budget_confluence.qnt` | the two accrual designs side by side under nondeterministic scheduling; Model S's shared meter is a committed counterexample |
-| `govern_park.qnt` | the park protocol across worker death: fail-closed, exactly-once in-order absorption, and the no-`call/cc` claim as an invariant |
+| `gather.qnt` | a gather round and its barrier: each effect once across parks, refusals and retries, the join whole, refusals whole, the wake race free, `noDeadlock`, and fairness-conditional liveness, each with a tooth from a design the code rejects |
+| `budget_confluence.qnt` | a measured budget under gather: each branch held to its share of what the run had left, and the run's next call gated by every dollar the round spent, each with a tooth from a design the code rejects, its schedules replayed on both engines |
+| `govern_park.qnt` | a gate's park, its rulings read back by name on replay: each grant counted at most once, an approval settling its own op, a denial standing and no ruling stranded, each with a tooth from a design the code rejects, and the gate settling under fairness, with its non-vacuity checked |
 
 Three kinds of entry are registered and all are enforced: checks that must pass, non-vacuity
 guards that must *fail*, and **teeth**, which flip a toggle and must fail. A tooth is what stops a
@@ -1240,10 +1239,10 @@ layer and interpreter component, with an unknown `DomainOp` conflicting universa
 consumes such a footprint today, which is why it is priced here rather than carried as work.
 
 **The V1 meter sits on the proved side of that pair, and the arrangement is the reason. A
-`CostBudget` does not.** `Budget.lean` carries two models: Model B accrues a
-subtotal per branch and folds at the barrier, Model S reads one shared meter mid-fold.
-`executedB_perm_invariant` and `operational_confluent` prove Model B's aggregate is a function of
-the branch multiset, while `shared_gate_order_dependent` is a statement about Model S. V1's
+`CostBudget` does not.** `Budget.lean` carries two models: Model B gives each
+branch its own spend and limit, and Model S reads one shared meter mid-fold.
+`drained_run_eq_alone` and `operational_confluent` prove that under Model B each branch does what
+it does alone, while `shared_gate_order_dependent` is a statement about Model S. V1's
 barrier fold is the Model B arrangement. A gather or race branch spends from its own subtotal,
 which reaches the run's meter only when the barrier folds it, in branch-index order, and a parked
 branch's partial subtotal is never folded at all. Measured on both engines under schedules chosen
@@ -1290,12 +1289,12 @@ deliberate: *not turtles all the way down, but we have turtles.*
 
 | inv | claim | formal node | state |
 |---|---|---|---|
-| I1 | injectivity | Lean `key_injective`, `branch_disjoint`, `gather_naming_injective`, `flatten_injective_on`; Quint imports the gather one | **discharged**, with (A-serialize) named and discharged in code. The composed gather × scope node stays open |
-| I2 | totality | Quint `gather.qnt total`, `noDeadlock` | **totality by rejection, in one place only.** An await in a branch under a ctx with no `peek_event` is a loud `NotImplementedError`. Await and sleep inside a branch otherwise **park** (fact 4) rather than being refused |
-| I3 | liveness | Quint `gather.qnt liveness` under fairness | **partial.** Covers the suspend-in-gather instance; lease reclaim is unmodeled formally, though [`tests/test_absurd_lease_reclaim.py`](../tests/test_absurd_lease_reclaim.py) covers it on the deployed engine |
+| I1 | injectivity | Lean `walk_nodup`, `flatten_injective_on`; Quint imports the first | **discharged**, with (A-serialize) named and discharged in code, and the code's walks held to `walk` by `tests/test_key_walk_conformance.py` |
+| I2 | totality | Quint `gather.qnt noDeadlock` | **totality by rejection, in one place only.** An await in a branch under a ctx with no `peek_event` is a loud `NotImplementedError`. Await and sleep inside a branch otherwise **park** (fact 4) rather than being refused, and `noDeadlock` checks that a parked task waits on an event that wakes it |
+| I3 | liveness | Quint `gather.qnt liveness` under fairness | **partial.** Covers a gather round's parks, refusals, wake race and one failed step; lease reclaim is unmodeled formally, though [`tests/test_absurd_lease_reclaim.py`](../tests/test_absurd_lease_reclaim.py) covers it on the deployed engine |
 | I4 | observer termination | none | **out of scope.** No op carries an observer: watching a run is telemetry, outside the op set |
-| I5 | two bookkeepers | Lean `ledger_monotone`, `ledger_idem`, `L_not_function_of_C` | **partial by design.** The architectural seal (a DB trigger plus a sealed inspect view) is out of model and held by tests |
-| I6 | determinism | Lean `step_deterministic`, `replay_stable`, `operational_confluent`; Quint assumes T2 | **partial, and the split is the useful part.** Schedule-independence of the executed *set* is proved for accrual; the *order* of the branch-index join is not, on either tier. The split runs along concurrency rather than along order: `ledger_monotone` proves a positive `List`-valued prefix order (`Ledger.lean:59`), over `Advances`, a **sequential** relation with no branch in it. Where a schedule exists, in `Budget.Step` over a bag of branches, every positive result is `Multiset`-valued and the two `List`-valued ones are the negatives `shared_gate_order_dependent` and `shared_lock_insufficient`. So order is proved where nothing interleaves, and refuted where something does |
+| I5 | two bookkeepers | Lean `rows_stay`, `answers_stay`, `never_refused` | **partial by design.** The architectural seal (a DB trigger plus a sealed inspect view) is out of model and held by tests |
+| I6 | determinism | Lean `step_deterministic`, `replay_stable`, `operational_confluent`; Quint assumes T2 | **partial, and the split is the useful part.** Schedule-independence of the executed *set* is proved for accrual; the *order* of the branch-index join is not, on either tier. The split runs along concurrency rather than along order: `rows_stay` proves each row persists over `Move`, a **sequential** relation with no branch in it, and states no order. Where a schedule exists, in `Budget.Step` over a bag of branches, every positive result is `Multiset`-valued and the two `List`-valued ones are the negatives `shared_gate_order_dependent` and `shared_lock_insufficient`. So no order is proved, and order is refuted where something interleaves |
 | I7 | a race's choice and its losers | Quint `race.qnt` `safe` and `liveness`, over the whole state graph, with eleven toggles that each break the invariant they name | **discharged for what the model carries**, and the model carries one check and no layers. So the choice, the flag, the horizon's effect and one global crash are checked, and the second check at the engine, the input digests, the batch, the layer divergence table and the lock order are held by tests |
 
 Stating the holes is part of the artifact. A formalization that reports only its theorems is a
@@ -1318,7 +1317,7 @@ claim about coverage that nobody can audit.
 | a schedule DERIVED rather than named | a named schedule is test data now ([`tests/_schedules.py`](../tests/_schedules.py) blocks at the §3.6 seam and releases on completion), and nothing in `src/` chooses one. [`tests/_shapes.py`](../tests/_shapes.py) derives two per shape row from a first run, its innermost branches in index order and reversed. What is missing is enumeration: a suite tests those two and the interleavings someone thought of, and none of them survives a crash |
 | an independence relation | (A-independence) is named in §9.4 and discharged nowhere. Until something supplies it, a reducer treats every pair of events as dependent and prunes nothing |
 | a reduction that survives a crash | reducing schedules and then sweeping crashes needs a theorem nobody has. Keep $ab$ of a commuting pair and crash at every boundary, and the surviving sets are $\varnothing$, $\{a\}$, $\{a,b\}$: never $\{b\}$, which a crash during $ba$ reaches. Equivalence on completed runs licenses nothing about recovery |
-| `gather` determinism in Lean | the index-ordered join is argued in a docstring and pinned by test. Quint refers the order outward to Lean and `Step.lean:25-29` defers gather back, so the referral closes a circle |
+| `gather` determinism in Lean | the index-ordered join is argued in a docstring and pinned by test. Quint refers the order outward to Lean and `Step.lean` leaves gather out, so the referral closes a circle |
 | what orders a cross-run fold | the shipping readers were censused against §3.5: a set and a count are order-free, and three last-write-wins folds are not. `workflow_run_id` is the message's immutable id, so a run-scoped fold spans every revision of that message, and a workflow yielding no `gather` saves none of the three. All three rest on one precondition outside the fold, that a revision is spawned only after the decision it revises committed, which the spawning worker enforces by reading the committed count before it spawns. Nothing states it as an invariant |
 | recovering $\prec$ from the record | the observable is a partial order, and a reader holding only rows cannot rebuild one: `LedgerRow` carries no branch provenance and `writer_placement` is nullable by contract (`ledger.py:58-64`) |
 | a URL-path or data-URI processor | the flatten table has a row with no processor, which is a gap rather than a licence |

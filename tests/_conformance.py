@@ -35,6 +35,7 @@ from effective.api import (
     step,
 )
 from effective.budget import MeasuredBudget, OnExhaust
+from effective.checkpoints import ENGINE_INTERNAL
 from effective.code import EXECUTE_TOOL, run_code
 from effective.coding.states import (
     ReviewVerdict,
@@ -1708,11 +1709,14 @@ class SqliteBackend:
     def emit_event(self, task_id: UUID, event: str | Key, payload: Any) -> None:
         self.app.emit_event(event, payload)
 
-    def checkpoint_keys(self, task_id: UUID) -> list[str]:
+    def checkpoint_keys(
+        self, task_id: UUID, *, exclude: tuple[str, ...] = ENGINE_INTERNAL
+    ) -> list[str]:
+        """The task's checkpoint keys, less the engine's bookkeeping `exclude` names."""
         from effective.checkpoints import keys, read_sqlite_conn
 
         # `read_sqlite_conn`, not `read_sqlite_task`: an `:memory:` store has no path to reopen.
-        return list(keys(read_sqlite_conn(self.app.conn, task_id)))
+        return list(keys(read_sqlite_conn(self.app.conn, task_id, exclude=exclude)))
 
     def params(self, task_id: UUID) -> dict[str, Any]:
         """The params `task_id` was spawned with, as its store holds them."""
@@ -1726,10 +1730,7 @@ class SqliteBackend:
         return {c.key: c.state for c in read_sqlite_conn(self.app.conn, task_id, exclude=())}
 
     def parked(self, task_id: UUID) -> list[Any]:
-        from effective.parked import read_sqlite_parked_conn
-
-        parked = read_sqlite_parked_conn(self.app.conn, clock=self.app.clock)
-        return [p for p in parked if p.task_id == task_id]
+        return [p for p in self.engine.parked() if p.task_id == task_id]
 
     def ledger_kinds(self, run_id: str) -> list[str]:
         rows = self.app.conn.execute(
@@ -1767,8 +1768,9 @@ class SqliteBackend:
 
     def ledger_append(
         self, run_id: str, event_id: str, kind: str, *, writer: Writer | None = None
-    ) -> None:
-        SqliteLedger(self.app.conn, run_id, self.app.write_lock).append(
+    ) -> dict[str, Any]:
+        """Append a row of `kind`, answering the payload the store holds under its id."""
+        return SqliteLedger(self.app.conn, run_id, self.app.write_lock).append(
             LedgerRow(event_id=Key.parse(event_id), kind=kind), writer=writer
         )
 
@@ -1941,14 +1943,17 @@ class AbsurdBackend:
     def emit_event(self, task_id: UUID, event: str | Key, payload: Any) -> None:
         self.engine.emit_event(event, payload)  # Absurd events are by name
 
-    def checkpoint_keys(self, task_id: UUID) -> list[str]:
+    def checkpoint_keys(
+        self, task_id: UUID, *, exclude: tuple[str, ...] = ENGINE_INTERNAL
+    ) -> list[str]:
+        """The task's checkpoint keys, less the engine's bookkeeping `exclude` names."""
         import psycopg
 
         from effective.bridge_absurd import read_absurd_task
         from effective.checkpoints import keys
 
         with psycopg.connect(PG_DSN) as conn:
-            return list(keys(read_absurd_task(conn, task_id, queue=self.queue)))
+            return list(keys(read_absurd_task(conn, task_id, queue=self.queue, exclude=exclude)))
 
     def params(self, task_id: UUID) -> dict[str, Any]:
         """The params `task_id` was spawned with, as its store holds them."""
@@ -1973,23 +1978,13 @@ class AbsurdBackend:
             }
 
     def parked(self, task_id: UUID) -> list[Any]:
-        import psycopg
-
-        from effective.parked import read_absurd_parked
-
         # Filtered to THIS task on purpose: the queue is shared, so the unfiltered list is the
-        # right contract for the reader and the wrong assertion for a test.
-        #
-        # A bare `==` works on BOTH engines: both spawns hand back a `UUID` object and
-        # `ParkedTask.task_id` is one, so there is nothing to convert on either side.
-        #
-        # The SDK's `SpawnResult` is a `TypedDict` annotating `task_id: str`, and a `TypedDict`
-        # validates NOTHING at runtime: the SDK's `spawn` returns `row["task_id"]` from
-        # `SELECT task_id … FROM absurd.spawn_task()`, a `uuid` column psycopg hydrates as a
-        # `UUID` object. `type()` on the real return value (`_conformance.AbsurdBackend.spawn`,
-        # run against the pg-test container) says `UUID`.
-        with psycopg.connect(PG_DSN) as conn:
-            return [p for p in read_absurd_parked(conn, queue=self.queue) if p.task_id == task_id]
+        # right contract for the reader and the wrong assertion for a test. Read through the
+        # engine's own session, which a held clock holds, so a deadline the clock has passed
+        # reads as passed. A bare `==` works: the SDK's spawn returns the `uuid` column psycopg
+        # hydrates as a `UUID`, whatever its `TypedDict` annotates, and `ParkedTask.task_id` is
+        # one.
+        return [p for p in self.engine.parked() if p.task_id == task_id]
 
     def unclaimed_ctx(self, task_id: UUID) -> Any:
         """A WRITABLE ctx bound to a task this process never claimed — the exposed surface.
@@ -2102,12 +2097,13 @@ class AbsurdBackend:
 
     def ledger_append(
         self, run_id: str, event_id: str, kind: str, *, writer: Writer | None = None
-    ) -> None:
+    ) -> dict[str, Any]:
+        """Append a row of `kind`, answering the payload the store holds under its id."""
         from effective.ledger import PostgresLedger
 
         ledger = PostgresLedger(PG_DSN, workflow_run_id=run_id)
         try:
-            ledger.append(LedgerRow(event_id=Key.parse(event_id), kind=kind), writer=writer)
+            return ledger.append(LedgerRow(event_id=Key.parse(event_id), kind=kind), writer=writer)
         finally:
             ledger.close()
 

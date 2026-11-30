@@ -1,4 +1,5 @@
 import Effective.Secrets
+import Vectors.Json
 
 /-!
 Emit the secret flow's conformance vectors as JSON: each row a value written to one surface, or a
@@ -14,12 +15,7 @@ the serializers and a durable run against these rows. A reference `r`'s credenti
 -/
 
 open Effective.Secrets
-
-def q : String := "\""
-def str (s : String) : String := q ++ s ++ q
-def kv (k v : String) : String := q ++ k ++ q ++ ": " ++ v
-def obj (fields : List String) : String := "{" ++ String.intercalate ", " fields ++ "}"
-def arr (xs : List String) : String := "[" ++ String.intercalate ", " xs ++ "]"
+open Vectors.Json
 
 def canary (r : Ref) : Cred := 1000 + r
 def service (r : Ref) (c : Cred) : Val := if r % 2 = 0 then .nat r else .secret r c
@@ -52,7 +48,7 @@ def surfaceRow (s : Surface) (v : Val) : String :=
   match write s v with
   | some out => obj [kv "surface" (surfaceJson s), kv "value" (valJson v), kv "written" (atomsJson out)]
   | none => obj [kv "surface" (surfaceJson s), kv "value" (valJson v),
-      kv "refused" (atomsJson (recorded s v))]
+      kv "refused" (atomsJson (recorded secretsOf s v))]
 
 def secret (r : Ref) : Val := .secret r (canary r)
 
@@ -79,9 +75,9 @@ def empty : Run := ⟨fun _ => none, [], [], false⟩
 /-- A run over a tape: `tape` lists the calls a first run recorded, and the row is the second run
     of `prog` over what it recorded. -/
 def runRow (tape : List Instr) (prog : List Instr) : String :=
-  let first := exec canary service tape empty
+  let first := exec secretsOf canary service tape empty
   let start : Run := { first with log := [], asked := [] }
-  let ρ := exec canary service prog start
+  let ρ := exec secretsOf canary service prog start
   obj [kv "tape" (arr (tape.map instrJson)), kv "program" (arr (prog.map instrJson)),
     kv "asked" (arr (ρ.asked.map toString)), kv "failed" (if ρ.failed then "true" else "false"),
     kv "log" (arr (ρ.log.map atomsJson))]
@@ -101,4 +97,4 @@ def runs : List String :=
 
 def main : IO Unit :=
   let rows := (surfaces.flatMap fun s => values.map (surfaceRow s)) ++ runs
-  IO.println ("[\n" ++ String.intercalate ",\n" (rows.map ("  " ++ ·)) ++ "\n]")
+  IO.println (Vectors.Json.rows (rows.map ("  " ++ ·)))

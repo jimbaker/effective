@@ -447,7 +447,7 @@ config standing up a whole run, with a credential named by reference.
 | [uv](https://docs.astral.sh/uv/) and git | everything; uv installs the pinned Python 3.14 (`.python-version`) |
 | [just](https://github.com/casey/just) | the recipes; `just` alone lists them |
 | rootless [Podman](https://podman.io/) | the durable lane (a digest-pinned Postgres), Odoo Community for the AR firm, the coder's sandbox, rendering diagrams, the sandboxed formal checks |
-| [elan](https://github.com/leanprover/elan) (Lean), node and npm, a JDK 17+ | the formal gates only (`just formal-setup`, `just formal`) |
+| [elan](https://github.com/leanprover/elan) (Lean), node and npm, a Java runtime 21+ | the formal gates only (`just formal-setup`, `just formal`) |
 
 | extra | for |
 |---|---|

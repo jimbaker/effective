@@ -15,18 +15,24 @@ two leaves; this test builds the failure as an exception tree and runs the live 
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args, get_type_hints
 
 import pytest
 
 from effective.domain import CallTool
 from effective.govern import Refused
 from effective.handlers.base import Attempt, failing_leaf
+from effective.handlers.transitions import TRANSITIONS, World
 from effective.ops import RaceUndecided, Step, Unretryable, mark_rederived
 
-VECTORS: list[dict[str, Any]] = json.loads(
-    (Path(__file__).resolve().parents[1] / "formal" / "retry_vectors.json").read_text()
-)
+FORMAL = Path(__file__).resolve().parents[1] / "formal"
+VECTORS: list[dict[str, Any]] = json.loads((FORMAL / "retry_vectors.json").read_text())
+LABELS: dict[str, bool] = {
+    row["kept_by"]: row["silent"]
+    for row in json.loads((FORMAL / "retry_label_vectors.json").read_text())
+}
+"""`Retry.lean`'s reasons a `world` read stays sound, by their names in the code, each with whether
+`edgeSilent` leaves a run's counts at zero across a read kept by it."""
 
 pytestmark = pytest.mark.conformance
 
@@ -86,3 +92,17 @@ def test_the_live_edge_decides_every_row_as_the_model_does(nested):
 def test_the_rows_reach_every_answer():
     """Each answer is in the table, so no row agrees by never asking."""
     assert {row["fails_of"] for row in VECTORS} == {None, 0, 1}
+
+
+def test_the_models_reasons_are_the_tables():
+    """`Retry.lean`'s `Kept` names each reason `World.kept_by` can give, and no other."""
+    assert set(LABELS) == set(get_args(get_type_hints(World)["kept_by"]))
+
+
+def test_the_models_silent_reasons_are_the_tables_with_no_counting_site():
+    """`edgeSilent` answers true for exactly the reasons whose labels in the table name no
+    counting site. A `settled` read names one and counts there only where nothing is saved, so
+    the model's `false` for it is the conservative reading: an attempt may cross one with its
+    counts at zero. This holds the two tables' metadata to each other; it runs no counting site."""
+    worlds = {label for label in TRANSITIONS.values() if isinstance(label, World)}
+    assert {(label.kept_by, label.counted_at is None) for label in worlds} <= set(LABELS.items())

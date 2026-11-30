@@ -146,9 +146,11 @@ def test_a_bare_model_checkpoint_fails_loud_not_silent(app, task):
         ).run(_two_ask_wf)
 
 
-def test_v1_gather_folds_branch_subtotals_into_parent_in_index_order(app, task):
-    """§4 / Lean Model B: each branch accrues into its own subtotal; the barrier folds
-    them into the parent in branch-index order. Sequential ctx (no write_lock)."""
+def test_v1_gather_folds_branch_subtotals_into_parent(app, task):
+    """Each branch accrues into its own subtotal, and the barrier folds both into the parent's
+    meter. Sequential ctx (no write_lock), so the branches finish in index order; the fold's own
+    order, under schedules that finish them otherwise, is `test_schedule_axis.py`'s row for the
+    root meter's bits."""
     interp = MeteredInterpreter(llm=_metering_llm(USAGES), tools=_no_tools)
     handler = DurableHandler(SqliteTaskContext(app.conn, task, clock=app.clock), interp)
 

@@ -1,41 +1,42 @@
 import Mathlib.Data.List.Basic
 import Mathlib.Data.List.Perm.Basic
 import Mathlib.Order.Basic
+import Effective.Core.Fold
 
 /-!
 # The shared cap: credits drawn from one entitlement
 
 The model of `examples.agentfirm.sla.claim.admitted` with the gate's `positive-amount` policy. Filings for one
-customer, service and period share one entitlement `E`; `U` is what the chain has granted. A claim
+customer, service, and period share one entitlement `E`; `U` is what the chain has granted. A claim
 states the customer's total owed, so a filing of `c` restates that total and proposes
 
-| the chain             | the claim                    | proposes                     |
-|-----------------------|------------------------------|------------------------------|
-| `E − U ≤ 0`           |                              | nothing                      |
-| `E − U > 0`           | `c ≤ 0`                      | `c`, which the gate refuses  |
-| `E − U > 0`           | `c > 0`                      | `max 0 (min c E − U)`        |
+| the chain   | the claim | proposes                    |
+|-------------|-----------|-----------------------------|
+| `E − U ≤ 0` |           | nothing                     |
+| `E − U > 0` | `c ≤ 0`   | `c`, which the gate refuses |
+| `E − U > 0` | `c > 0`   | `max 0 (min c E − U)`       |
 
 and lands what it proposes, except that a gated chain lands nothing for a proposal of zero or
 less. The ungated chain is the chain without `positive-amount`; it lands a negative claim, which
 returns entitlement to the chain.
 
-| hypothesis                                               | where it enters                    |
-|----------------------------------------------------------|------------------------------------|
-| check-and-commit is atomic                               | the filings fold one at a time     |
-| every credit passes the gate: complete mediation         | `gated`                            |
-| the contract and the telemetry are a fixed snapshot      | one `E` for the whole fold         |
-| a credit moves money only toward its recipient: `0 < a`  | `gated`, or `0 < c` for each claim |
-| a claim restates the customer's total for the period     | `proposed`                         |
+| hypothesis                                              | where it enters                    |
+|---------------------------------------------------------|------------------------------------|
+| check-and-commit is atomic                              | the filings fold one at a time     |
+| every credit passes the gate: complete mediation        | `gated`                            |
+| the contract and the telemetry are a fixed snapshot     | one `E` for the whole fold         |
+| a credit moves money only toward its recipient: `0 < a` | `gated`, or `0 < c` for each claim |
+| a claim restates the customer's total for the period    | `proposed`                         |
 
 Gated, with `0 ≤ E`, the chain grants the largest total any filing stated, at least zero and
 capped at `E`:
 
-| filings                                | grants                       |
-|----------------------------------------|------------------------------|
-| a claim `c`, once                      | `min (max 0 c) E`            |
-| `c` again, by any channel              | the same, as once            |
-| any reordering of the filings          | what the filings granted     |
-| `c` split into parts of zero or more   | `min (largest part) E`, at most `min c E` |
+| filings                              | grants                                    |
+|--------------------------------------|-------------------------------------------|
+| a claim `c`, once                    | `min (max 0 c) E`                         |
+| `c` again, by any channel            | the same, as once                         |
+| any reordering of the filings        | what the filings granted                  |
+| `c` split into parts of zero or more | `min (largest part) E`, at most `min c E` |
 -/
 
 namespace AgentFirm.Cap
@@ -209,15 +210,11 @@ theorem a_claim_filed_twice_is_credited_once {E : Int} (hE : 0 ≤ E) (c : Int) 
   rw [granted_is_the_largest_total true hE _ rfl, granted_is_the_largest_total true hE _ rfl]
   simp [largest]
 
-theorem foldl_max_perm {cs cs' : List Int} (h : cs.Perm cs') (m : Int) :
-    cs.foldl max m = cs'.foldl max m :=
-  h.foldl_eq' (fun x _ y _ z => by omega) m
-
 /-- Filings in any order credit alike. -/
 theorem reordered_filings_credit_alike {E : Int} (hE : 0 ≤ E) {cs cs' : List Int}
     (h : cs.Perm cs') : granted true E cs = granted true E cs' := by
   rw [granted_is_the_largest_total true hE _ rfl, granted_is_the_largest_total true hE _ rfl]
-  simp [largest, foldl_max_perm h 0]
+  simp [largest, Effective.Fold.foldl_max_perm h 0]
 
 theorem foldl_max_le_sum :
     ∀ (ps : List Int) (m : Int), 0 ≤ m → (∀ p ∈ ps, 0 ≤ p) → ps.foldl max m ≤ m + ps.sum := by

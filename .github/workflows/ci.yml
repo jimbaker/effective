@@ -63,13 +63,15 @@ jobs:
           lake-package-directory: formal/lean
       # The conformance suites read vectors the models emit; a model changed without them fails here.
       - run: just formal-vectors-check
-      # node + a JDK are preinstalled on ubuntu-latest, so formal-setup only
+      # node + JDKs are preinstalled on ubuntu-latest, so formal-setup only
       # needs to install the lockfile-pinned quint and hash-verify Apalache
       # (bare-metal path; the container sandbox is the local default).
       #
       # A hosted runner is the disposable sandbox: a throwaway VM with `contents: read`
       # and no host filesystem to reach, so the bare-metal `-host` recipe runs here. The
       # pin is still enforced: the setup script refuses on an Apalache hash mismatch.
+      # Apalache 0.62 needs Java 21; the runner's default is 17, and it ships 21 beside it.
+      - run: echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
       - run: just formal-setup
       - run: just formal-quint-host
 

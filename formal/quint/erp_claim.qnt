@@ -3,8 +3,9 @@
 // A round's settlement sends an Apply under the round's key and records the answer as its
 // checkpoint. It then decides to keep the match or compensate. Keeping sends a reminder and ends
 // the round completed; compensating sends an Unapply that names the round's Apply, and ends the
-// round compensated. A retriable leg can run out, which ends the round unlanded with its call
-// still in flight. Each ending is a ledger row. Round 1 opens once round 0 has ended compensated;
+// round compensated. The reminder, the settlement's one retriable leg, can run out, which ends the
+// round unlanded with its match kept. An apply or an unapply is asked once, and its answer awaited
+// (`saga.LegKind`). Each ending is a ledger row. Round 1 opens once round 0 has ended compensated;
 // a round that ended unlanded is continued by its next attempt, under its own key.
 //
 // An attempt's lease can expire at any point; the next attempt replays the round's checkpoints
@@ -17,17 +18,14 @@
 // as undone lands nothing; otherwise it claims the key so, and removes the match when its key's
 // claim was the last live one recording it. The run may start with a match a person made.
 //
-// Only the attempt holding the lease writes checkpoints. A ledger write requires the current
-// attempt too: the engine refuses an ending row from an attempt another has superseded
-// (`design.fenced`). An attempt can have an ending row in flight when its lease expires, the row
-// its place writes next; the model delivers it at any later point, and the engine refuses it.
+// Only the attempt holding the lease writes checkpoints. An attempt derives its round's ending from
+// answers it recorded, the reminder's among them, so a retry that replays them derives the same
+// ending, and a superseded attempt's ending row is its successor's own. Which of the two lands is
+// therefore outside the model.
 //
 // A round's ending rows are keyed by round and continuation, as `ar._ended_of` keys them, and the
-// first append at a key holds it. A lease's expiry is the engine's retry of the same
-// continuation, so without the fence the dead attempt's row can reach the key before its
-// successor's and hold it: a round that kept or undid its match reads as unlanded, which
-// `endingsAreTheDecision` catches. `booksAreTheDecision`, `liveClaimHasMatch`,
-// `noRoundBeforeEnded` and `creditedOnce` hold with or without the fence.
+// first append at a key holds it. A lease's expiry is the engine's retry of the same continuation, and
+// continuing an unlanded round is its next.
 //
 // Assumed, as the ERP's: each landing is one atomic transaction, which the ERP makes true by
 // serializing its landings per invoice.
@@ -38,7 +36,7 @@ module erp_claim {
   pure val CONTINUATIONS: Set[int] = Set(0, 1)
 
   // --- the design: each field set false is a rule the design rejects ---
-  pure val design = { claimed: true, counted: true, waits: true, continues: true, fenced: true }
+  pure val design = { claimed: true, counted: true, waits: true, continues: true, keyedByContinuation: true }
 
   // A call in flight: its round, the attempt that sent it, and "apply" or "unapply".
   type Call = (int, int, str)
@@ -61,15 +59,13 @@ module erp_claim {
   var applied: int -> bool       // checkpoint: the Apply's answer
   var decision: int -> str       // checkpoint: "none", "keep" or "compensate"
   var unapplied: int -> bool     // checkpoint: the Unapply's answer
+  var told: int -> str           // checkpoint: the reminder's answer, "none", "landed" or "spent"
   var rows: (int, int) -> str
   var cont: int -> int           // the continuation the round's current attempt works
   var staleLanded: bool          // a call from an attempt without the lease reached the ERP
   var compensated: bool          // an Unapply removed a match
   var foreignUndone: bool        // an Unapply removed the match a person made
   var continued: bool            // a round that ended unlanded was continued
-  // A superseded attempt's ending row in flight: its round, its continuation and the ending.
-  var late: Set[Call]
-  var lateRefused: bool          // the engine refused a superseded attempt's ending row
 
   pure def made(r: int): str = if (r == 0) "r0" else "r1"
 
@@ -90,13 +86,10 @@ module erp_claim {
     inflight' = Set(), answered' = Set(),
     opened' = ROUNDS.mapBy(r => r == 0), current' = ROUNDS.mapBy(_ => 1),
     pc' = ROUNDS.mapBy(_ => "start"), applied' = ROUNDS.mapBy(_ => false),
-    decision' = ROUNDS.mapBy(_ => "none"), unapplied' = ROUNDS.mapBy(_ => false),
+    decision' = ROUNDS.mapBy(_ => "none"), unapplied' = ROUNDS.mapBy(_ => false), told' = ROUNDS.mapBy(_ => "none"),
     rows' = tuples(ROUNDS, CONTINUATIONS).mapBy(_ => "none"), cont' = ROUNDS.mapBy(_ => 0),
     staleLanded' = false, compensated' = false, foreignUndone' = false, continued' = false,
-    late' = Set(), lateRefused' = false,
   }
-
-  action unchangedLate = all { late' = late, lateRefused' = lateRefused }
 
   action unchangedErp = all {
     partial' = partial, claim' = claim, holds' = holds, staleLanded' = staleLanded,
@@ -104,7 +97,7 @@ module erp_claim {
   }
 
   action unchangedCheckpoints = all {
-    applied' = applied, decision' = decision, unapplied' = unapplied,
+    applied' = applied, decision' = decision, unapplied' = unapplied, told' = told,
   }
 
   // --- a round's current attempt ---
@@ -117,15 +110,15 @@ module erp_claim {
       inflight' = inflight.union(Set((r, current.get(r), "apply"))),
     },
     answered' = answered, opened' = opened, current' = current, rows' = rows, cont' = cont,
-    continued' = continued, unchangedCheckpoints, unchangedErp, unchangedLate,
+    continued' = continued, unchangedCheckpoints, unchangedErp,
   }
 
   action heardApply(r: int): bool = all {
     pc.get(r) == "applying", answered.contains((r, current.get(r), "apply")),
-    pc' = pc.set(r, "deciding"), applied' = applied.set(r, true),
+    pc' = pc.set(r, "deciding"), applied' = applied.set(r, true), told' = told,
     inflight' = inflight, answered' = answered, opened' = opened, current' = current,
     decision' = decision, unapplied' = unapplied, rows' = rows, cont' = cont, continued' = continued,
-    unchangedErp, unchangedLate,
+    unchangedErp,
   }
 
   action decide(r: int): bool = all {
@@ -143,69 +136,57 @@ module erp_claim {
         inflight' = inflight.union(Set((r, current.get(r), "unapply"))),
       },
     },
-    answered' = answered, opened' = opened, current' = current, applied' = applied,
-    unapplied' = unapplied, continued' = continued, unchangedErp, unchangedLate,
+    answered' = answered, opened' = opened, current' = current, applied' = applied, told' = told,
+    unapplied' = unapplied, continued' = continued, unchangedErp,
   }
 
   action heardUnapply(r: int): bool = all {
     pc.get(r) == "unapplying", answered.contains((r, current.get(r), "unapply")),
-    pc' = pc.set(r, "done"), unapplied' = unapplied.set(r, true),
+    pc' = pc.set(r, "done"), unapplied' = unapplied.set(r, true), told' = told,
     rows' = wrote(r, "compensated"), cont' = cont,
     inflight' = inflight, answered' = answered, opened' = opened, current' = current,
-    applied' = applied, decision' = decision, continued' = continued, unchangedErp, unchangedLate,
+    applied' = applied, decision' = decision, continued' = continued, unchangedErp,
+  }
+
+  // The reminder lands, or spends its tries; either answer is its checkpoint.
+  action hear(r: int): bool = all {
+    pc.get(r) == "reminding", told.get(r) == "none",
+    nondet a = oneOf(Set("landed", "spent"))
+    told' = told.set(r, a),
+    pc' = pc, inflight' = inflight, answered' = answered, opened' = opened, current' = current,
+    rows' = rows, cont' = cont, continued' = continued, applied' = applied, decision' = decision,
+    unapplied' = unapplied, unchangedErp,
   }
 
   action remind(r: int): bool = all {
-    pc.get(r) == "reminding",
+    pc.get(r) == "reminding", told.get(r) == "landed",
     pc' = pc.set(r, "done"), rows' = wrote(r, "completed"), cont' = cont,
     inflight' = inflight, answered' = answered, opened' = opened, current' = current,
-    continued' = continued, unchangedCheckpoints, unchangedErp, unchangedLate,
+    continued' = continued, unchangedCheckpoints, unchangedErp,
   }
 
-  // A retriable leg runs out: the round ends unlanded, and its call stays in flight.
+  // The reminder, the one retriable leg, runs out: the round ends unlanded.
   action stall(r: int): bool = all {
-    Set("applying", "unapplying", "reminding").contains(pc.get(r)),
+    pc.get(r) == "reminding", told.get(r) == "spent",
     pc' = pc.set(r, "stalled"), rows' = wrote(r, "unlanded"), cont' = cont,
     inflight' = inflight, answered' = answered, opened' = opened, current' = current,
-    continued' = continued, unchangedCheckpoints, unchangedErp, unchangedLate,
+    continued' = continued, unchangedCheckpoints, unchangedErp,
   }
 
   // The lease expires, or a round that ended unlanded is continued: the next attempt replays the
   // round's checkpoints under the round's key. The earlier attempt's calls stay in flight, and it
-  // sends nothing further; an ending row it had already sent can still arrive (`lateEnding`).
+  // sends nothing further.
   action expire(r: int): bool = all {
     current.get(r) < 2, pc.get(r) != "done",
     pc.get(r) != "stalled" or design.continues,
     current' = current.set(r, current.get(r) + 1), pc' = pc.set(r, "start"),
     continued' = (continued or pc.get(r) == "stalled"),
-    nondet left = oneOf(Set("none").union(pending(r)))
-    late' = if (left == "none") late else late.union(Set((r, cont.get(r), left))),
-    lateRefused' = lateRefused,
     // Continuing a round that ended unlanded is its next continuation; a lease's expiry is the
     // engine's retry of the same one, which writes under the same key.
-    cont' = if (pc.get(r) == "stalled") cont.set(r, cont.get(r) + 1) else cont,
+    cont' = if (pc.get(r) == "stalled" and design.keyedByContinuation) cont.set(r, cont.get(r) + 1) else cont,
     inflight' = inflight, answered' = answered, opened' = opened, rows' = rows,
-    unchangedCheckpoints, unchangedErp,
-  }
-
-  // The ending rows the current attempt's place can have in flight: its stall's, and the ending
-  // of the step it is at.
-  def pending(r: int): Set[str] =
-    if (pc.get(r) == "reminding") Set("completed", "unlanded")
-    else if (pc.get(r) == "unapplying" and answered.contains((r, current.get(r), "unapply")))
-      Set("compensated", "unlanded")
-    else if (Set("applying", "unapplying").contains(pc.get(r))) Set("unlanded")
-    else Set()
-
-  // A superseded attempt's ending row reaches the ledger: refused under the fence, otherwise
-  // appended at its key, where it holds only if it is first.
-  action lateEnding(w: Call): bool = all {
-    late.contains(w),
-    late' = late.exclude(Set(w)),
-    lateRefused' = (lateRefused or design.fenced),
-    rows' = if (design.fenced) rows else claimed(rows, (w._1, w._2), w._3), cont' = cont,
-    inflight' = inflight, answered' = answered, opened' = opened, current' = current, pc' = pc,
-    continued' = continued, unchangedCheckpoints, unchangedErp,
+    applied' = applied, decision' = decision, unapplied' = unapplied,
+    told' = if (pc.get(r) == "stalled") told.set(r, "none") else told, unchangedErp,
   }
 
   // --- the firm: round 1 opens ---
@@ -219,7 +200,7 @@ module erp_claim {
     not(opened.get(1)), mayOpen,
     opened' = opened.set(1, true),
     pc' = pc, inflight' = inflight, answered' = answered, current' = current, rows' = rows, cont' = cont,
-    continued' = continued, unchangedCheckpoints, unchangedErp, unchangedLate,
+    continued' = continued, unchangedCheckpoints, unchangedErp,
   }
 
   // --- the ERP ---
@@ -246,22 +227,20 @@ module erp_claim {
     },
     inflight' = inflight.exclude(Set(c)), answered' = answered.union(Set(c)),
     opened' = opened, current' = current, pc' = pc, rows' = rows, cont' = cont, continued' = continued,
-    unchangedCheckpoints, unchangedLate,
+    unchangedCheckpoints,
   }
 
   action stutter = all {
     inflight' = inflight, answered' = answered, opened' = opened, current' = current, pc' = pc,
-    rows' = rows, cont' = cont, continued' = continued, unchangedCheckpoints, unchangedErp, unchangedLate,
+    rows' = rows, cont' = cont, continued' = continued, unchangedCheckpoints, unchangedErp,
   }
 
   action step = any {
     nondet r = oneOf(ROUNDS)
-    any { start(r), heardApply(r), decide(r), heardUnapply(r), remind(r), stall(r), expire(r) },
+    any { start(r), heardApply(r), decide(r), heardUnapply(r), hear(r), remind(r), stall(r), expire(r) },
     open,
     nondet c = oneOf(tuples(ROUNDS, ATTEMPTS, Set("apply", "unapply")))
     land(c),
-    nondet w = oneOf(tuples(ROUNDS, CONTINUATIONS, Set("completed", "compensated", "unlanded")))
-    lateEnding(w),
     stutter,
   }
 
@@ -270,32 +249,34 @@ module erp_claim {
   // Once every open round is done and nothing is in flight, the match stands exactly when a
   // round kept it.
   val settled: bool =
-    inflight == Set() and late == Set()
-    and ROUNDS.forall(r => opened.get(r) implies pc.get(r) == "done")
-  val booksAreTheDecision: bool =
+    inflight == Set() and ROUNDS.forall(r => opened.get(r) implies pc.get(r) == "done")
+  invariant booksAreTheDecision: bool =
     settled implies ((partial != "none") == ROUNDS.exists(r => decision.get(r) == "keep"))
 
   // Every live applied claim's match stands.
-  val liveClaimHasMatch: bool =
+  invariant liveClaimHasMatch: bool =
     ROUNDS.forall(r => claim.get(r) == "applied" implies holds.get(r) == partial)
 
   // A round opens only after the earlier round has ended.
-  val noRoundBeforeEnded: bool = opened.get(1) implies latest(0) != "none"
+  invariant noRoundBeforeEnded: bool = opened.get(1) implies latest(0) != "none"
 
   // Once settled, each open round's ending is its decision's: completed when it kept the match,
   // compensated when it undid it.
-  val endingsAreTheDecision: bool = settled implies ROUNDS.forall(r =>
+  invariant endingsAreTheDecision: bool = settled implies ROUNDS.forall(r =>
     opened.get(r) implies latest(r) == (if (decision.get(r) == "keep") "completed" else "compensated")
   )
 
   // At most one round keeps its credit.
-  val creditedOnce: bool = ROUNDS.filter(r => decision.get(r) == "keep").size() <= 1
+  invariant creditedOnce: bool = ROUNDS.filter(r => decision.get(r) == "keep").size() <= 1
 
-  // Witnesses: each must be violated, so the invariants are checked over runs that reach it.
-  val neverStaleLanded: bool = not(staleLanded and settled)
-  val neverCompensated: bool = not(compensated and settled)
-  val neverForeignUndone: bool = not(foreignUndone and settled)
-  val neverSecondRound: bool = not(opened.get(1) and settled)
-  val neverContinued: bool = not(continued and settled)
-  val neverLateRefused: bool = not(lateRefused and settled)
+  // Reached, each in a settled run, so the invariants are checked over runs that reach it.
+  // A stale attempt's call reaches the ERP.
+  observation reachedStaleLanded: bool = staleLanded and settled
+  // A compensation removes the match, and the match it removes is one a person made.
+  observation reachedCompensated: bool = compensated and settled
+  observation reachedForeignUndone: bool = foreignUndone and settled
+  // A second round opens.
+  observation reachedSecondRound: bool = opened.get(1) and settled
+  // A round that ended unlanded is continued.
+  observation reachedContinued: bool = continued and settled
 }

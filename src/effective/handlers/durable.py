@@ -1526,8 +1526,8 @@ class DurableHandler:
         # The handler-owned, replay-derived meter. Accrual sits ABOVE `ctx.step` (this
         # instance folds each v1 AskLLM's usage AFTER the checkpoint returns, so replay
         # re-derives it), and a gather branch's child handler keeps its OWN subtotal, folded
-        # into the parent at the barrier in branch-index order: the confluent shape
-        # (`Effective.Budget.operational_run_eq_executedB`). This is the enforcement
+        # into the parent at the barrier in branch-index order: the shape in which each branch
+        # decides alone (`Effective.Budget.drained_run_eq_alone`). This is the enforcement
         # bookkeeper; `MeteredInterpreter.meter` is telemetry only.
         # Seeded from the chain's accrual in the stored params when this task is generation
         # *n>0*, so `overall` binds ACROSS generations instead of re-arming inside each one. A

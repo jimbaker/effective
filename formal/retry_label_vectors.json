@@ -1,0 +1,8 @@
+[
+  {"kept_by": "counted", "silent": false},
+  {"kept_by": "settled", "silent": false},
+  {"kept_by": "suspends", "silent": true},
+  {"kept_by": "monotone", "silent": true},
+  {"kept_by": "elides", "silent": true},
+  {"kept_by": "fences", "silent": true}
+]

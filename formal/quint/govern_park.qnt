@@ -1,185 +1,275 @@
-// Effective: the `govern` park protocol, park -> request -> deliver -> resume -> worker-death
+// Effective: a `govern` gate's park, absorbed by replay
 //
-// The companion to `formal/lean/Effective/Govern.lean`. Lean owns the RULING (the conjunctive
-// fold: refuse dominates park, order-freedom, no silent proceed) and states that it cannot see
-// the protocol around it. This model is that protocol, the reachability half that belongs to
-// Quint.
+// The companion to `formal/lean/Effective/Govern.lean`, which owns the ruling (`combine`: refuse
+// dominates park, order-freedom, no silent proceed) and leaves out the protocol around it. This
+// model is that protocol as `govern`'s `gate_layer` and the durable handler run it.
 //
-// ONE model covers every gate's policies: an accumulator's answer and permission's approval
-// differ only in what the answer MEANS, and the answer's meaning is the policy's business
-// (`Resolution.answers[policy]`). What is modeled here is the control shape they share.
+// The code's machine. A claim runs the task from the top. At each gated op the gate builds a
+// fresh `GateState` (run-scoped answers come back from the handler's per-run scope, which the
+// same claim rebuilt from the earlier ops), asks every policy, and combines:
+// - `Proceed`: the op runs, or replays from its checkpoint;
+// - `Refuse`: `Refused` is raised into the workflow;
+// - `Park` with `max_passes` rulings absorbed: `Refused`, "did not settle";
+// - `Park`: an `AwaitEvent` on `GateState.park_name`. An event under that name is read back and
+//   absorbed (`GateState.absorb`: each policy's answer appended, `pass_n` advanced) and the gate
+//   asks again; with no event the task parks on the name and the claim ends.
+// Only the checkpoints and the events outlive a claim, so the next claim reads every ruling again
+// by its name. So the safety of the protocol is a property of the name.
 //
-// The mechanism under test: a park is a suspension resolved by replay, never a captured
-// continuation. The worker suspends, and on resume the computation is RE-RUN, re-deriving the
-// same deterministically-named await from recorded state and re-binding it by name. The safety
-// argument therefore rests on one claim: **the park name is a function of durable state alone**.
-// `govern`'s name is `govern:{gate}:{run_id}:{pass_n}` where `pass_n` is the number of
-// resolutions already absorbed, so it is. `durableName = false` flips that to an in-memory
-// counter and the checker finds the stranded grant.
+// Workflow: two calls of one tool (ops 0 and 1, the same op key placed twice), each gated, inside
+// a `try` that returns which op was refused. Policies, as the tests' `grants_once_for_the_run`
+// and `permission.as_policy` (generalized to a threshold):
+// - `budget`, an accumulator: proceeds once the run's grants (`run_answers_for`) total NEED;
+// - `permission`, a settlement: the op's latest answer (`answers_for`) approves or refuses; with
+//   none, it parks.
+// A grantor answers the name the task is parked on, once per name (an event is first-write-wins
+// on both engines), with a grant of 0 or 1 and an approval or a denial, whichever policies asked.
+// The gate files an answer only under a policy that asked (`_answered`, under
+// `Feature.ROUTED_ANSWERS`, which a run spawned by this release holds).
 //
-// === imported from Lean (facts this model does NOT re-derive) ===
-// Effective.Govern.combine: the per-pass ruling is a total, deterministic function of the
-// policies' verdicts, with refuse dominating park. Modeled here as an atomic `evaluate` action
-// whose branch structure mirrors it: the ruling is Lean's, the interleaving is Quint's.
-// Effective.EnforceMeasured.run_overshoot_bound: spend stays within ceiling + one call.
+// The checked instance: two calls, NEED = 2, at most MAX_PASSES = 2 rulings absorbed per op,
+// grants of 0 or 1. A ruling answers every policy; no ask binds an effect. The counter design's
+// runs are cut at CAP.
+//
+// Out of scope: the run and generation coordinates (`run_id`, `generation`), held by
+// `test_two_runs_under_distinct_gates_are_isolated_on_both_engines` and `respawn`'s tests; the
+// revocation check (`revocation.qnt`); `announce`/`ruled` records; a ruling that leaves an
+// asking policy unanswered, `Feature.PENDING_ASKS`, and `Unbound` (`refuse_an_unbound_ruling`);
+// a run spawned before `Feature.ROUTED_ANSWERS`; a claim that dies part way (a step's checkpoint
+// window, `ledger-window`); the engine's wake race at a top-level await; a gated op inside a gather
+// branch.
+//
+// Replayed on both engines by `test_each_run_of_the_govern_model_runs_as_the_model_on_both_engines`
+// (`tests/test_govern_replay.py`).
 
 module govern_park {
-  // The op needs this much granted headroom before any policy will let it through. (Read it as
-  // dollars for the budget gate, or as "one approval" for the permission gate with need=1.)
-  pure val need: int = 10
-  pure val grantSize: int = 4      // what one delivered resolution is worth
-  pure val maxPasses: int = 3      // govern's DEFAULT_MAX_PASSES, scaled down for checking
+  pure val LAST: int = 1         // ops 0..LAST, one tool called twice
+  pure val NEED: int = 2         // the grants the run holds before `budget` proceeds
+  pure val MAX_PASSES: int = 2   // `DEFAULT_MAX_PASSES`, scaled down
+  pure val CAP: int = 4          // the in-process counter's bound, for the counter design only
 
-  // TOGGLE (the gather.qnt `handlerFixed` idiom): where the park name comes from.
-  //  true  = the shipped design: pass index = |absorbed|, a function of DURABLE state, so a
-  //          fresh worker re-derives the same name. All four invariants hold.
-  //  false = the tempting bug: an in-process counter. It survives a clean run and breaks only
-  //          across worker death — `verify --invariant=awaitingMatchesPass` returns the trace
-  //          where a revived worker awaits a name whose answer was already consumed.
-  pure val durableName: bool = true
+  // The design. Each tooth changes one design choice the code rejected; the denial's tooth
+  // changes routing and the refusal's rank together:
+  // - nameHasOp: the name carries the op's placement (`op_key`, `occurrence`). False is the
+  //   run-wide `govern:{gate}:{run_id}:{pass_n}` that `tests/test_govern_op_scope.py` records:
+  //   one approval settles every later op.
+  // - nameHasPass: the name carries `pass_n`. False re-reads the first ruling at every pass.
+  // - passFromRecord: `pass_n` counts the rulings this claim absorbed. False takes it from a
+  //   counter in the gate's closure, which outlives the claim and dies with the worker (the
+  //   closure `layer_run_state`'s comment in `gate_layer` warns against).
+  // - routedAnswers, refuseDominates: the gate files an answer only under a policy that asked,
+  //   and `combine` ranks a refusal over a park. Either alone keeps a denial standing; both false
+  //   is a run spawned before `Feature.ROUTED_ANSWERS` under a park-first `combine`, where the
+  //   gate asks again past a denial and files the next ruling's approval.
+  pure val design = { nameHasOp: true, nameHasPass: true, passFromRecord: true,
+                      routedAnswers: true, refuseDominates: true }
 
-  // --- durable state (survives worker death — the ledger side of two bookkeepers) ---
-  var absorbed: List[int]      // pass indices whose resolution has been folded in, in order
-  var deliveredSet: Set[int]   // pass indices a grantor has answered (Absurd events, by name)
-  var requested: Set[int]      // pass indices for which a park request was emitted
+  type Name = (int, int)   // (the op, or -1 without it; the pass, or the counter)
+  type Ask = { op: int, pass: int, budget: bool, permission: bool }   // the question a park asks
+  type Ruling = { grant: int, approve: bool }
+  type Ran = { grants: int, counted: int, approval: Name }
 
-  // --- ephemeral state (lost on worker death — the checkpoint/execution side) ---
-  var alive: bool
-  var pending: bool            // this worker is parked, awaiting a resolution
-  var awaiting: int            // the pass index THIS worker actually awaits (its park's name)
-  var counter: int             // the BUGGY name source: an in-process pass counter
+  pure val NONE: Name = (-2, -2)
+  pure val NOASK: Ask = { op: -1, pass: -1, budget: false, permission: false }
 
-  // --- observable ---
-  var outcome: str             // "running" | "proceeded" | "refused"
+  // --- the store: what outlives a claim ---
+  var events: Name -> Ruling     // the rulings, by name
+  var record: Set[int]           // the ops whose checkpoint is committed
+  // --- the task, as the engine shows it ---
+  var phase: str                 // "ready" | "parked" | "done" | "refused"
+  var waitingOn: Name            // the name a parked task waits on
+  var refusedAt: int             // the op `Refused` was raised at
+  var refusal: str               // "deny" | "bound"
+  // --- the worker's process ---
+  var counter: int               // the counter design's pass source; 0 under the shipped design
+  // --- ghosts ---
+  var waitingAs: Ask             // the question the parked task asks
+  var askedAs: Name -> Ask       // the question each ruling answered
+  var ranOn: int -> Ran          // per op that ran: the grants emitted and counted, the approval
+  var deepest: int               // the most rulings one op absorbed
+  var last: (str, int, bool)
 
-  // The pass index the shipped gate awaits on: purely a function of durable state.
-  val passN: int = absorbed.length()
+  pure def nameOf(k: int, p: int, c: int): Name =
+    (if (design.nameHasOp) k else -1,
+     if (not(design.passFromRecord)) c else if (design.nameHasPass) p else 0)
 
-  // The index this worker actually emits a request for — the toggle's whole content.
-  val requestIndex: int = if (durableName) passN else counter
+  pure def combine(budget: str, permission: str): str =
+    if (design.refuseDominates)
+      if (permission == "refuse") "refuse"
+      else if (budget == "park" or permission == "park") "park"
+      else "proceed"
+    else
+      if (budget == "park" or permission == "park") "park"
+      else if (permission == "refuse") "refuse"
+      else "proceed"
 
-  // The meter, RE-DERIVED from the durable record rather than carried in memory. This is the
-  // two-bookkeepers invariant in miniature: nothing a crash can lose feeds the gate's decision.
-  val granted: int = absorbed.length() * grantSize
+  type Run = { k: int, p: int, c: int, grants: int, answers: List[bool], approval: Name,
+               outcome: str, at: Name, parkAs: Ask, rec: Set[int], ran: int -> Ran,
+               refusedAt: int, refusal: str, deepest: int }
+
+  // One pass through the gate (or past the last op), as `gate_layer`'s loop takes it.
+  pure def gateStep(ev: Name -> Ruling, emitted: int, s: Run): Run =
+    if (s.outcome != "running") s
+    else if (s.k > LAST) s.with("outcome", "done")
+    else
+      val budget = if (s.grants >= NEED) "proceed" else "park"
+      val n = s.answers.length()
+      val permission = if (n == 0) "park" else if (s.answers[n - 1]) "proceed" else "refuse"
+      val verdict = combine(budget, permission)
+      if (verdict == "proceed")
+        s.with("ran", if (s.rec.contains(s.k)) s.ran
+                      else s.ran.put(s.k, { grants: emitted, counted: s.grants,
+                                              approval: s.approval }))
+         .with("rec", s.rec.union(Set(s.k)))
+         .with("k", s.k + 1).with("p", 0).with("answers", List()).with("approval", NONE)
+      else if (verdict == "refuse")
+        s.with("outcome", "refused").with("refusedAt", s.k).with("refusal", "deny")
+      else if (s.p == MAX_PASSES)
+        s.with("outcome", "refused").with("refusedAt", s.k).with("refusal", "bound")
+      else
+        val name = nameOf(s.k, s.p, s.c)
+        val s1 = s.with("c", if (design.passFromRecord) s.c else s.c + 1)
+        val asking = { op: s.k, pass: s.p, budget: budget == "park",
+                       permission: permission == "park" }
+        val toBudget = asking.budget or not(design.routedAnswers)
+        val toPermission = asking.permission or not(design.routedAnswers)
+        if (ev.keys().contains(name))
+          s1.with("grants", if (toBudget) s.grants + ev.get(name).grant else s.grants)
+            .with("answers", if (toPermission) s.answers.append(ev.get(name).approve)
+                             else s.answers)
+            .with("approval", if (toPermission) name else s.approval)
+            .with("p", s.p + 1)
+            .with("deepest", if (s.p + 1 > s.deepest) s.p + 1 else s.deepest)
+        else s1.with("outcome", "park").with("at", name).with("parkAs", asking)
+
+  val emittedGrants: int = events.keys().fold(0, (acc, n) => acc + events.get(n).grant)
 
   action init = all {
-    absorbed' = [], deliveredSet' = Set(), requested' = Set(),
-    alive' = true, pending' = false, awaiting' = 0, counter' = 0, outcome' = "running" }
+    events' = Map(), record' = Set(), phase' = "ready", waitingOn' = NONE, refusedAt' = -1,
+    refusal' = "", counter' = 0, waitingAs' = NOASK, askedAs' = Map(), ranOn' = Map(),
+    deepest' = 0, last' = ("init", -1, false),
+  }
 
-  // The gate evaluates one pass: the ruling's branch structure (Lean's `combine`), realized.
-  action evaluate = all {
-    alive, outcome == "running", not(pending),
-    if (granted >= need)
-      all { outcome' = "proceeded", requested' = requested, pending' = false,
-            awaiting' = awaiting, counter' = counter }
-    else if (passN >= maxPasses)
-      all { outcome' = "refused", requested' = requested, pending' = false,
-            awaiting' = awaiting, counter' = counter }
-    else
-      all { outcome' = "running",                     // PARK: emit exactly one request, by name
-            requested' = requested.union(Set(requestIndex)),
-            pending' = true,
-            awaiting' = requestIndex,                 // ...and await THAT name
-            counter' = counter + 1 },
-    absorbed' = absorbed, deliveredSet' = deliveredSet, alive' = alive }
+  // One claim: the task from the top until it parks, is refused or completes.
+  action claim = all {
+    phase == "ready",
+    counter < CAP,
+    val start: Run = { k: 0, p: 0, c: counter, grants: 0, answers: List(), approval: NONE,
+                       outcome: "running", at: NONE, parkAs: NOASK, rec: record, ran: ranOn,
+                       refusedAt: -1, refusal: "", deepest: deepest }
+    val r = range(0, 2 * (LAST + 1) * (MAX_PASSES + 1) + 1)
+              .foldl(start, (s, _) => gateStep(events, emittedGrants, s))
+    all {
+      phase' = if (r.outcome == "park") "parked" else r.outcome,
+      waitingOn' = r.at, waitingAs' = r.parkAs,
+      refusedAt' = r.refusedAt, refusal' = r.refusal,
+      record' = r.rec, ranOn' = r.ran, counter' = r.c, deepest' = r.deepest,
+      events' = events, askedAs' = askedAs,
+      last' = ("claim", -1, false),
+    },
+  }
 
-  // A grantor answers some outstanding request. Deliveries are by NAME and idempotent (a Set),
-  // which is what makes a re-delivery after a crash harmless.
-  action deliver = all {
-    requested.exclude(deliveredSet) != Set(),
-    nondet i = oneOf(requested.exclude(deliveredSet))
-    deliveredSet' = deliveredSet.union(Set(i)),
-    absorbed' = absorbed, requested' = requested,
-    alive' = alive, pending' = pending, awaiting' = awaiting, counter' = counter,
-    outcome' = outcome }
+  // The grantor answers the name the task is parked on, and the task wakes.
+  action answer(grant: int, approve: bool): bool = all {
+    phase == "parked",
+    not(events.keys().contains(waitingOn)),
+    events' = events.put(waitingOn, { grant: grant, approve: approve }),
+    askedAs' = askedAs.put(waitingOn, waitingAs),
+    phase' = "ready",
+    waitingOn' = waitingOn, waitingAs' = waitingAs, refusedAt' = refusedAt, refusal' = refusal,
+    record' = record, ranOn' = ranOn, counter' = counter, deepest' = deepest,
+    last' = ("answer", grant, approve),
+  }
 
-  // The parked worker's await fires when an event arrives under THE NAME IT IS AWAITING — the
-  // re-bind-by-name mechanism. It then folds the answer into the durable record and advances.
-  // Note the asymmetry the bug lives in: the await is satisfied by `awaiting`, but the record
-  // advances by `passN`. They coincide only when the name came from durable state.
-  action resume = all {
-    alive, pending, deliveredSet.contains(awaiting),
-    absorbed' = absorbed.append(passN),
-    pending' = false,
-    deliveredSet' = deliveredSet, requested' = requested, alive' = alive,
-    awaiting' = awaiting, counter' = counter, outcome' = outcome }
+  action answerAny = all {
+    nondet grant = oneOf(Set(0, 1))
+    nondet approve = oneOf(Set(true, false))
+    answer(grant, approve),
+  }
 
-  // Worker death: every ephemeral bit is lost. Nothing durable moves.
+  // The worker dies between claims and a fresh one takes the task. The process held only the
+  // counter, which the shipped design leaves at 0, so the model takes a death only when there is
+  // a counter to lose.
   action die = all {
-    alive, outcome == "running",
-    alive' = false, pending' = false,
-    absorbed' = absorbed, deliveredSet' = deliveredSet, requested' = requested,
-    awaiting' = awaiting, counter' = counter, outcome' = outcome }
+    counter != 0,
+    counter' = 0,
+    events' = events, record' = record, phase' = phase, waitingOn' = waitingOn,
+    waitingAs' = waitingAs, refusedAt' = refusedAt, refusal' = refusal, askedAs' = askedAs,
+    ranOn' = ranOn, deepest' = deepest, last' = ("die", -1, false),
+  }
 
-  // A fresh worker picks the task up and REPLAYS — no captured continuation, no in-flight state.
-  // Under the shipped design it re-derives `passN` from `absorbed` and re-awaits the same name;
-  // under the bug it restarts its in-process counter, and the name drifts.
-  action revive = all {
-    not(alive),
-    alive' = true, pending' = false, awaiting' = 0, counter' = 0,
-    absorbed' = absorbed, deliveredSet' = deliveredSet, requested' = requested,
-    outcome' = outcome }
+  val settled: bool = phase == "done" or phase == "refused"
 
-  val atTerminal: bool = outcome != "running"
-
-  // Stutter at a settled gate so a terminal state is not reported as a deadlock (the
-  // budget_confluence.qnt / gather.qnt idiom). Safety-only.
+  // At a settled task, so a run that ends is not read as a deadlock.
   action stutter = all {
-    atTerminal,
-    absorbed' = absorbed, deliveredSet' = deliveredSet, requested' = requested,
-    alive' = alive, pending' = pending, awaiting' = awaiting, counter' = counter,
-    outcome' = outcome }
+    settled,
+    events' = events, record' = record, phase' = phase, waitingOn' = waitingOn,
+    waitingAs' = waitingAs, refusedAt' = refusedAt, refusal' = refusal, counter' = counter,
+    askedAs' = askedAs, ranOn' = ranOn, deepest' = deepest, last' = ("stutter", -1, false),
+  }
 
-  action step = any { evaluate, deliver, resume, die, revive, stutter }
+  action step = any { claim, answerAny, die, stutter }
 
-  // --- invariants ---
+  // --- safety ---
 
-  // FAIL-CLOSED UNDER CRASH: the op is never forwarded unless the gate was actually satisfied.
-  // A crash between park and answer must not look like an approval. This is the one an operator
-  // is really trusting when they leave a run parked overnight.
-  val failClosed: bool = (outcome == "proceeded") implies (granted >= need)
+  // Each grant counts at most once: when an op runs, the grants the gate counted for the run are
+  // no more than the grantors emitted. Broken by a name without the pass, where the gate reads
+  // its first ruling again as its second.
+  val grantsCountedOnce: bool =
+    ranOn.keys().forall(k => ranOn.get(k).counted <= ranOn.get(k).grants)
 
-  // EXACTLY-ONCE ABSORPTION: each pass's resolution is folded in exactly once, in order — so
-  // `absorbed` is precisely [0, 1, ..., n-1]. A re-delivery or a re-run after death cannot
-  // double-count a grant (which would silently raise the ceiling).
-  val exactlyOnce: bool = absorbed.indices().forall(i => absorbed[i] == i)
+  // An approval settles the op it was asked for. Broken by a run-wide name, where op 1 reads
+  // op 0's approval and runs with no question asked.
+  val approvalSettlesItsOwnOp: bool =
+    ranOn.keys().forall(k => askedAs.get(ranOn.get(k).approval).op == k)
 
-  // ONE PARK, ONE NAME: a parked worker awaits exactly the name its durable position implies.
-  // This is the no-call/cc claim itself — the whole safety argument is that a fresh worker
-  // re-derives the SAME name from recorded state. Flip `durableName` to false and the checker
-  // returns the trace where a revived worker awaits a name whose answer was already consumed:
-  // the stale-approval bug (`permission.human`'s run-scoping docstring), reachable in three steps after a worker death.
-  val awaitingMatchesPass: bool = pending implies (awaiting == passN)
+  // A denied op never runs: no op runs after a ruling denied it while `permission` asked.
+  // Broken only with both the routing and the refusal's rank gone (`design`'s comment).
+  val denialStands: bool =
+    ranOn.keys().forall(k => events.keys().forall(n =>
+      events.get(n).approve or not(askedAs.get(n).permission) or askedAs.get(n).op != k))
 
-  // BOUNDED: the gate settles within maxPasses resolutions rather than parking forever — the
-  // termination guard `govern`'s driver enforces (and the reason it has one).
-  val bounded: bool = absorbed.length() <= maxPasses
+  // A ruling once given is read back: the task never waits on a question already answered under
+  // another name. Broken by the counter design: a counter kept across claims makes the replay
+  // ask an answered question again under a fresh name, and the ruling is stranded under the
+  // first.
+  val noRulingStranded: bool =
+    phase == "parked" implies events.keys().forall(n =>
+      (askedAs.get(n).op, askedAs.get(n).pass) != (waitingAs.op, waitingAs.pass))
 
-  // Everything a safety run should check at once.
-  val safe: bool = failClosed and exactlyOnce and awaitingMatchesPass and bounded
+  invariant safe = all { grantsCountedOnce, approvalSettlesItsOwnOp, denialStands,
+                         noRulingStranded }
 
-  // LIVENESS (I3-grade, TLC — the gather.qnt weakFair idiom). Fairness here is: crashes
-  // eventually stop (`eventually(always(alive))` — the crash-stop assumption; without it an
-  // adversary that kills the worker forever starves any progress, and no protocol can fix that),
-  // and every other continuously-enabled action eventually fires. `die` is deliberately NOT
-  // fair: a crash is possible, never obligatory.
-  temporal fairness =
-    eventually(always(alive)) and
-    weakFair(evaluate, vars) and
-    weakFair(deliver, vars) and
-    weakFair(resume, vars) and
-    weakFair(revive, vars)
+  // --- liveness ---
 
-  // I3: under fairness the gate SETTLES — it does not park forever. A parked run that a grantor
-  // answers reaches a verdict even across worker deaths; and because `bounded` caps the passes,
-  // a grantor who keeps under-granting still terminates the gate rather than looping.
-  temporal liveness = fairness implies eventually(atTerminal)
+  // A fair claimer and grantor. `die` is not fair: a death is possible, never owed.
+  temporal fairness = weakFair(claim, vars) and weakFair(answerAny, vars)
 
-  // NON-VACUITY GUARD (the gather.qnt precedent): `liveness` is hollow if no behavior satisfies
-  // `fairness`. This property claims "no fair behavior ever settles", so its EXPECTED RESULT IS
-  // A VIOLATION — the counterexample TLC returns is a fair, settling run.
-  //   quint verify govern_park.qnt --temporal=nonVacuityWitness --max-steps=10 --backend=tlc
-  temporal nonVacuityWitness = fairness implies always(not(atTerminal))
+  // The gate settles: a grantor who keeps granting too little gets a refusal at MAX_PASSES.
+  temporal liveness = fairness implies eventually(settled)
 
-  val vars = (absorbed, deliveredSet, requested, alive, pending, awaiting, counter, outcome)
+  // `liveness` would hold vacuously if no fair run existed. This claims no fair run settles, and
+  // the check expects its violation: the counterexample is a fair run that settles.
+  temporal nonVacuityWitness = fairness implies always(not(settled))
+
+  // --- observations and witnesses ---
+
+  observation reachedDone: bool = phase == "done"
+  observation reachedDenial: bool = phase == "refused" and refusal == "deny"
+  observation reachedBound: bool = phase == "refused" and refusal == "bound"
+  observation reachedTwoRulings: bool = deepest == MAX_PASSES
+  observation reachedSecondPark: bool = phase == "parked" and waitingAs.op == 1
+  observation reachedUnaskedDenial: bool =
+    events.keys().exists(n => not(events.get(n).approve) and not(askedAs.get(n).permission))
+
+  // The runs `just formal-traces` writes for the replay, each as the counterexample to a claim
+  // that it never happens.
+  val neverEndsDoneOnApprovals: bool = not(reachedDone and not(reachedUnaskedDenial))
+  val neverEndsDonePastAnUnaskedDenial: bool = not(reachedDone and reachedUnaskedDenial)
+  val neverEndsDenied: bool = not(reachedDenial)
+  val neverEndsDeniedAtTheSecondOp: bool = not(reachedDenial and refusedAt == 1)
+  val neverEndsAtTheBound: bool = not(reachedBound)
+
+  val vars = (events, record, phase, waitingOn, refusedAt, refusal, counter, waitingAs, askedAs,
+              ranOn, deepest, last)
 }

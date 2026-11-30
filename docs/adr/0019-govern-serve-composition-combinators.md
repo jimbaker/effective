@@ -158,7 +158,7 @@ hard cap). A factor that offers recourse is a policy.
 | [`formal/lean/Effective/Govern.lean`](../../formal/lean/Effective/Govern.lean) | `combine` as one total function: refuse dominates park, no silent proceed, asks fuse in argument order, an empty refusal still refuses, and `combine_kind_perm_invariant` (the ruling is permutation-invariant, the polarity row of §4) |
 | [`formal/lean/Effective/Decide.lean`](../../formal/lean/Effective/Decide.lean) | permission's cascade: fail-closed, and `suffix_absorbed`, which licenses the driver's short-circuit |
 | [`formal/lean/Effective/EnforceMeasured.lean`](../../formal/lean/Effective/EnforceMeasured.lean) | the run-level overshoot bound `spend ≤ limit + Σgrants + c_max`, with a tightness witness |
-| [`formal/quint/govern_park.qnt`](../../formal/quint/govern_park.qnt) | park, deliver, resume and worker death, for any gate's policies |
+| [`formal/quint/govern_park.qnt`](../../formal/quint/govern_park.qnt) | a gate's park and the replay that reads each ruling back by its name, under an accumulator and an approval |
 | [`tests/test_govern_conformance.py`](../../tests/test_govern_conformance.py) | the Python `combine` over the Lean model's rows |
 | [`tests/test_govern_durable.py`](../../tests/test_govern_durable.py) | the fused park on Absurd and Postgres, including worker death |
 

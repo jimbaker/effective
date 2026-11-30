@@ -1,52 +1,53 @@
 import Mathlib.Logic.Function.Basic
 import Mathlib.Logic.Relation
+import Effective.Core.Run
 
 /-!
-# The write-off: an invariant every step keeps
+# The write-off's invariant, which every step keeps
 
 The model of `formal/quint/write_off.qnt` with every field of its `design` true: a collector's
 write-off of an invoice's obligation across its death, its successors, the collectors of a later
 episode, and a credit's settlement beside them. The Quint model is checked by enumeration within
 bounds. Here `Inv` holds of the first state (`Inv.init`) and every step keeps it (`Inv.step`), so
 it holds of every reachable state (`Reachable.inv`) for any number of collectors, deaths,
-revisions, ERP refusals and credit retries, under any rule for spawning a collector, and whether
+revisions, ERP refusals, and credit retries, under any rule for spawning a collector, and whether
 or not a collector watches its episode. The model's properties follow from it: `memosAccounted`,
 `writeOffsRecorded`, `writtenOffHeld`, `approvedWriteOffs`, `nothingAfterWriteOff`.
 
-The argument is three facts about one memo key and the head, each kept by each step alone:
+The argument rests on facts about one memo key and the head, each kept by every step alone:
 
-| fact             | what it says                                                              |
-|------------------|---------------------------------------------------------------------------|
-| `AppliedPosted`  | a match stands only under a memo that stands                              |
-| `PostedHead`     | a memo stands only under the head's key, the head `writingOff`, `writtenOff` or `breached` |
-| `WrittenOffHead` | under a `writtenOff` head the memo is matched in full and nothing is owed |
+| fact             | what it says                                                                                |
+|------------------|---------------------------------------------------------------------------------------------|
+| `AppliedPosted`  | a match stands only under a memo that stands                                                |
+| `PostedHead`     | a memo stands only under the head's key, the head `writingOff`, `writtenOff`, or `breached` |
+| `WrittenOffHead` | under a `writtenOff` head the memo is matched in full and nothing is owed                   |
 
 and what makes them inductive is what a collector's stage says of the revision it holds:
 
-| fact                         | what it says                                                  |
-|------------------------------|---------------------------------------------------------------|
-| `Holds`, `HoldsApart`        | each collector past its claim or reclaim holds a `writingOff` revision of its own, keyed as its ERP steps are |
-| `ClaimerKey`, `KeysLe`       | the claimer holds the key's first revision, so while that revision is the head no other collector sends a step under its key (`HeadMemoStands`, `Residual`, `KeepReady`) |
-| `MemoGone`, `UnsentHeld`     | a collector closes only over a key reversed or retired, and a key still unused is the head's |
+| fact                     | what it says                                                                                                                                                             |
+|--------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `Holds`, `HoldsApart`    | each collector past its claim or reclaim holds a `writingOff` revision of its own, keyed as its ERP steps are                                                            |
+| `ClaimerKey`, `KeysLe`   | the claimer holds the key's first revision, so while that revision is the head no other collector sends a step under its key (`HeadMemoStands`, `Residual`, `KeepReady`) |
+| `MemoGone`, `UnsentHeld` | a collector closes only over a key reversed or retired, and a key still unused is the head's                                                                             |
 
-| the Quint model                          | here                                                    |
-|------------------------------------------|---------------------------------------------------------|
-| `revs`, a list                           | `revs`, a function, with `head` its last index          |
-| `at`, `w`, `on`, `obs`                   | `asked`, `key`, `held`, `seen`                          |
-| `dispute == "open"`                      | `disputed = true`                                       |
-| `pc = "dead"` with `inflight = op`       | `pc = op` with `gone = true`                            |
-| `late`, the call or write landing        | `Step.late`: the collector's own step, then `halt`      |
-| `late`, the call or write lost           | `Step.lost`                                             |
-| `landOn` on a moved head or a full chain | the `…Misses` and `…Dropped` steps                      |
-| each `if` of an action                   | one constructor of `Act` or `Env` for each branch       |
-| `TASKS`, four collectors                 | any type `ι`                                            |
-| `MAX_REVISION`                           | `Params.room`, any predicate of the head                |
+| the Quint model                               | here                                               |
+|-----------------------------------------------|----------------------------------------------------|
+| `revs`, a list                                | `revs`, a function, with `head` its last index     |
+| `at`, `w`, `on`, `obs`                        | `asked`, `key`, `held`, `seen`                     |
+| `dispute == "open"`                           | `disputed = true`                                  |
+| `pc = "dead"` with `inflight = op`            | `pc = op` with `gone = true`                       |
+| `late`, the call or write landing             | `Step.late`: the collector's own step, then `halt` |
+| `late`, the call or write lost                | `Step.lost`                                        |
+| `landOn` on a moved head or a full chain      | the `…Misses` and `…Dropped` steps                 |
+| each `if` of an action                        | one constructor of `Act` or `Env` for each branch  |
+| `TASKS`, four collectors                      | any type `ι`                                       |
+| `MAX_REVISION`                                | `Params.room`, any predicate of the head           |
 | `MAX_CRASHES`, `MAX_REFUSALS`, `MAX_ATTEMPTS` | `Params.maxCrashes`, `maxRefusals`, `maxAttempts`  |
-| `canSpawn`                               | `Params.canSpawn`, any predicate of the state           |
-| `design.watchEpisode`                    | `Params.watch`, either value                            |
-| `INVOICE`, `CREDIT`, the chargeback of 1 | `Params.invoice`, `credit` above zero, `back`           |
-| `init`, collector 1 reading              | `Init`, any collectors reading                          |
-| `history`                                | left out: it records the witnesses' runs                |
+| `canSpawn`                                    | `Params.canSpawn`, any predicate of the state      |
+| `design.watchEpisode`                         | `Params.watch`, either value                       |
+| `INVOICE`, `CREDIT`, the chargeback of 1      | `Params.invoice`, `credit` above zero, `back`      |
+| `init`, collector 1 reading                   | `Init`, any collectors reading                     |
+| `history`                                     | left out: it records the witnesses' runs           |
 
 A dead collector's step in flight is that collector's own step, taken once with nothing after it,
 so a death adds no case to the proof: `halt` only takes a collector out of the stages the
@@ -58,22 +59,25 @@ not, so what holds of every run here holds of the model's:
   reads a dead collector's locals again.
 `Init` likewise admits the model's first state among others.
 
-| hypothesis                                                        | where it enters                  |
-|-------------------------------------------------------------------|----------------------------------|
-| a revision lands only on the head it follows                      | `State.push`, each `…Lands` step |
-| the `writingOff` revision lands only on the revision approved     | `Act.claimLands`                 |
-| the settlement records nothing over a `writingOff` head           | `Writes`                         |
-| a successor never keeps another's write-off                       | `Act.readReclaim`, `Act.lookupFinds` |
-| a successor holds the head before it takes a write-off back       | `Act.reclaimLands`               |
-| a retire claims a key that names no entry                         | `Act.lookupRetires`              |
-| a write-off is kept with no residual, on a statement owing nothing | `Act.statementKeeps`            |
-| no chargeback while a keep is in flight or after one landed       | `Env.chargeback`                 |
-| a memo, an apply, an unapply and a reverse land once per key      | the ERP steps of `Act`           |
-| an approval, each ledger read or write and each ERP call is one step | each constructor              |
+| hypothesis                                                            | where it enters                      |
+|-----------------------------------------------------------------------|--------------------------------------|
+| a revision lands only on the head it follows                          | `State.push`, each `…Lands` step     |
+| the `writingOff` revision lands only on the revision approved         | `Act.claimLands`                     |
+| the settlement records nothing over a `writingOff` head               | `Writes`                             |
+| the settlement may record nothing over an open head, which the code's | `Env.settleOffered`                  |
+| `offered` is here                                                     |                                      |
+| a successor never keeps another's write-off                           | `Act.readReclaim`, `Act.lookupFinds` |
+| a successor holds the head before it takes a write-off back           | `Act.reclaimLands`                   |
+| a retire claims a key that names no entry                             | `Act.lookupRetires`                  |
+| a write-off is kept with no residual, on a statement owing nothing    | `Act.statementKeeps`                 |
+| no chargeback while a keep is in flight or after one landed           | `Env.chargeback`                     |
+| a memo, an apply, an unapply, and a reverse land once per key         | the ERP steps of `Act`               |
+| an approval, each ledger read or write, and each ERP call is one step | each constructor                     |
 
 `Inv.refused_memo_moved`: a claimer whose memo is refused, its entry reversed or its key retired,
-no longer holds the head, so the revision it lands next lands nothing, whether it is the model's
-taking back or the breach `qtc/collect.py`'s `_posted` records there.
+no longer holds the head, so the revision it lands after taking the write-off back lands nothing.
+A memo the ERP refuses of its own accord is taken back the same way (`Act.memoDeclined`), and that
+claimer may hold the head.
 
 Not proved here: `withinBound`, which is false without a bound on deaths and, with
 `Params.watch` false, false with no death at all; and `liveness`.
@@ -106,7 +110,7 @@ deriving DecidableEq, Repr
 
 /-- Where a collector is: the step it takes next, or where it stopped. -/
 inductive Pc
-  | idle | read | ask | check | claim | reclaim | memo | apply | statement | keep | lookup
+  | idle | read | ask | deny | check | claim | reclaim | memo | apply | statement | keep | lookup
   | unapply | reverse | closing | close | strand | breach
   | dead | doneSettled | doneStranded | doneDisputed | doneSuperseded
 deriving DecidableEq, Repr
@@ -139,13 +143,13 @@ def Pc.sent : Pc → Bool
 
 /-- The stages at which a collector has asked a write-off of an open revision. -/
 def Pc.asking : Pc → Bool
-  | .ask | .check | .claim => true
+  | .ask | .deny | .check | .claim => true
   | _ => false
 
 /-- The steps that are one ERP call or one ledger write, which may land after a death. -/
 def Pc.sends : Pc → Bool
   | .memo | .apply | .unapply | .reverse | .lookup | .claim | .reclaim | .keep | .close | .breach
-  | .strand => true
+  | .strand | .deny => true
   | _ => false
 
 /-- A collector that runs: neither unspawned, nor dead, nor done. -/
@@ -252,6 +256,13 @@ inductive Act (P : Params ι) (i : ι) : State ι → State ι → Prop
       Act P i s { s with
         approved := fun m => m = s.asked i ∨ s.approved m,
         pc := Function.update s.pc i .check }
+  | askRefused {s} : s.pc i = .ask →
+      Act P i s { s with pc := Function.update s.pc i .deny }
+  | denyLands {s} : s.pc i = .deny → s.head = s.asked i → P.room s.head →
+      Act P i s { s.push ⟨.breached, (s.revs (s.asked i)).owed, (s.revs (s.asked i)).episode, 0⟩ with
+        pc := Function.update s.pc i .read }
+  | denyMisses {s} : s.pc i = .deny → ¬ (s.head = s.asked i ∧ P.room s.head) →
+      Act P i s { s with pc := Function.update s.pc i .read }
   | checkMoved {s} : s.pc i = .check → s.head ≠ s.asked i →
       Act P i s { s with pc := Function.update s.pc i .read }
   | checkDisputed {s} : s.pc i = .check → s.head = s.asked i → s.disputed = true →
@@ -290,7 +301,9 @@ inductive Act (P : Params ι) (i : ι) : State ι → State ι → Prop
       Act P i s { s with pc := Function.update s.pc i .apply }
   | memoRefused {s} : s.pc i = .memo →
       s.memo (s.key i) = .reversed ∨ s.memo (s.key i) = .retired →
-      Act P i s { s with pc := Function.update s.pc i .closing }
+      Act P i s { s with pc := Function.update s.pc i .lookup }
+  | memoDeclined {s} : s.pc i = .memo → s.refusals < P.maxRefusals →
+      Act P i s { s with pc := Function.update s.pc i .lookup, refusals := s.refusals + 1 }
   | applyMatches {s} : s.pc i = .apply → s.applied (s.key i) = .none →
       s.memo (s.key i) = .posted → 0 < s.owed →
       Act P i s { s with
@@ -424,6 +437,8 @@ inductive Env (P : Params ι) : State ι → State ι → Prop
       Env P s { s with seenRev := s.head, seenOwed := s.owed, credit := .statement }
   | settleNothing {s} : s.credit = .statement → ¬ Writes s →
       Env P s { s with credit := .posted, disputed := false }
+  | settleOffered {s} : s.credit = .statement → (s.revs s.seenRev).state = .opened →
+      Env P s { s with credit := .posted, disputed := false }
   | settleLands {s} : s.credit = .statement → Writes s → s.head = s.seenRev → P.room s.head →
       Env P s { s.push (settled s) with credit := .posted, disputed := false }
   | settleMoved {s} : s.credit = .statement → Writes s →
@@ -496,10 +511,15 @@ def Terminal (s : State ι) : Prop :=
 def KeptOwesNothing (s : State ι) : Prop :=
   ∀ m, m ≤ s.head → (s.revs m).state = .writtenOff → (s.revs m).owed = 0
 
-/-- A `breached` revision is keyed as a revision recorded stranded. -/
+/-- A `breached` revision is a refused write-off's, under no write-off's keys, or is keyed as a
+revision recorded stranded. -/
 def BreachedStranded (s : State ι) : Prop :=
-  ∀ m, m ≤ s.head → (s.revs m).state = .breached →
+  ∀ m, m ≤ s.head → (s.revs m).state = .breached → (s.revs m).keys = 0 ∨
     ∃ j, j ≤ s.head ∧ s.stranded j ∧ (s.revs j).keys = (s.revs m).keys
+
+/-- No memo is sent under key 0, which no write-off has. -/
+def ZeroUnused (s : State ι) : Prop :=
+  s.memo 0 = .none
 
 /-- A revision recorded stranded is on the chain, and its key is not unused. -/
 def StrandedSent (s : State ι) : Prop :=
@@ -615,6 +635,7 @@ structure Inv (s : State ι) : Prop where
   terminal : Terminal s
   keptOwesNothing : KeptOwesNothing s
   breachedStranded : BreachedStranded s
+  zeroUnused : ZeroUnused s
   strandedSent : StrandedSent s
   askedOpen : AskedOpen s
   askedApproved : AskedApproved s
@@ -638,7 +659,7 @@ structure Inv (s : State ι) : Prop where
   writtenOffHead : WrittenOffHead s
   noCreditAfter : NoCreditAfter s
 
-/-! ## Every step keeps it -/
+/-! ## Preservation of the invariant by each step -/
 
 theorem Pc.holding_of_applying {p : Pc} : p.applying = true → p.holding = true := by
   cases p <;> simp [Pc.applying, Pc.holding]
@@ -658,7 +679,7 @@ theorem Memo.eq_cases (m : Memo) : m = .none ∨ m = .posted ∨ m = .reversed �
 /-- Closes a goal about a state after one step, the clauses it rests on unfolded in context. -/
 syntax "wo_close" : tactic
 macro_rules
-  | `(tactic| wo_close) => `(tactic|
+  | `(tactic| wo_close) => `(tactic |
       ((try simp only [State.push, State.top, State.halt, Writes, settled,
           Function.update_apply] at *) <;>
         grind only [Pc.holding, Pc.claiming, Pc.applying, Pc.sent, Pc.asking, observed,
@@ -693,6 +714,11 @@ theorem KeptOwesNothing.act (h0 : KeptOwesNothing s) (h1 : KeptSeen s)
 theorem BreachedStranded.act (h0 : BreachedStranded s) (h1 : BreachStranded s)
     (a : Act P i s s') : BreachedStranded s' := by
   unfold BreachedStranded BreachStranded at *
+  cases a <;> wo_close
+
+theorem ZeroUnused.act (h0 : ZeroUnused s) (h1 : Holds s) (h2 : KeysLe s)
+    (a : Act P i s s') : ZeroUnused s' := by
+  unfold ZeroUnused Holds KeysLe at *
   cases a <;> wo_close
 
 theorem StrandedSent.act (h0 : StrandedSent s) (h1 : Holds s) (h2 : MemoSent s)
@@ -823,6 +849,7 @@ theorem Inv.act (h : Inv s) (a : Act P i s s') : Inv s' where
   terminal := Terminal.act h.terminal h.askedOpen h.reclaimHead h.holds a
   keptOwesNothing := KeptOwesNothing.act h.keptOwesNothing h.keptSeen a
   breachedStranded := BreachedStranded.act h.breachedStranded h.breachStranded a
+  zeroUnused := ZeroUnused.act h.zeroUnused h.holds h.keysLe a
   strandedSent := StrandedSent.act h.strandedSent h.holds h.memoSent a
   askedOpen := AskedOpen.act h.askedOpen a
   askedApproved := AskedApproved.act h.askedApproved a
@@ -862,6 +889,7 @@ theorem Inv.halt (h : Inv s) (i : ι) : Inv (s.halt i) := by
   · have h0 := h.terminal; unfold Terminal at *; wo_close
   · have h0 := h.keptOwesNothing; unfold KeptOwesNothing at *; wo_close
   · have h0 := h.breachedStranded; unfold BreachedStranded at *; wo_close
+  · have h0 := h.zeroUnused; unfold ZeroUnused at *; wo_close
   · have h0 := h.strandedSent; unfold StrandedSent at *; wo_close
   · have h0 := h.askedOpen; unfold AskedOpen at *; wo_close
   · have h0 := h.askedApproved; unfold AskedApproved at *; wo_close
@@ -885,7 +913,7 @@ theorem Inv.halt (h : Inv s) (i : ι) : Inv (s.halt i) := by
   · have h0 := h.writtenOffHead; unfold WrittenOffHead at *; wo_close
   · have h0 := h.noCreditAfter; unfold NoCreditAfter at *; wo_close
 
-/-! ### The settlement, the customer, the bank, a death and a spawn -/
+/-! ### The settlement, the customer, the bank, a death, and a spawn -/
 
 theorem KeysLe.env (h0 : KeysLe s)
     (e : Env P s s') : KeysLe s' := by
@@ -910,6 +938,11 @@ theorem KeptOwesNothing.env (h0 : KeptOwesNothing s)
 theorem BreachedStranded.env (h0 : BreachedStranded s)
     (e : Env P s s') : BreachedStranded s' := by
   unfold BreachedStranded at *
+  cases e <;> wo_close
+
+theorem ZeroUnused.env (h0 : ZeroUnused s)
+    (e : Env P s s') : ZeroUnused s' := by
+  unfold ZeroUnused at *
   cases e <;> wo_close
 
 theorem StrandedSent.env (h0 : StrandedSent s)
@@ -1033,6 +1066,7 @@ theorem Inv.env (h : Inv s) (e : Env P s s') : Inv s' where
   terminal := Terminal.env h.terminal e
   keptOwesNothing := KeptOwesNothing.env h.keptOwesNothing e
   breachedStranded := BreachedStranded.env h.breachedStranded e
+  zeroUnused := ZeroUnused.env h.zeroUnused e
   strandedSent := StrandedSent.env h.strandedSent e
   askedOpen := AskedOpen.env h.askedOpen e
   askedApproved := AskedApproved.env h.askedApproved e
@@ -1066,7 +1100,7 @@ theorem Inv.step (h : Inv s) (st : Step P s s') : Inv s' := by
   | env e => exact h.env e
   | stutter _ => exact h
 
-/-! ## Every reachable state satisfies it -/
+/-! ## The invariant over reachable states -/
 
 omit [DecidableEq ι] in
 /-- The first state satisfies the invariant: one open revision, no key used, no collector past its
@@ -1075,7 +1109,7 @@ theorem Inv.init (h : Init P s) : Inv s := by
   obtain ⟨hrevs, hhead, happroved, hstranded, -, -, hmemo, happlied, hpc, -, -, hcredit⟩ := h
   constructor <;>
     grind only [KeysLe, ApprovedWriteOffs, Terminal, KeptOwesNothing, BreachedStranded,
-      StrandedSent, AskedOpen, AskedApproved, ReclaimHead, Holds, HoldsApart, ClaimerKey, MemoSent,
+      ZeroUnused, StrandedSent, AskedOpen, AskedApproved, ReclaimHead, Holds, HoldsApart, ClaimerKey, MemoSent,
       MemoGone, ReverseAfterUnapply, BreachStranded, HeadMemoStands, FreshKeys, MemoOpen, Residual,
       KeptSeen, KeepReady, AppliedPosted, UnsentHeld, PostedHead, WrittenOffHead, NoCreditAfter,
       State.top, Pc.holding, Pc.claiming, Pc.applying, Pc.sent, Pc.asking]
@@ -1084,9 +1118,9 @@ theorem Inv.init (h : Init P s) : Inv s := by
 rule, whether or not a collector watches its episode. -/
 theorem Reachable.inv (h : Reachable P s) : Inv s := by
   obtain ⟨s₀, h₀, hrun⟩ := h
-  induction hrun with
-  | refl => exact Inv.init h₀
-  | tail _ hstep ih => exact ih.step hstep
+  -- `Inv` is an invariant of the step relation (`Inv.step`), so it holds along the run
+  have keeps : Effective.Run.Invariant (Step P) Inv := fun _ _ hinv hstep => hinv.step hstep
+  exact keeps.along hrun (Inv.init h₀)
 
 /-! ## The model's properties
 
@@ -1124,6 +1158,8 @@ theorem Inv.memosAccounted (h : Inv s) (hq : s.top.state ≠ .writingOff) : Memo
   have hp := h.postedHead k
   have hw := h.writtenOffHead
   have hb := h.breachedStranded s.head (Nat.le_refl _)
+  have hz := h.zeroUnused
+  unfold ZeroUnused at hz
   unfold StrandedKey WrittenOffHead State.top at *
   grind only
 
@@ -1186,6 +1222,97 @@ theorem safe (h : Reachable P s) :
   ⟨memosAccounted h, writeOffsRecorded h, writtenOffHeld h, nothingAfterWriteOff h,
     approvedWriteOffs h⟩
 
+/-! ## A witness against vacuity
+
+`safe` speaks of every reachable state, so it says something only if the states it speaks of are
+reached. With one collector, an invoice of 10, and room for every revision, the witness reaches a
+written-off head: the settlement's credit is refused once and a person resolves the dispute, then
+the collector reads, asks, is approved, claims, posts the memo, matches it in full, keeps it, and
+writes the
+obligation off. -/
+
+/-- The witness's parameters: one refusal allowed, room for every revision, no watching. -/
+def witnessParams : Params Unit where
+  invoice := 10
+  credit := 1
+  credit_pos := by decide
+  back := 0
+  maxCrashes := 0
+  maxRefusals := 1
+  maxAttempts := 0
+  room := fun _ => True
+  watch := false
+  canSpawn := fun _ _ => True
+
+/-- The witness's first state: the invoice open and disputed, the collector reading. -/
+def witnessStart : State Unit where
+  revs := fun _ => ⟨.opened, 10, 0, 0⟩
+  head := 0
+  approved := fun _ => False
+  stranded := fun _ => False
+  disputed := true
+  owed := 10
+  memo := fun _ => .none
+  memoAmount := fun _ => 0
+  applied := fun _ => .none
+  matched := fun _ => 0
+  chargedBack := false
+  remitted := false
+  pc := fun _ => .read
+  gone := fun _ => false
+  ep := fun _ => 0
+  asked := fun _ => 0
+  key := fun _ => 0
+  held := fun _ => 0
+  left := fun _ => 0
+  seen := fun _ => 0
+  crashes := 0
+  refusals := 0
+  credit := .pending
+  seenRev := 0
+  seenOwed := 0
+  attempts := 0
+  creditAfterWriteOff := False
+
+theorem witnessStart_init : Init witnessParams witnessStart where
+  revs := rfl
+  head := rfl
+  approved := fun _ h => h
+  stranded := fun _ h => h
+  disputed := rfl
+  owed := rfl
+  memo := fun _ => rfl
+  applied := fun _ => rfl
+  pc := fun _ => Or.inr rfl
+  gone := fun _ => rfl
+  credit := rfl
+  creditAfterWriteOff := fun h => h
+
+/-- **A written-off head is reachable**, with its memo posted and matched in full: `safe`'s
+    `writtenOffHeld` and `memosAccounted` are about states some run reaches. -/
+theorem a_writeOff_is_reachable :
+    ∃ s, Reachable witnessParams s ∧ s.top.state = .writtenOff ∧ s.memo 1 = .posted := by
+  have nostop : ∀ s : State Unit, ¬ Stops witnessParams s () := by
+    intro s h; exact absurd h.1 (by decide)
+  refine ⟨_, ⟨witnessStart, witnessStart_init,
+    ((((((((((Relation.ReflTransGen.single
+      (Step.env (Env.creditCheck (s := witnessStart) rfl (by simp [witnessStart, witnessParams, State.top, State.push]))))
+      |>.tail (Step.env (Env.creditRefused rfl (Or.inr (by decide)))))
+      |>.tail (Step.env (Env.resolveByPerson rfl rfl)))
+      |>.tail (Step.live () rfl (Act.readAsk (by simp [witnessStart, witnessParams, State.top, State.push]) (nostop _) (by simp [witnessStart, witnessParams, State.top, State.push])
+          rfl (by simp [witnessStart, witnessParams, State.top, State.push]))))
+      |>.tail (Step.live () (by simp [witnessStart, witnessParams, State.top, State.push]) (Act.ask (by simp [witnessStart, witnessParams, State.top, State.push]))))
+      |>.tail (Step.live () (by simp [witnessStart, witnessParams, State.top, State.push]) (Act.checkClaim (by simp [witnessStart, witnessParams, State.top, State.push]) (by simp [witnessStart, witnessParams, State.top, State.push]) rfl
+          (by simp [witnessStart, witnessParams, State.top, State.push]))))
+      |>.tail (Step.live () (by simp [witnessStart, witnessParams, State.top, State.push]) (Act.claimLands (by simp [witnessStart, witnessParams, State.top, State.push]) (by simp [witnessStart, witnessParams, State.top, State.push]) trivial)))
+      |>.tail (Step.live () (by simp [witnessStart, witnessParams, State.top, State.push]) (Act.memoPosts (by simp [witnessStart, witnessParams, State.top, State.push]) (by simp [witnessStart, witnessParams, State.top, State.push]))))
+      |>.tail (Step.live () (by simp [witnessStart, witnessParams, State.top, State.push]) (Act.applyMatches (by simp [witnessStart, witnessParams, State.top, State.push]) (by simp [witnessStart, witnessParams, State.top, State.push]) (by simp [witnessStart, witnessParams, State.top, State.push])
+          (by simp [witnessStart, witnessParams, State.top, State.push]))))
+      |>.tail (Step.live () (by simp [witnessStart, witnessParams, State.top, State.push]) (Act.statementKeeps (by simp [witnessStart, witnessParams, State.top, State.push]) (by simp [witnessStart, witnessParams, State.top, State.push])
+          (by simp [witnessStart, witnessParams, State.top, State.push]))))
+      |>.tail (Step.live () (by simp [witnessStart, witnessParams, State.top, State.push]) (Act.keepLands (by simp [witnessStart, witnessParams, State.top, State.push]) (by simp [witnessStart, witnessParams, State.top, State.push]) trivial))⟩,
+    by simp [witnessStart, State.top, State.push], by simp [witnessStart, State.push]⟩
+
 /-! ## Trust check -/
 
 #print axioms Inv.act
@@ -1194,6 +1321,7 @@ theorem safe (h : Reachable P s) :
 #print axioms Inv.step
 #print axioms Inv.init
 #print axioms Reachable.inv
+#print axioms a_writeOff_is_reachable
 #print axioms memosAccounted
 #print axioms writtenOffHeld
 #print axioms writeOffsRecorded

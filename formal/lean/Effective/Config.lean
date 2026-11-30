@@ -17,24 +17,24 @@ the value with its history of layers. Schemas and values are abstract types with
 equality, and `admits` an abstract predicate, so every law below holds whatever the value
 language; the vector program instantiates them at `Sch` and `Val` below.
 
-| law                                  | theorem                                    |
-|--------------------------------------|--------------------------------------------|
-| `both` associates where defined      | `both_assoc`                               |
-| `empty` is `both`'s identity         | `both_empty_left`, `both_empty_right`       |
-| `both` commutes, is idempotent       | `both_comm`, `both_idem`                    |
-| `over` has a right identity          | `over_empty`                                |
-| `over` has no left identity          | `over_no_left_identity`                     |
-| `over` is not associative            | `over_not_assoc` (a witness)                |
-| updates binding disjoint names commute | `over_disjoint_comm`                      |
-| a later update overwrites, and the   | `over_overwrites`                           |
-| history keeps both layers            |                                             |
-| `within` distributes over `both`     | `within_both`                               |
-| the canonical form ignores the order | `canonical_perm`, `canonical_values_only`,  |
-| names were bound in, and schemas     | `canonical_both_comm`                       |
-| and histories                        |                                             |
-| a record's key order never reaches   | `record_perm` (flat records), and           |
-| identity, a list's order does        | `list_order_kept`; nested records, lists    |
-|                                      | and the secret's tag in `ConfigValue.lean`  |
+| law                                    | theorem                                     |
+|----------------------------------------|---------------------------------------------|
+| `both` associates where defined        | `both_assoc`                                |
+| `empty` is `both`'s identity           | `both_empty_left`, `both_empty_right`       |
+| `both` commutes, is idempotent         | `both_comm`, `both_idem`                    |
+| `over` has a right identity            | `over_empty`                                |
+| `over` has no left identity            | `over_no_left_identity`                     |
+| `over` is not associative              | `over_not_assoc` (a witness)                |
+| updates binding disjoint names commute | `over_disjoint_comm`                        |
+| a later update overwrites, and the     | `over_overwrites`                           |
+| history keeps both layers              |                                             |
+| `within` distributes over `both`       | `within_both`                               |
+| the canonical form ignores the order   | `canonical_perm`, `canonical_values_only`,  |
+| names were bound in, and schemas       | `canonical_both_comm`                       |
+| and histories                          |                                             |
+| a record's key order, keys distinct,   | `list_order_kept` here; `sortKeys_perm` and |
+| never reaches identity, a list's       | nested records, lists, and secret tags in   |
+| order does                             | `ConfigValue.lean`                          |
 
 **Definedness.** Python raises; here an operation returns `Option`. Which refusal Python raises
 first can depend on dict order when several names clash at once, so the laws are about
@@ -602,7 +602,7 @@ theorem canonical_both_comm (names : List Path) {a b c d : Config S V}
 /-! ## Finite configs: what the vector program evaluates
 
 A finite config lists its declared names with their entries; `lookupF` reads it as a `Config`.
-`Effective/ConfigRefine.lean` proves that `bothF`, `overF` and `withinF` compute `both`, `over`
+`Effective/ConfigRefine.lean` proves that `bothF`, `overF`, and `withinF` compute `both`, `over`,
 and `within` read that way.
 Each operation evaluates the pointwise `bothAt`/`overAt` the laws above are proved of, over the
 names its parts declare: at any other name both parts are `none`, where `bothAt none none` and
@@ -647,9 +647,19 @@ def failsOf (names : List Path) (f : Path → Except Refusal (Option (Entry S V)
     List (Path × Refusal) :=
   names.filterMap fun q => (errOf (f q)).map (q, ·)
 
-/-- `both` at `p` over any number of parts, joined in part order from nothing. -/
+/-- One part joined into what the parts before it give at `p`. -/
+def stepAt (p : Path) (acc : Except Refusal (Option (Entry S V))) (c : Config S V) :
+    Except Refusal (Option (Entry S V)) :=
+  acc.bind (bothAt · (c p))
+
+/-- `both` over `cs` at `p`, joined in part order from nothing, as Python's variadic `union`. -/
+def foldAt (cs : List (Config S V)) (p : Path) : Except Refusal (Option (Entry S V)) :=
+  cs.foldl (stepAt p) (.ok none)
+
+/-- The entries at `p` joined in part order across finite configs: `foldAt` over their
+    lookups. -/
 def joinF (parts : List (FConfig S V)) (p : Path) : Except Refusal (Option (Entry S V)) :=
-  parts.foldl (fun acc part => acc.bind (bothAt · (lookupF part p))) (.ok none)
+  foldAt (parts.map lookupF) p
 
 /-- `both` over any number of parts, as Python's variadic `union`: each name's entries joined in
     part order, then the prefix check on the result. -/
@@ -704,28 +714,7 @@ def admitsV : Sch → Val → Bool
   | .listInt, .ints _ => true
   | _, _ => false
 
-/-! ## Values: list order kept, record key order not -/
-
-/-- A flat record's canonical form: its fields sorted by key (`json.dumps(sort_keys=True)`). -/
-def canonRecord (kvs : List (String × Int)) : List (String × Int) :=
-  kvs.insertionSort (fun a b => a.1 ≤ b.1)
-
-/-- A record's fields in any order, keys distinct, have one canonical form. -/
-theorem record_perm {r₁ r₂ : List (String × Int)} (h : r₁.Perm r₂)
-    (keys : (r₁.map Prod.fst).Nodup) : canonRecord r₁ = canonRecord r₂ := by
-  have k₂ : (r₂.map Prod.fst).Nodup := (h.map Prod.fst).nodup_iff.1 keys
-  have strict : ∀ {r : List (String × Int)}, (r.map Prod.fst).Nodup →
-      (canonRecord r).Pairwise (fun a b => a.1 < b.1) := by
-    intro r hr
-    have hs := List.pairwise_insertionSort (fun a b : String × Int => a.1 ≤ b.1) r
-    have hn : ((canonRecord r).map Prod.fst).Nodup :=
-      ((List.perm_insertionSort _ r).map Prod.fst).nodup_iff.2 hr
-    have hne : (canonRecord r).Pairwise (fun a b => a.1 ≠ b.1) := List.pairwise_map.1 hn
-    exact (hs.and hne).imp fun ⟨h₁, h₂⟩ => lt_of_le_of_ne h₁ h₂
-  have : Std.Antisymm (fun a b : String × Int => a.1 < b.1) :=
-    ⟨fun a b h₁ h₂ => absurd (h₁.trans h₂) (lt_irrefl _)⟩
-  exact List.Perm.eq_of_pairwise' (strict keys) (strict k₂)
-    ((List.perm_insertionSort _ _).trans (h.trans (List.perm_insertionSort _ _).symm))
+/-! ## List order and record key order -/
 
 /-- A name bound alone has its value as its canonical form. -/
 theorem canonicalF_single (p : Path) (s : S) (v : V) (h : History) :
@@ -739,6 +728,41 @@ theorem list_order_kept (p : Path) (h : History) :
       canonicalF [(p, (⟨.listInt, some ⟨.ints [2, 1], h⟩⟩ : Entry Sch Val))] := by
   rw [canonicalF_single, canonicalF_single]; simp
 
+/-! ## Counterexamples -/
+
+/-- A union in which the later part's value wins: at one name, two parts that bind different
+    values give a different binding in each order. -/
+def lastWins (e₁ e₂ : Entry S V) : Entry S V := ⟨e₁.schema, e₂.bound <|> e₁.bound⟩
+
+theorem lastWins_not_comm : ∃ e₁ e₂ : Entry Unit Nat, lastWins e₁ e₂ ≠ lastWins e₂ e₁ :=
+  ⟨⟨(), some ⟨1, []⟩⟩, ⟨(), some ⟨2, []⟩⟩, by decide⟩
+
+/-- Joining histories by concatenation neither commutes nor is idempotent. -/
+theorem concatenated_histories : ∃ x y : History, x ++ y ≠ y ++ x ∧ x ++ x ≠ x :=
+  ⟨["L"], ["M"], by decide, by decide⟩
+
+/-- Sorting the layers of every join is not idempotent: a chain of two layers loses its order when
+    joined with itself. `hmerge` keeps two equal histories as they are. -/
+theorem sorted_histories : ∃ x : History, canonSet (x ++ x) ≠ x :=
+  ⟨["z", "a"], by decide⟩
+
+/-- Checking the parts for prefix collisions and not the result admits a config with one: each of
+    two parts is well-formed and their union declares `x` and `x.y`. -/
+theorem parts_wellformed_union_not : ∃ a b d : Config Unit Nat, WF a ∧ WF b ∧
+    (∀ p, bothD (a p) (b p) = some (d p)) ∧ ¬ WF d := by
+  refine ⟨fun p => if p = ["x"] then some ⟨(), none⟩ else none,
+    fun p => if p = ["x", "y"] then some ⟨(), none⟩ else none,
+    fun p => if p = ["x"] ∨ p = ["x", "y"] then some ⟨(), none⟩ else none, ?_, ?_, ?_, ?_⟩
+  · intro p q hp hq _; simp_all
+  · intro p q hp hq _; simp_all
+  · intro p
+    by_cases h₁ : p = ["x"]
+    · subst h₁; simp [bothD, bothAt, Except.toOption]
+    · by_cases h₂ : p = ["x", "y"] <;> simp [bothD, bothAt, Except.toOption, h₁, h₂]
+  · intro w
+    have := w ["x"] ["x", "y"] (by simp) (by simp) ⟨["y"], rfl⟩
+    simp at this
+
 #print axioms both_assoc
 #print axioms both_comm
 #print axioms both_idem
@@ -751,6 +775,9 @@ theorem list_order_kept (p : Path) (h : History) :
 #print axioms over_not_assoc
 #print axioms within_both
 #print axioms canonical_perm
-#print axioms record_perm
+#print axioms lastWins_not_comm
+#print axioms concatenated_histories
+#print axioms sorted_histories
+#print axioms parts_wellformed_union_not
 
 end Effective.Config

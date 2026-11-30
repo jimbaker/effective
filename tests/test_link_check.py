@@ -79,6 +79,7 @@ def corpus(tmp_path, monkeypatch):
         if track:
             git("add", "-f", "--", rel)
         lc._tracked.cache_clear()
+        lc._declarations.cache_clear()
         return p
 
     return write
@@ -353,7 +354,9 @@ def test_the_maintained_layer_is_scanned():
     rels = {p.relative_to(lc.REPO).as_posix() for p in lc.sources()}
     assert "docs/effective-101.md" in rels
     assert "docs/README.md" in rels
-    assert all(p.startswith(("wiki/", "docs/")) or "/" not in p for p in rels), (
+    assert "formal/README.md" in rels
+    assert "formal/correspondence/revocation.md" in rels, "every formal page, not its READMEs only"
+    assert all(p.startswith(("wiki/", "docs/", "formal/")) or "/" not in p for p in rels), (
         "only the maintained layer is ours to grade"
     )
 
@@ -412,3 +415,103 @@ def test_headings_deeper_than_three_hashes_are_seen(corpus):
     # a major-numbered `####` heading, pinned on its own rather than jointly with the half above
     corpus("docs/thing.md", "## 1. One\n\n#### 9. Deep\n\nSee §9 here.\n")
     assert lc.scan() == []
+
+
+# --- formal symbols ---------------------------------------------------------
+
+STEP_LEAN = """namespace Effective.Step
+/-- `step_deterministic` was this theorem's old name. -/
+inductive Step : Nat → Prop where
+  | replay : Step 0
+theorem step_unique (h : Step 0) : True := by
+  cases h with
+  | replay => trivial
+end Effective.Step
+"""
+
+STEP_INDEX = """Effective.Step Effective.Step.Step
+Effective.Step Effective.Step.Step.replay
+Effective.Step Effective.Step.step_unique
+"""
+
+MODEL_QNT = """module m {
+  /* renamed capHolds:
+  val capHeld = true
+  */
+  val capHolds = true
+}
+"""
+
+# what scripts/quint_index.py writes for a model declaring these, a record field included
+MODEL_INDEX = """m.qnt Busy
+m.qnt Idle
+m.qnt capHolds
+m.qnt crash
+m.qnt takeBack
+"""
+
+
+@pytest.fixture
+def formal(corpus):
+    """A corpus holding one Lean file and one Quint model, each with the index its tool writes."""
+    corpus("formal/lean/Effective/Step.lean", STEP_LEAN)
+    corpus("formal/lean/declarations.txt", STEP_INDEX)
+    corpus("formal/quint/m.qnt", MODEL_QNT)
+    corpus("formal/quint/declarations.txt", MODEL_INDEX)
+    return corpus
+
+
+@pytest.mark.parametrize(
+    ("citation", "dangling"),
+    [
+        ("`formal/lean/Effective/Step.lean`: `Step`, `step_unique`.", set()),
+        ("`Step.lean`'s `step_unique` holds.", set()),
+        ("`Effective/Step.lean`: `Step.replay`, `replay`, `Effective.Step.step_unique`.", set()),
+        ("`Step.lean`: `Step`. Then Python's `union` binds nothing.", set()),
+        ("`Step.lean`: `Step` (Python's `union`), `cases h <;> simp`.", set()),
+        ("`m.qnt`: `capHolds`, `crash`, `takeBack`, `Idle`, `Busy`.", set()),
+        ("`Step.lean`: `step_uniqe`.", {"Step.lean:step_uniqe"}),
+        (
+            "`Step.lean`'s `step_deterministic`, named in a docstring only.",
+            {"Step.lean:step_deterministic"},
+        ),
+        ("`Step.lean`: `Misspelled.step_unique`.", {"Step.lean:Misspelled.step_unique"}),
+        ("`Step.lean`: `unique`.", {"Step.lean:unique"}),
+        ("`m.qnt`: `capHeld`, named in a comment only.", {"m.qnt:capHeld"}),
+        ("`Step.lean`: `Step` (see `m.qnt`), `step_uniqe`.", {"Step.lean:step_uniqe"}),
+        ("`Step.lean`: `Step` (Python's `union`, see `m.qnt`), `step_unique`.", set()),
+        ("`Step.lean`: `Step`. `step_uniqe` is after the sentence.", set()),
+        ("`Step.lean`: `Step`, then `m.qnt`: `step_unique`.", {"m.qnt:step_unique"}),
+        ("`Nope.lean`: `Step`.", {"Nope.lean:Step"}),
+    ],
+)
+def test_a_cited_formal_name_resolves_in_its_cited_file(formal, citation, dangling):
+    formal("formal/README.md", citation + "\n")
+    assert {v.path for v in lc.scan() if v.kind is lc.Kind.SYMBOL} == dangling
+
+
+def test_a_lean_name_resolves_against_the_index_not_the_source(formal):
+    """A proof case (`| replay =>`) and a docstring both read like declarations in the source;
+    the index Lean wrote holds only what Lean declared."""
+    formal("formal/lean/declarations.txt", "Effective.Step Effective.Step.step_unique\n")
+    formal("formal/README.md", "`Step.lean`: `replay`.\n")
+    assert paths(lc.scan()) == {"Step.lean:replay"}
+
+
+def test_a_list_ends_with_its_paragraph(formal):
+    formal("formal/README.md", "`Step.lean`: `Step`,\n\nlater `step_deterministic`\n")
+    assert lc.scan() == []
+
+
+def test_the_code_is_read_for_formal_names(formal):
+    formal("src/effective/m.py", '"""Needs `Step.lean`\'s `step_deterministic`."""\n')
+    assert {(v.source, v.path) for v in lc.scan()} == {
+        ("src/effective/m.py", "Step.lean:step_deterministic")
+    }
+
+
+def test_the_sketches_bind_names():
+    """The live gate passes only if the formal pages' citations are read at all."""
+    formal = lc.REPO / "formal"
+    pages = "\n".join(p.read_text() for p in lc.sources() if p.is_relative_to(formal))
+    assert next(lc.symbol_citations(pages), None) is not None

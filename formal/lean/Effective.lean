@@ -1,4 +1,8 @@
 -- The Effective formal-semantics library.
+import Effective.Core.Tape
+import Effective.Core.Run
+import Effective.Core.Fold
+import Effective.Core.Code
 import Effective.Keys
 import Effective.Scopes
 import Effective.Step
@@ -6,6 +10,7 @@ import Effective.Ledger
 import Effective.Budget
 import Effective.EnforceMeasured
 import Effective.Decide
+import Effective.Choice
 import Effective.Govern
 import Effective.Retry
 import Effective.Config

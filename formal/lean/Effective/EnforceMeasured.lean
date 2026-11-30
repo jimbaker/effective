@@ -1,55 +1,49 @@
 import Mathlib.Data.Nat.Basic
 
 /-!
-# Effective — the measured trip transition `enforce_measured`, formalized once
+# Effective: the measured trip transition `enforce_measured`
 
-The question this file answers: the measured-spend trip (`effective/budget.py::enforce_measured`,
-mirrored by `DurableHandler._enforce_measured`) classifies a run at a metered `AskLLM` into exactly
-one of three outcomes — **Cleared / Parked / Refused** — consulting a sequence of grants keyed by a
-*trip index*. The transition is formalized **once**, here, and every Python interpreter of it is
-held to the same machine-derived rows, so no interpreter re-opens the model/impl gap on its own.
+The measured trip (`effective/budget.py::enforce_measured`) classifies a run at a metered model
+call as **cleared**, **parked**, or **refused**. It reads the run's ceiling, its spend, what
+earlier trips granted, and the answers delivered to this one. `trip_at` (`effective/fork.py`) and
+`DurableHandler._enforce_measured` both call it, and the conformance test holds each to the rows
+this model emits.
 
-Scope split: this file owns the *pure-axis* facts of the **sequential** trip — it
-is a partial function of `(limit, meter, on_exhaust, grants)`, `on_exhaust="fail"` refuses **before**
-consulting grants, the awaited grant's trip index is a deterministic
-function of the inputs (so the durable park name `budget-grant:{run_id}:{trip}` re-derives on replay),
-and a positive grant advances the trip deterministically. The *concurrent* accrual under `gather` is a
-separate concern already proved confluent in `Budget.lean` (`operational_run_eq_executedB`). A branch
-checks its own spend against its share, which is fixed when the gather begins, so its refusals are
-the trip's on its own calls, with no interleaving to enumerate here; the gather's bound is below.
+The trip is sequential: a partial function of its inputs, total by recursion on the answers.
+`on_exhaust="fail"` refuses before it consults an answer. The trip it parks at is a function of
+the inputs, so the park's name, `budget-grant:{run_id},{trip}`, is the same on a replay. Accrual
+under `gather` is `Budget.lean`'s; a branch checks its own spend against a share fixed when the
+gather begins, and the gather's bound is below.
 
-Money is modeled as `ℕ` in abstract units (the Python uses dollars; the semantics are threshold +
-order, so `ℕ` suffices and keeps every check `decide`-able). The unit maps to the Python conformance
-vectors by a fixed scale — see `Effective/enforce_vectors.json` and the conformance test that consumes
-it. `(A-money)`: the reals→ℕ abstraction is *sampled* (the exported vectors are run
-against the live float `enforce_measured`), not proved in Lean — a determinism-only, value-axis
-boundary that gets no Lean node (the skill's tier rule).
+Money is a natural number of units (`A-money`). The Python's is floating point, and the vectors
+sample the correspondence at a fixed scale; no proof covers it. The code clears a spend by the
+test the model does, `meter < ceiling`, and treats a spend that is not finite, which the model has
+none of, as at its ceiling.
 -/
 
 namespace Effective.EnforceMeasured
 
-/-- A delivered grant: `stop` (refuse), or `add n` more units (`n = 0` is a zero grant — also a
-    refusal, matching `grant.stop or grant.add_dollars <= 0.0`). -/
+/-- What answers a park: `stop`, `add n` more units (`add 0` is a zero grant, which refuses as
+    `stop` does), or `other`, a value that is no grant. The durable handler decodes an answer as
+    a `Grant` before the trip reads it, so there `other` is a decoding error; `trip_at` hands the
+    trip the value as it is. -/
 inductive Grant
   | stop
   | add (n : ℕ)
+  | other
   deriving DecidableEq, Repr
 
-/-- The trip classification — one constructor per outcome, the closed variant set a `match` must
-    exhaust. `parked` carries the *trip index*; the durable park name is `budget-grant:{run_id}:{trip}`,
-    so this index IS the park's identity (run_id fixed per run). -/
+/-- The trip's outcome. `parked` carries the trip the park's name ends in. -/
 inductive Outcome
   | cleared (granted trips : ℕ)
   | parked (trip : ℕ)
   | refused (spent ceiling : ℕ)
   deriving DecidableEq, Repr
 
-/-- The measured trip as ONE total function, structurally recursive on the grant list
-    (so totality is by definition: the loop cannot diverge). Mirrors `enforce_measured`:
-    while spend is at/over `limit + granted`, **fail first** (`on_exhaust="fail"`), else consult the
-    grant for the current trip — absent ⇒ `parked`, `stop`/zero ⇒ `refused`, positive ⇒ refill and
-    re-check with the trip advanced. `granted`/`trips` thread the accrual; the top-level entry seeds
-    them at 0. -/
+/-- `_trip`, from `granted` units and `trips` trips so far, with `gs` the answers to the trips
+    from `trips` on. While the spend has reached `limit + granted`: refuse under `fail`; park
+    where no answer is delivered; refuse at a `stop`, a zero grant, or no grant; and otherwise
+    add the grant and read the next trip's answer. -/
 def enforce (limit meter : ℕ) (fail : Bool) : ℕ → ℕ → List Grant → Outcome
   | granted, trips, gs =>
     if meter < limit + granted then Outcome.cleared granted trips
@@ -58,74 +52,172 @@ def enforce (limit meter : ℕ) (fail : Bool) : ℕ → ℕ → List Grant → O
       | true, _ => Outcome.refused meter (limit + granted)
       | false, [] => Outcome.parked trips
       | false, Grant.stop :: _ => Outcome.refused meter (limit + granted)
+      | false, Grant.other :: _ => Outcome.refused meter (limit + granted)
       | false, Grant.add 0 :: _ => Outcome.refused meter (limit + granted)
       | false, Grant.add (n + 1) :: rest =>
         enforce limit meter fail (granted + (n + 1)) (trips + 1) rest
 
-/-- The trip from a clean start (`granted = 0`, `trips = 0`) — the interpreter's entry point. -/
-def enforceMeasured (limit meter : ℕ) (fail : Bool) (gs : List Grant) : Outcome :=
-  enforce limit meter fail 0 0 gs
+/-- `enforce_measured`: the trip where the budget has an overall ceiling, and cleared as it
+    stands where it has none. -/
+def enforceMeasured (limit : Option ℕ) (meter : ℕ) (fail : Bool) (granted trips : ℕ)
+    (gs : List Grant) : Outcome :=
+  match limit with
+  | none => Outcome.cleared granted trips
+  | some l => enforce l meter fail granted trips gs
 
-/-! ## Theorems — the facts every interpreter of the trip must satisfy -/
+/-! ## Trip theorems -/
 
-/-- **Under the ceiling clears immediately** — no trip, no grant consulted (`granted = trips = 0`).
-    The `if` guard fires before any grant is read. -/
-theorem under_ceiling_clears (limit meter : ℕ) (fail : Bool) (gs : List Grant)
-    (h : meter < limit) : enforceMeasured limit meter fail gs = Outcome.cleared 0 0 := by
-  unfold enforceMeasured enforce
-  split
-  · rfl
-  · omega  -- the else branch needs ¬ meter < limit + 0, contradicting h
+variable (limit meter granted trips : ℕ)
 
-/-- **fail-first.** With `on_exhaust="fail"`, an over-ceiling run refuses
-    at the ceiling **before** consulting any grant — the outcome is `refused meter limit`, whatever
-    the grants are. The fail arm is unconditional; `enforceBad` below models consulting grants first. -/
-theorem fail_refuses_before_grants (limit meter : ℕ) (gs : List Grant)
-    (h : limit ≤ meter) : enforceMeasured limit meter true gs = Outcome.refused meter limit := by
-  have hlt : ¬ meter < limit := by omega
-  simp [enforceMeasured, enforce, hlt]
+/-- A spend under the ceiling clears and consults no answer. -/
+theorem under_ceiling_clears (fail : Bool) (gs : List Grant) (h : meter < limit + granted) :
+    enforce limit meter fail granted trips gs = Outcome.cleared granted trips := by
+  unfold enforce; simp [h]
 
-/-- **The base park.** Over the ceiling, park-mode, no grant delivered ⇒ `parked 0`: the run awaits
-    `budget-grant:{run_id}:0`, the deterministic first-trip name. -/
-theorem park_when_no_grant (limit meter : ℕ)
-    (h : limit ≤ meter) : enforceMeasured limit meter false [] = Outcome.parked 0 := by
-  have hlt : ¬ meter < limit := by omega
-  simp [enforceMeasured, enforce, hlt]
+/-- With no overall ceiling, every spend clears. -/
+theorem no_ceiling_clears (fail : Bool) (gs : List Grant) :
+    enforceMeasured none meter fail granted trips gs = Outcome.cleared granted trips := rfl
 
-/-- **A stop grant refuses.** Over the ceiling, park-mode, the delivered grant is `stop` ⇒ refused
-    (a `stop`/zero grant would only re-trip forever, so it is a refusal, not a re-park). -/
-theorem stop_refuses (limit meter : ℕ) (rest : List Grant)
-    (h : limit ≤ meter) :
-    enforceMeasured limit meter false (Grant.stop :: rest) = Outcome.refused meter limit := by
-  have hlt : ¬ meter < limit := by omega
-  simp [enforceMeasured, enforce, hlt]
+/-- Under `on_exhaust="fail"`, a spend at the ceiling refuses whatever answers are delivered.
+    `enforceBad` below consults them first. -/
+theorem fail_refuses_before_grants (gs : List Grant) (h : limit + granted ≤ meter) :
+    enforce limit meter true granted trips gs = Outcome.refused meter (limit + granted) := by
+  unfold enforce; simp [Nat.not_lt.2 h]
 
-/-- **A zero grant refuses** (`add 0` = `add_dollars <= 0.0`). -/
-theorem zero_grant_refuses (limit meter : ℕ) (rest : List Grant)
-    (h : limit ≤ meter) :
-    enforceMeasured limit meter false (Grant.add 0 :: rest) = Outcome.refused meter limit := by
-  have hlt : ¬ meter < limit := by omega
-  simp [enforceMeasured, enforce, hlt]
+/-- A spend at the ceiling with no answer parks at the current trip. -/
+theorem park_when_no_grant (h : limit + granted ≤ meter) :
+    enforce limit meter false granted trips [] = Outcome.parked trips := by
+  unfold enforce; simp [Nat.not_lt.2 h]
 
-/-- **A positive grant advances the trip deterministically** (grant order / placement). Over the
-    ceiling with a positive grant `add (n+1)` at trip `t`, the transition refills by `n+1` and
-    re-checks at trip `t+1` on the remaining grants — so the trip index is a deterministic function
-    of the consumed positive-grant prefix, which is what makes each awaited grant name
-    `budget-grant:{run_id}:{t}` re-derive on replay. -/
-theorem positive_grant_advances (limit meter granted trip n : ℕ) (rest : List Grant)
-    (h : ¬ meter < limit + granted) :
-    enforce limit meter false granted trip (Grant.add (n + 1) :: rest)
-      = enforce limit meter false (granted + (n + 1)) (trip + 1) rest := by
-  simp [enforce, h]
+/-- An answer that adds nothing: `stop`, a zero grant, or no grant. -/
+def Grant.addsNothing : Grant → Bool
+  | .add (_ + 1) => false
+  | _ => true
 
-/-! ## The RUN-level overshoot bound
+/-- An answer that adds nothing refuses: to park again would ask the same question forever. -/
+theorem refuses_at_an_answer_that_adds_nothing (g : Grant) (rest : List Grant)
+    (hg : g.addsNothing = true) (h : limit + granted ≤ meter) :
+    enforce limit meter false granted trips (g :: rest)
+      = Outcome.refused meter (limit + granted) := by
+  unfold enforce
+  match g with
+  | .stop => simp [Nat.not_lt.2 h]
+  | .other => simp [Nat.not_lt.2 h]
+  | .add 0 => simp [Nat.not_lt.2 h]
+  | .add (n + 1) => simp [Grant.addsNothing] at hg
 
-Everything above is one trip. The property an operator cares about is about the whole run:
-*how far past the ceiling can spend get?* A pytest pin samples it; this section proves it.
+/-- A positive grant raises the ceiling and reads the next trip's answer. -/
+theorem positive_grant_advances (n : ℕ) (rest : List Grant) (h : limit + granted ≤ meter) :
+    enforce limit meter false granted trips (Grant.add (n + 1) :: rest)
+      = enforce limit meter false (granted + (n + 1)) (trips + 1) rest := by
+  rw [enforce]; simp [Nat.not_lt.2 h]
 
-The model: a run is a list of call costs, each admitted only while spend is strictly under the
-ceiling (that IS the trip's `meter < limit + granted` guard), and the run stops at the first call
-the guard rejects. Spend can overshoot by *one* call, and only by as much as that call cost:
+/-- The units a list of answers adds. -/
+def total : List Grant → ℕ
+  | [] => 0
+  | .add n :: gs => n + total gs
+  | _ :: gs => total gs
+
+/-- **A cleared trip.** The spend is under the raised ceiling, and what the trip granted is the
+    sum of the answers it consumed, so granted and undelivered units together are unchanged. -/
+theorem cleared_grants_what_it_consumed (fail : Bool) (gs : List Grant) :
+    ∀ {granted trips granted' trips' : ℕ},
+      enforce limit meter fail granted trips gs = Outcome.cleared granted' trips' →
+      meter < limit + granted' ∧ trips ≤ trips' ∧
+        granted' + total (gs.drop (trips' - trips)) = granted + total gs := by
+  induction gs with
+  | nil =>
+    intro granted trips granted' trips' h
+    unfold enforce at h
+    split at h
+    · cases h; simp_all
+    · cases fail <;> simp at h
+  | cons g gs ih =>
+    intro granted trips granted' trips' h
+    unfold enforce at h
+    split at h
+    · cases h; simp_all
+    · match fail, g with
+      | true, _ => simp at h
+      | false, .stop => simp at h
+      | false, .other => simp at h
+      | false, .add 0 => simp at h
+      | false, .add (n + 1) =>
+        obtain ⟨hlt, hle, hsum⟩ := ih h
+        refine ⟨hlt, by omega, ?_⟩
+        have : trips' - trips = (trips' - (trips + 1)) + 1 := by omega
+        rw [this, List.drop_succ_cons, hsum, total]
+        omega
+
+/-- **Later answers change no cleared trip.** A trip that clears on the answers delivered so far
+    clears alike once more are delivered, so a replay over every delivered answer admits the calls
+    the run admitted. -/
+theorem enforce_more_answers (fail : Bool) (gs more : List Grant) :
+    ∀ {granted trips granted' trips' : ℕ},
+      enforce limit meter fail granted trips gs = Outcome.cleared granted' trips' →
+      enforce limit meter fail granted trips (gs ++ more) = Outcome.cleared granted' trips' := by
+  induction gs with
+  | nil =>
+    intro granted trips granted' trips' h
+    unfold enforce at h
+    split at h
+    · rename_i hlt; cases h; exact under_ceiling_clears _ _ _ _ _ _ hlt
+    · cases fail <;> simp at h
+  | cons g gs ih =>
+    intro granted trips granted' trips' h
+    unfold enforce at h
+    split at h
+    · rename_i hlt; cases h; exact under_ceiling_clears _ _ _ _ _ _ hlt
+    · rename_i over
+      match fail, g with
+      | true, _ => simp at h
+      | false, .stop => simp at h
+      | false, .other => simp at h
+      | false, .add 0 => simp at h
+      | false, .add (n + 1) =>
+        rw [List.cons_append, positive_grant_advances _ _ _ _ _ _ (by omega)]
+        exact ih h
+
+/-- **A trip resumes.** Once a trip has cleared, checking a larger spend from what it carried,
+    against the answers it did not consume, is the same as checking that spend from the start
+    against every answer. -/
+theorem enforce_resumes {meter' : ℕ} (hm : meter ≤ meter') (fail : Bool) (gs : List Grant) :
+    ∀ {granted trips granted' trips' : ℕ},
+      enforce limit meter fail granted trips gs = Outcome.cleared granted' trips' →
+      enforce limit meter' fail granted trips gs
+        = enforce limit meter' fail granted' trips' (gs.drop (trips' - trips)) := by
+  induction gs with
+  | nil =>
+    intro granted trips granted' trips' h
+    unfold enforce at h
+    split at h
+    · cases h; simp
+    · cases fail <;> simp at h
+  | cons g gs ih =>
+    intro granted trips granted' trips' h
+    have h₀ := h
+    unfold enforce at h
+    split at h
+    · cases h; simp
+    · rename_i over
+      match fail, g with
+      | true, _ => simp at h
+      | false, .stop => simp at h
+      | false, .other => simp at h
+      | false, .add 0 => simp at h
+      | false, .add (n + 1) =>
+        have hle := (cleared_grants_what_it_consumed limit meter false gs h).2.1
+        have hd : trips' - trips = (trips' - (trips + 1)) + 1 := by omega
+        rw [hd, List.drop_succ_cons, ← ih h,
+          positive_grant_advances _ _ _ _ _ _ (by omega)]
+
+/-! ## The run-level overshoot bound
+
+The preceding theorems describe one trip. This section bounds the spend of a whole run, which a
+pytest test samples. A run is a list of call costs. `runSpend` admits each while the spend is under
+a fixed ceiling, as a branch does under its share; `tripRun` admits each by the trip, whose grants
+raise the ceiling as they are consumed. Either stops at the first call it does not admit. The spend
+can overshoot by *one* call, and only by as much as that call cost:
 
     spend ≤ ceiling + c_max        with `ceiling := limit + Σ grants`
 
@@ -159,16 +251,50 @@ theorem run_overshoot_bound (ceiling cmax : ℕ) :
         (fun x hx => hc x (List.mem_cons_of_mem _ hx))
     · exact h
 
-/-- The bound as an operator states it: a run that starts at zero spend, under a ceiling of
-    `limit + granted`, ends at most one worst-case call past that ceiling. -/
-theorem run_bounded_by_limit_grants_and_one_call (limit granted cmax : ℕ) (costs : List ℕ)
-    (hc : ∀ c ∈ costs, c ≤ cmax) :
-    runSpend (limit + granted) 0 costs ≤ limit + granted + cmax :=
-  run_overshoot_bound (limit + granted) cmax 0 costs (Nat.zero_le _) hc
+/-- A run under the trip itself: each call is made once the trip clears, the trip's accrual and the
+    answers it did not consume carry to the next, and the run stops where the trip does not
+    clear. -/
+def tripRun (limit : ℕ) (fail : Bool) : ℕ → ℕ → ℕ → List Grant → List ℕ → ℕ
+  | spent, _, _, _, [] => spent
+  | spent, granted, trips, gs, c :: cs =>
+    match enforce limit spent fail granted trips gs with
+    | .cleared granted' trips' =>
+      tripRun limit fail (spent + c) granted' trips' (gs.drop (trips' - trips)) cs
+    | _ => spent
 
-/-- **The bound is tight** — the overshoot really can reach a full `cmax`, so the `+ cmax` is not
-    slack that a sharper proof could remove. One call of cost `cmax` admitted at `ceiling - 1`. -/
-theorem run_overshoot_is_tight : runSpend 3 2 [5] = 7 := by decide
+theorem tripRun_bound (limit cmax : ℕ) (fail : Bool) :
+    ∀ (costs : List ℕ) (spent granted trips : ℕ) (gs : List Grant),
+      spent ≤ limit + (granted + total gs) + cmax → (∀ c ∈ costs, c ≤ cmax) →
+      tripRun limit fail spent granted trips gs costs ≤ limit + (granted + total gs) + cmax
+  | [], spent, granted, trips, gs, h, _ => by simpa [tripRun] using h
+  | c :: cs, spent, granted, trips, gs, h, hc => by
+    rw [tripRun]
+    split
+    · rename_i granted' trips' hcl
+      obtain ⟨hlt, -, hsum⟩ := cleared_grants_what_it_consumed limit spent fail gs hcl
+      have hcm : c ≤ cmax := hc c (List.mem_cons_self ..)
+      rw [← hsum]
+      exact tripRun_bound limit cmax fail cs _ _ _ _ (by omega)
+        (fun x hx => hc x (List.mem_cons_of_mem _ hx))
+    · exact h
+
+/-- The bound as an operator states it: a run from zero spend, over a fixed list of answers, ends at
+    most one worst-case call past its limit and what those answers grant. -/
+theorem run_bounded_by_limit_grants_and_one_call (limit cmax : ℕ) (fail : Bool)
+    (gs : List Grant) (costs : List ℕ) (hc : ∀ c ∈ costs, c ≤ cmax) :
+    tripRun limit fail 0 0 0 gs costs ≤ limit + total gs + cmax := by
+  simpa using tripRun_bound limit cmax fail costs 0 0 0 gs (Nat.zero_le _) hc
+
+/-- **The bound is tight to one unit.** For every positive ceiling and every call cost, a run at
+    `ceiling - 1` is admitted one more call of cost `cmax` and ends at `(ceiling - 1) + cmax`, one
+    unit below the bound. The strict gate keeps that unit. -/
+theorem run_overshoot_is_tight (ceiling cmax : ℕ) (h : 0 < ceiling) :
+    runSpend ceiling (ceiling - 1) [cmax] = ceiling - 1 + cmax := by
+  have hlt : ceiling - 1 < ceiling := by omega
+  simp [runSpend, hlt]
+
+/-- The instance the bound was first checked on: a ceiling of 3, a spend of 2, a call of 5. -/
+example : runSpend 3 2 [5] = 7 := run_overshoot_is_tight 3 5 (by decide)
 
 /-! ## A gather's shares
 
@@ -204,96 +330,117 @@ theorem gather_within_room_and_one_call_per_branch (room s cmax : ℕ) (branches
   rw [Nat.mul_add] at h
   exact Nat.le_trans h (Nat.add_le_add_right hs _)
 
-/-! ## Teeth (rung-1): a buggy variant that drifts, caught by `decide` -/
+/-! ## Counterexamples -/
 
-/-- A grants-first divergence, modeled: consult grants FIRST and drop the fail-first check;
-    a positive grant is consumed regardless of `on_exhaust`, so a fail-mode run that should have
-    refused at the ceiling instead spends the grant. NOTE: `fail` is threaded but deliberately
-    **never consulted** by the `match` below — that omission IS the bug being modeled. -/
-def enforceBad (limit meter : ℕ) (fail : Bool) : ℕ → ℕ → List Grant → Outcome
-  | granted, trips, gs =>
-    if meter < limit + granted then Outcome.cleared granted trips
-    else
-      match gs with
-      | [] => Outcome.parked trips
-      | Grant.stop :: _ => Outcome.refused meter (limit + granted)
-      | Grant.add 0 :: _ => Outcome.refused meter (limit + granted)
-      | Grant.add (n + 1) :: rest =>
-        enforceBad limit meter fail (granted + (n + 1)) (trips + 1) rest
+/-- A trip that consults answers first and never `fail`, so a fail-mode run spends a grant where
+    it should refuse. -/
+def enforceBad (limit meter granted trips : ℕ) (gs : List Grant) : Outcome :=
+  enforce limit meter false granted trips gs
 
-def enforceBadMeasured (limit meter : ℕ) (fail : Bool) (gs : List Grant) : Outcome :=
-  enforceBad limit meter fail 0 0 gs
-
-/-- **The buggy variant diverges** — `decide`-checked, axiom-free. With `fail=true`, over the ceiling,
-    and a positive grant delivered, the correct transition refuses at the ceiling (fail-first) while
-    the buggy one would consume the grant. The witness makes the two return different outcomes. -/
+/-- Consulting answers first decides differently: a fail-mode run at its ceiling with a grant
+    delivered refuses, where `enforceBad` clears. -/
 theorem enforceBad_diverges :
     ∃ (limit meter : ℕ) (gs : List Grant),
-      enforceMeasured limit meter true gs ≠ enforceBadMeasured limit meter true gs := by
-  refine ⟨3, 3, [Grant.add 5], ?_⟩
-  decide
+      enforce limit meter true 0 0 gs ≠ enforceBad limit meter 0 0 gs :=
+  ⟨3, 3, [Grant.add 5], by decide⟩
 
-/-! ## Conformance vectors — the machine-derived rows every interpreter is held to
+/-- A driver that carries what its trips granted and not how many there were reads the first
+    answer again at its next trip, and counts it twice: a run under a limit of 3 that a grant of 5
+    cleared at 4 parks at trip 1 once it has spent 9, where this driver clears. -/
+theorem restart_counts_a_grant_twice :
+    ∃ (limit meter meter' : ℕ) (gs : List Grant) (granted' trips' : ℕ),
+      enforce limit meter false 0 0 gs = Outcome.cleared granted' trips' ∧
+        enforce limit meter' false granted' trips' (gs.drop trips') = Outcome.parked 1 ∧
+        enforce limit meter' false granted' 0 gs = Outcome.cleared 10 1 :=
+  ⟨3, 4, 9, [Grant.add 5], 5, 1, by decide, by decide, by decide⟩
 
-Each row is `(limit, meter, fail, grants) ↦ outcome`, verified against the model by `decide`
-(so the table cannot drift from the transition it documents). `Effective/enforce_vectors.json` is
-the same table emitted for the Python conformance test (`tests/test_enforce_measured_conformance.py`),
-which runs the LIVE `enforce_measured` against these rows — the reference made executable (A4/A5). -/
+/-- A trip that takes an answer that is no grant for an undelivered one parks at a name already
+    answered, where the trip refuses. -/
+theorem a_non_grant_answers_the_park :
+    enforce 3 3 false 0 0 [Grant.other] ≠ enforce 3 3 false 0 0 [] := by decide
 
-/-- Inputs to one conformance row. -/
+/-! ## Conformance vectors
+
+Each row is `(limit, meter, fail, granted, trips, grants) ↦ outcome`, checked against the model by
+`decide`. `formal/enforce_vectors.json` is the table the Python conformance test
+(`tests/test_enforce_measured_conformance.py`) runs through the trip's two drivers. -/
+
+/-- Inputs to one conformance row. `grants` answers the trips from `trips` on. -/
 structure Vec where
-  limit : ℕ
+  limit : Option ℕ
   meter : ℕ
   fail : Bool
   grants : List Grant
+  granted : ℕ := 0
+  trips : ℕ := 0
   deriving Repr
 
-/-- The canonical rows: one per decision-table arm, plus the adversarial/boundary cases. -/
+/-- The canonical rows: one per decision-table arm, plus the adversarial and boundary cases. -/
 def conformanceVectors : List (Vec × Outcome) :=
   [ -- under the ceiling: cleared with no trip
-    (⟨3, 2, false, []⟩, Outcome.cleared 0 0),
-    (⟨3, 2, true, []⟩, Outcome.cleared 0 0),
-    -- at the ceiling, park-mode, no grant: the base park (trip 0)
-    (⟨3, 3, false, []⟩, Outcome.parked 0),
-    -- over the ceiling, park-mode, no grant: still parks at trip 0
-    (⟨3, 5, false, []⟩, Outcome.parked 0),
+    (⟨some 3, 2, false, [], 0, 0⟩, .cleared 0 0),
+    (⟨some 3, 2, true, [], 0, 0⟩, .cleared 0 0),
+    -- under the ceiling, a delivered answer is not consulted
+    (⟨some 3, 2, false, [.stop], 0, 0⟩, .cleared 0 0),
+    -- no overall ceiling: cleared as it stands, whatever was spent
+    (⟨none, 9, false, [], 0, 0⟩, .cleared 0 0),
+    (⟨none, 9, true, [], 0, 0⟩, .cleared 0 0),
+    (⟨none, 9, false, [.add 1], 4, 2⟩, .cleared 4 2),
+    -- at and over the ceiling, park-mode, no grant: parks at trip 0
+    (⟨some 3, 3, false, [], 0, 0⟩, .parked 0),
+    (⟨some 3, 5, false, [], 0, 0⟩, .parked 0),
     -- fail-first: refuses at the ceiling before consulting grants
-    (⟨3, 3, true, [Grant.add 5]⟩, Outcome.refused 3 3),
-    (⟨3, 5, true, []⟩, Outcome.refused 5 3),
-    -- stop / zero grants refuse
-    (⟨3, 3, false, [Grant.stop]⟩, Outcome.refused 3 3),
-    (⟨3, 3, false, [Grant.add 0]⟩, Outcome.refused 3 3),
+    (⟨some 3, 3, true, [.add 5], 0, 0⟩, .refused 3 3),
+    (⟨some 3, 5, true, [], 0, 0⟩, .refused 5 3),
+    -- an answer that adds nothing refuses
+    (⟨some 3, 3, false, [.stop], 0, 0⟩, .refused 3 3),
+    (⟨some 3, 3, false, [.add 0], 0, 0⟩, .refused 3 3),
+    (⟨some 3, 3, false, [.other], 0, 0⟩, .refused 3 3),
     -- a positive grant refills and clears (trip advanced to 1)
-    (⟨3, 3, false, [Grant.add 5]⟩, Outcome.cleared 5 1),
-    -- a positive grant that is insufficient re-parks at the NEXT trip (1)
-    (⟨3, 5, false, [Grant.add 1]⟩, Outcome.parked 1),
-    -- two grants: first refills but still over, second clears (trip advanced to 2)
-    (⟨3, 5, false, [Grant.add 1, Grant.add 2]⟩, Outcome.cleared 3 2),
-    -- a generous grant clears in one refill (trip 1)
-    (⟨3, 5, false, [Grant.add 3]⟩, Outcome.cleared 3 1) ]
+    (⟨some 3, 3, false, [.add 5], 0, 0⟩, .cleared 5 1),
+    -- a positive grant that is insufficient re-parks at the next trip
+    (⟨some 3, 5, false, [.add 1], 0, 0⟩, .parked 1),
+    -- one that reaches the spend exactly is insufficient too: a spend at the ceiling trips
+    (⟨some 3, 5, false, [.add 2], 0, 0⟩, .parked 1),
+    -- two grants: the first refills but is still over, the second clears
+    (⟨some 3, 5, false, [.add 1, .add 2], 0, 0⟩, .cleared 3 2),
+    (⟨some 3, 5, false, [.add 3], 0, 0⟩, .cleared 3 1),
+    -- a refusal after a refill names the raised ceiling
+    (⟨some 3, 9, false, [.add 5, .stop], 0, 0⟩, .refused 9 8),
+    (⟨some 3, 9, false, [.add 5, .other], 0, 0⟩, .refused 9 8),
+    -- from an earlier trip's accrual: its grant counts, and its name is not asked again
+    (⟨some 3, 7, false, [], 5, 1⟩, .cleared 5 1),
+    (⟨some 3, 9, false, [], 5, 1⟩, .parked 1),
+    (⟨some 3, 9, false, [.add 5], 5, 1⟩, .cleared 10 2),
+    (⟨some 3, 9, false, [.stop], 5, 1⟩, .refused 9 8),
+    (⟨some 3, 9, true, [.add 5], 5, 1⟩, .refused 9 8) ]
 
-/-- **Every conformance vector holds against the model** — `decide`-checked, axiom-free, so the
-    exported table is a machine-verified projection of `enforceMeasured`. -/
+/-- Every conformance vector holds against the model. -/
 theorem conformance_vectors_hold :
-    ∀ vo ∈ conformanceVectors,
-      enforceMeasured vo.1.limit vo.1.meter vo.1.fail vo.1.grants = vo.2 := by
+    ∀ vo ∈ conformanceVectors, enforceMeasured vo.1.limit vo.1.meter vo.1.fail vo.1.granted
+      vo.1.trips vo.1.grants = vo.2 := by
   decide
 
 /-! ## Trust check -/
 
 #check @enforceMeasured
 #print axioms under_ceiling_clears
+#print axioms no_ceiling_clears
 #print axioms fail_refuses_before_grants
 #print axioms park_when_no_grant
-#print axioms stop_refuses
-#print axioms zero_grant_refuses
+#print axioms refuses_at_an_answer_that_adds_nothing
 #print axioms positive_grant_advances
+#print axioms cleared_grants_what_it_consumed
+#print axioms enforce_more_answers
+#print axioms enforce_resumes
 #print axioms run_overshoot_bound
 #print axioms run_bounded_by_limit_grants_and_one_call
 #print axioms run_overshoot_is_tight
 #print axioms gather_bounded_by_shares
 #print axioms gather_within_room_and_one_call_per_branch
 #print axioms enforceBad_diverges
+#print axioms restart_counts_a_grant_twice
+#print axioms a_non_grant_answers_the_park
 #print axioms conformance_vectors_hold
 
 end Effective.EnforceMeasured

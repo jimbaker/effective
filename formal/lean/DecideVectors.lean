@@ -1,4 +1,5 @@
 import Effective.Decide
+import Vectors.Json
 
 /-!
 Emit `Effective.Permission.conformanceVectors` as JSON — the machine-derived conformance matrix
@@ -7,22 +8,14 @@ for the permission cascade's decision. Every row is `decide`-verified against th
 
     lake exe decide_vectors > ../decide_vectors.json   (see `just formal-vectors`)
 
-The Python conformance test (`tests/test_decide_conformance.py`) runs the LIVE `permission.decide`
-and the live `cascade` driver against these rows: the reference made executable.
-The sibling of `Main.lean`, which does the same for the measured trip.
+The Python conformance test (`tests/test_decide_conformance.py`) runs the live `permission.decide`,
+the `cascade` driver, and `as_policy` against these rows; `parking_policy` is what the model's
+`policy` rules where it parks.
+The sibling of `EnforceVectors.lean`, which does the same for the measured trip.
 -/
 
 open Effective.Permission
-
-/-- A double-quote, kept out of the interpolation grammar. -/
-def q : String := "\""
-
-/-- A JSON `"key": value` pair (value pre-rendered). -/
-def kv (k v : String) : String := q ++ k ++ q ++ ": " ++ v
-
-def obj (fields : List String) : String := "{" ++ String.intercalate ", " fields ++ "}"
-
-def str (s : String) : String := q ++ s ++ q
+open Vectors.Json
 
 def verdictJson : Verdict → String
   | .allow => obj [kv "kind" (str "allow")]
@@ -30,15 +23,20 @@ def verdictJson : Verdict → String
   | .escalate => obj [kv "kind" (str "escalate")]
 
 def verdictsJson (vs : List Verdict) : String :=
-  "[" ++ String.intercalate ", " (vs.map verdictJson) ++ "]"
+  arr (vs.map verdictJson)
 
 def decisionJson : Decision → String
   | .allow => obj [kv "kind" (str "allow")]
   | .deny r => obj [kv "kind" (str "deny"), kv "reason" (toString r)]
 
+def askedJson : Asked → String
+  | .decided d => decisionJson d
+  | .park => obj [kv "kind" (str "park")]
+
 def rowJson (vd : Vec × Decision) : String :=
   "  " ++ obj [kv "verdicts" (verdictsJson vd.1.verdicts),
-    kv "default" (verdictJson vd.1.fallback), kv "decision" (decisionJson vd.2)]
+    kv "default" (verdictJson vd.1.fallback), kv "decision" (decisionJson vd.2),
+    kv "parking_policy" (askedJson (policy true vd.1.verdicts vd.1.fallback))]
 
 def main : IO Unit :=
-  IO.println ("[\n" ++ String.intercalate ",\n" (conformanceVectors.map rowJson) ++ "\n]")
+  IO.println (rows (conformanceVectors.map rowJson))

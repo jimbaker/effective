@@ -1,10 +1,11 @@
 """`govern`'s fused park on the REAL durable engine: the Quint model's claims, executed.
 
-`govern_park.qnt` model-checks the protocol (fail-closed under crash, exactly-once absorption,
-one-park-one-name, liveness). This file runs the same protocol against Absurd + Postgres, because
-the house rule is that a park is verified on the real engine, not by design or by an in-memory
-handler. The recording core cannot even park mid-layer (`RecordingHandler._interpret` says so in
-as many words), so the in-memory tests exercise the ruling, never the suspend.
+`govern_park.qnt` model-checks the protocol (each grant counted at most once, an approval
+settling its own op, a denial standing, no ruling stranded, liveness). This file runs the same
+protocol against Absurd + Postgres, because the house rule is that a park is verified on the real
+engine, not by design or by an in-memory handler. The recording core cannot even park mid-layer
+(`RecordingHandler._interpret` says so in as many words), so the in-memory tests exercise the
+ruling, never the suspend.
 
 The central case is the one a fused park exists for: TWO heterogeneous policies (a run-scoped
 accumulator and an approval classifier) blocking the same op, parking ONCE, and both being
@@ -14,8 +15,8 @@ parks would ask a human twice for one decision; this proves the gate asks once.
 Mechanism: the injected `AwaitEvent` reaches
 `ctx.await_event`, Absurd raises `SuspendTask`, it propagates out through `drive_through`, and the
 task parks durably. On delivery Absurd replays from the top, the gate re-runs, re-derives the SAME
-park name from `|absorbed answers|` (the durable-state-only claim the Quint tooth attacks), and
-re-binds by name. No captured layer stack.
+park name from `|absorbed answers|` (the claim `govern_park.qnt`'s tooth `passFromRecord`
+attacks), and re-binds by name. No captured layer stack.
 
 Gated on the Podman test Postgres (`just pgt-up`).
 """
@@ -134,9 +135,9 @@ def test_two_policies_park_ONCE_and_one_resolution_settles_both():
 
 
 def test_a_fused_park_survives_worker_death_and_resumes_on_a_fresh_worker():
-    """`failClosed` + `awaitingMatchesPass`, executed: worker 1 parks and dies; worker 2 — a new
-    process, registry, and domain — replays, re-derives the SAME park name from durable state,
-    and binds the delivered resolution by name. The op runs exactly once, on worker 2."""
+    """The park read back by name across a worker's death: worker 1 parks and dies; worker 2,
+    a new process, registry, and domain, replays, re-derives the SAME park name from durable
+    state, and binds the delivered resolution by name. The op runs exactly once, on worker 2."""
     mid = f"govdie-{uuid4().hex[:8]}"
     name = f"t-{mid}"
 

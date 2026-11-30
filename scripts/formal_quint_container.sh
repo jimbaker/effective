@@ -9,7 +9,7 @@
 # Host fallback (no Podman): `just formal-quint-host`.
 set -eo pipefail
 cd "$(dirname "$0")/.."
-IMG=effective-formal:0.32.0-0.56.1
+IMG=effective-formal:0.34.0-0.62.4
 
 podman image exists "$IMG" || {
     echo "formal-quint (container): image $IMG not built — run:" >&2

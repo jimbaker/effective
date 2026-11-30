@@ -8,12 +8,14 @@ so green-on-both is the engine-independence proof. The SQLite cases run in
 """
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any, ClassVar, assert_never
 from uuid import uuid4
 
+import _itf as itf
+import _replay
 import pytest
 from _authority import ruled, run_scoped_approval
 from _conformance import (
@@ -97,7 +99,7 @@ from effective.engines import REPARK_MARGIN
 from effective.govern import GateState, Proceed, govern
 from effective.graph.view import PARKED, from_keys, to_mermaid
 from effective.handlers.base import op_key, step_key
-from effective.handlers.durable import DurableHandler, SeedingCtx, fork_event_name
+from effective.handlers.durable import GOVERNED, DurableHandler, SeedingCtx, fork_event_name
 from effective.handlers.recording import RecordingHandler
 from effective.keys import Index, Key, Run, Segment, compose_key, frame_path, gather_prefix
 from effective.layers import retry, retry_domain
@@ -2764,6 +2766,232 @@ def test_a_deadline_wake_survives_a_siblings_next_park_on_both_engines(held_back
     snap = _drain_past_reparks(backend, clock, task)
     assert snap is not None
     assert (snap.state, snap.result) == ("completed", ["arrived", "expired"]), snap
+
+
+MODEL_HOUR = timedelta(hours=1)
+"""One unit of `branch_bounded_wait.qnt`'s clock: far wider than a repark margin, so a drain that
+moves the held clock past one never reaches the next unit."""
+MODEL_DEADLINES = (1, 4, 2)
+"""The model's `deadline(w)` for its waits 0, 1 and 2, in its clock's units."""
+MODEL_BRANCH = (0, 0, 1)
+"""The branch each of the model's waits is in: branch 0 waits twice, branch 1 once."""
+
+
+def _bounded_wait_model_task(
+    backend, token: str, start: datetime, wrap: Callable[[Any], Any] | None = None
+) -> tuple[Any, tuple[Key, ...]]:
+    """Spawn the model's workflow on `backend`, a gather of branch 0's two waits and branch 1's
+    one, each with its own event and the model's deadline, its ctx wrapped by `wrap` when given;
+    return its task and the waits' event names."""
+    keys = (
+        compose_key(t"zero:{Segment(token)}"),
+        compose_key(t"one:{Segment(token)}"),
+        compose_key(t"two:{Segment(token)}"),
+    )
+    deadline = [start + units * MODEL_HOUR for units in MODEL_DEADLINES]
+
+    def twice():
+        first = _arm((yield from await_until(keys[0], _Ack, deadline=deadline[0])))
+        return [first, _arm((yield from await_until(keys[1], _Ack, deadline=deadline[1])))]
+
+    def once():
+        return _arm((yield from await_until(keys[2], _Ack, deadline=deadline[2])))
+
+    def wf(_run_id: str):
+        return (yield from gather([twice, once]))
+
+    backend.register(
+        f"bw-model-{token}", wf, None, Fault(), (), **({"wrap": wrap} if wrap else {})
+    )
+    return backend.spawn(f"bw-model-{token}", f"run-model-{token}"), keys
+
+
+class _WithoutDeadlineWoke:
+    """A ctx without the engine's `deadline_woke` capability, which the handler reads through
+    `getattr`: the barrier then re-arms in branch order, and a branch decides even the wait its own
+    deadline woke. The model's `wokenFirst = false` and `wakeGuard = false` together."""
+
+    def __init__(self, ctx: Any) -> None:
+        self._ctx = ctx
+
+    def __getattr__(self, attr: str) -> Any:
+        if attr == "deadline_woke":
+            raise AttributeError(attr)
+        return getattr(self._ctx, attr)
+
+
+class BoundedWaitRun:
+    """The adapter for `branch_bounded_wait.qnt`: its workflow on an engine, stepped as the model
+    steps, compared on the run's tape and, off it, on what the tape cannot show: the event the
+    task is parked on, as the engine's own reader of parked tasks reports it, a park being the
+    engine's state rather than a checkpoint; and, once the model's run is done, the task's
+    completion and the answers it returned.
+
+    - `tick`: the held clock moves to the model's. It appends nothing.
+    - `emit(w)`: wait `w`'s event is emitted. An event is the engine's, not the run's, so the tape
+      gains nothing.
+    - `fire`: nothing. A park whose deadline the clock has reached is claimable from that
+      instant, so the engine lists it parked no longer; the model splits the wake into a step of
+      its own, so that an event can land between the deadline and the wake.
+    - `claim`: one claim. It appends each wait the model's claim decides, with its answer, and the
+      run's first claim also its admission record (`GOVERNED`), which the model leaves out. After
+      a repark, which the model takes as a claim ending `ready`, the claim first waits out the
+      engine's repark margin, a delay the model leaves out.
+    """
+
+    MODEL = "branch_bounded_wait"
+    OBSERVATIONS = (
+        "reachedDone",
+        "reachedArrived",
+        "reachedExpired",
+        "reachedTimerWoke",
+        "reachedLateEvent",
+    )
+    """The model's observations a replayed run reaches through this adapter."""
+
+    ANSWERS: ClassVar[dict[str, list[Any]]] = {
+        "arrived": ["arrived", {"ok": True}],
+        "expired": ["expired"],
+    }
+    """What the tape records for each answer the model's `record` holds."""
+
+    def __init__(self, backend, clock, wrap: Callable[[Any], Any] | None = None) -> None:
+        self.backend, self.clock, self.start = backend, clock, clock.at
+        self.task, keys = _bounded_wait_model_task(backend, _fresh_token(), self.start, wrap)
+        self.events = [
+            k.prefixed(gather_prefix(0, b)) for k, b in zip(keys, MODEL_BRANCH, strict=True)
+        ]
+        self.decided = [
+            # lint: terminal-hole -- `k` is a `Key`, the wait's event name
+            compose_key(t"event;{k:domain=any}").prefixed(gather_prefix(0, b)).stored()
+            for k, b in zip(keys, MODEL_BRANCH, strict=True)
+        ]
+        self.snap = None
+        self.admitted = False
+        self.recorded: dict[int, str] = {}
+
+    def step(self, step: _replay.Step) -> None:
+        match step.action:
+            case ("tick", _):
+                self.clock.advance_to(self.start + step.state["clock"] * MODEL_HOUR)
+            case ("emit", w):
+                self.backend.emit_event(self.task, self.events[w], {"ok": True})
+            case ("claim", _):
+                if self.snap is not None and self.snap.state == "sleeping":
+                    self.clock.advance(timedelta(seconds=REPARK_MARGIN))
+                self.snap = self.backend.run_until_result(self.task)
+            case ("fire", _):
+                pass
+
+    def tape(self) -> dict[str, Any]:
+        """The run's checkpoints by name, as the task readers read them: without the rows an engine
+        writes for its own suspension, outside `ctx.step` (`checkpoints.ENGINE_INTERNAL`)."""
+        states = self.backend.checkpoint_states(self.task)
+        return {k.stored(): v for k, v in states.items() if not is_engine_internal(k.stored())}
+
+    def segment(self, step: _replay.Step) -> dict[str, Any]:
+        if step.action[0] != "claim":
+            return {}
+        record = step.state["record"]
+        new = {w: answer for w, answer in record.items() if answer and w not in self.recorded}
+        segment: dict[str, Any] = {
+            self.decided[w]: self.ANSWERS[answer] for w, answer in new.items()
+        }
+        if not self.admitted:
+            segment[GOVERNED.stored()] = None
+            self.admitted = True
+        self.recorded |= new
+        return segment
+
+    def observe(self) -> tuple[str | None, Any]:
+        parked = [p.wake_event for p in self.backend.parked(self.task)]
+        done = self.snap is not None and self.snap.state == "completed"
+        return (parked[0] if parked else None, self.snap.result if done else None)
+
+    def expect(self, state: _replay.State) -> tuple[str | None, Any]:
+        w, record = state["waitingOn"], state["record"]
+        parked = state["phase"] == "parked" and not (
+            state["timed"] and state["clock"] >= MODEL_DEADLINES[w]
+        )
+        done = state["phase"] == "done"
+        return (
+            self.events[w].stored() if parked else None,
+            [[record[0], record[1]], record[2]] if done else None,
+        )
+
+
+@pytest.mark.parametrize(
+    "trace",
+    itf.replays(
+        "tests/test_conformance.py::"
+        "test_each_run_of_the_bounded_wait_model_answers_as_the_model_on_both_engines"
+    ),
+    ids=lambda trace: trace.name,
+)
+def test_each_run_of_the_bounded_wait_model_answers_as_the_model_on_both_engines(
+    trace, held_backend
+):
+    """A run of `branch_bounded_wait.qnt` that answers every wait (`just formal-traces` writes
+    them from the model's witnesses), replayed on an engine step by step: at each step the tape
+    gains the decisions the model's step records, the task is parked on the model's event, and
+    once the model's run is done the task has completed with each wait's answer."""
+    run = itf.states(trace.file)
+    assert run[-1]["phase"] == "done", "the trace must answer every wait"
+    _replay.replay_taped(run, BoundedWaitRun(*held_backend))
+
+
+def _late_answered(run: Sequence[_replay.State]) -> int:
+    """The wait the counterexample answers `arrived` though its own deadline woke it first."""
+    last = run[-1]
+    return next(
+        w
+        for w, answer in last["record"].items()
+        if answer == "arrived"
+        and last["timerWoke"][w]
+        and last["emittedAt"][w] >= MODEL_DEADLINES[w]
+    )
+
+
+def _finished(code: BoundedWaitRun, held_backend) -> list[Any]:
+    """Each wait's answer, once the run, its schedule followed, is driven past every deadline to
+    completion with no event emitted."""
+    backend, clock = held_backend
+    clock.advance_to(code.start + (max(MODEL_DEADLINES) + 1) * MODEL_HOUR)
+    snap = _drain_past_reparks(backend, clock, code.task)
+    assert snap is not None
+    assert snap.state == "completed", snap
+    return [snap.result[0][0], snap.result[0][1], snap.result[1]]
+
+
+@pytest.mark.parametrize(
+    "trace",
+    itf.replays(
+        "tests/test_conformance.py::"
+        "test_the_checkers_counterexample_replays_on_a_ctx_without_its_deadline_wake"
+    ),
+    ids=lambda trace: trace.name,
+)
+def test_the_checkers_counterexample_replays_on_a_ctx_without_its_deadline_wake(
+    trace, held_backend
+):
+    """With `deadline_woke` hidden from the handler, each engine appends what the checker's run
+    does at every step: at the last claim, the late event's `Arrived` for the wait its own
+    deadline woke, breaking `timerWakeExpires` as the model does."""
+    run = itf.states(trace.file)
+    _late_answered(run)  # the trace is a counterexample to `timerWakeExpires`
+    _replay.replay_taped(run, BoundedWaitRun(*held_backend, wrap=_WithoutDeadlineWoke))
+
+
+def test_the_checkers_counterexample_expires_the_woken_wait_with_its_deadline_wake(held_backend):
+    """The same schedule with `deadline_woke` in place: the wait its own deadline woke is answered
+    `Expired`, whatever landed after the deadline. The run leaves the trace at that claim, by
+    design, so only the schedule is followed and the answer checked once the task completes."""
+    run = itf.states(itf.registered("branch_bounded_wait_unwoken"))
+    late = _late_answered(run)
+    code = BoundedWaitRun(*held_backend)
+    for step in _replay.steps(run):
+        code.step(step)
+    assert _finished(code, held_backend)[late] == "expired"
 
 
 def test_bounded_waits_on_one_event_repark_apart_within_one_attempt(held_backend):

@@ -1,307 +1,256 @@
-// Effective — gather + totality (the suspend-in-gather bug), in Quint
+// A gather round and its barrier, as the durable handler runs them (`DurableHandler._run_gather`,
+// `_join`, and `_rearm`, `handlers/base.py`'s `branch_slot` and `barrier_errors`).
 //
-// v1 of the Quint model (v0 = `effective.qnt`). This is where the model checker earns
-// its keep: it models `gather` — branches running concurrently under their own
-// continuations, the W-interleaving Lean's Step relation punted on — and checks
-// **I2 totality** faithfully.
+// The workflow is `Step(1); gather([b0, b1]); Step(9)`, and branch b is
+// `Step(before(b)); x = await_event(e_b); refuse if x denies; Step(after(b))`. Each event is
+// emitted once, approving or denying. One claim walks the task from the top:
 //
-// I2: every reachable non-terminal configuration has, for each
-// active op-head, a *defined transition OR a defined park*. The bug modeled: an
-// `Await` inside a gather branch had NEITHER on the durable path — a hole in the
-// relation, which surfaced as a silent suspend-in-gather crash. We encode I2 directly
-// as `total` (every reachable head has a rule), so the bug is "an in-branch await the
-// handler has no rule for", found as a reachable config where `total` fails.
+// * a step with a checkpoint replays it; one without runs its effect and records it;
+// * each branch runs to its end in the round, its slot a value, a park, a refusal, or an error. A
+//   branch's await peeks: an event stored binds there, and a missing one ends the branch as a
+//   park (`_GatherPark`, a value at the barrier through `BranchParked`). Its later ops wait for a
+//   replay, and its siblings run on. A branch reads only the store and its own record, and the
+//   branches write disjoint checkpoints, so their interleaving inside the round changes no slot,
+//   and the round is one step here, as in `branch_bounded_wait.qnt`;
+// * the barrier: an error other than a refusal fails the attempt now, a park beside it or not
+//   (the engine's retry replays the record); refusals with no branch parked are thrown into the
+//   workflow, which catches them and returns them; refusals beside a park wait for the replay
+//   that completes the round; a park re-arms, the branches' events in branch order, the first
+//   one still missing parking the task on it; every one stored is the wake race, and the task is
+//   re-queued with no attempt spent (`repark`); with no park, the branches' values join and the
+//   walk goes on.
 //
-// NOTE (I2 vs I3): an await waiting on an *absent* event is legitimately **Parked** —
-// a defined behavior, so I2-OK. Whether that event ever arrives (so the run can
-// finish) is *liveness* (I3), a separate, temporal property — a later rung, not this
-// one. `total` deliberately does not conflate the two.
+// An event a branch's peek missed can land before the barrier re-arms (`claim(late, _)`), which
+// is how the wake race is reached. An emit wakes a task parked on that event. One step's effect
+// may fail once (`claim(_, fault)`), an error other than a refusal.
+//
+// The environment is restricted: a claim brings at most one late event, which approves, and a claim
+// with a failing step brings none; two late events in one claim, a late denial, and an event
+// landing in a claim whose step fails are outside this instance.
+//
+// Out of scope: the window between an effect and its checkpoint (`ledger-window`, `Ledger.lean`);
+// bounded waits and sleeps in a branch (`branch_bounded_wait.qnt`); a nested gather, whose
+// barrier hands its lowest park to its parent; the names (`distinct-names`, `Keys.lean`); the meter's fold
+// (`budget_confluence.qnt`); a barrier that abandons branches still running (`IncompleteJoin`),
+// which ends the attempt with nothing said to the store; and the engines' attempt limit.
+//
+// The `neverEnds*` witnesses below end with the task done or refused. `just formal-traces` writes
+// a run reaching each, and `test_each_run_of_the_gather_model_runs_as_the_model_on_both_engines`
+// (`tests/test_gather_replay.py`) drives both engines through it.
 
 module gather {
-  type Op =
-    | Step(int)
-    | Await(int)
-    | Ledger(int)
-    | Gather        // spawns `branchSpecs` (v1: a single, non-nested gather)
+  // TOGGLES (the shipped design is the value given; each other value is a design the code does not
+  // take, and its tooth in `scripts/formal_checks.sh` names what it breaks):
+  // - `commitEach`: false keeps a branch's checkpoints in memory until its gather completes;
+  // - `parkEndsBranch`: false answers a missing event's await with a value, and the branch goes on;
+  // - `refusalsWait`: false throws a round's refusals into the workflow beside a parked branch;
+  // - `onRace`: "retry" is `GatherWakeRace`, the fallback on a ctx without `repark`, which spends
+  //   an attempt; "join" joins with the parked branches' later ops unrun;
+  // - `parkByName`: false parks under a name no emit composes, as a re-arm that drops a scope's
+  //   frames would.
+  pure val design = {
+    commitEach: true, parkEndsBranch: true, refusalsWait: true, onRace: "repark", parkByName: true,
+  }
 
-  // --- state ---
-  var main: List[Op]            // the top-level workflow continuation
-  var branches: List[List[Op]]  // active gather branches, each its own continuation
-  var chk: Set[int]             // recorded checkpoint names
-  var led: List[int]            // append-only ledger
-  var evt: Set[int]             // delivered events
+  // Imported from Lean, facts the model takes rather than re-derives:
+  // - `Effective.Step.replay_stable` (`replay`): an op whose name the record holds replays it,
+  //   whatever else holds, so a claim runs no effect for a step `record` holds (`branch`);
+  // - `Effective.Keys.walk_nodup` (`distinct-names`): the walk gives every op a key of its own, so the
+  //   model's step numbers stand for distinct checkpoint names, each branch's apart from its
+  //   sibling's and the parent's, which is why a round's interleaving changes no slot.
+  assume Step_replayStable = true
+  assume Keys_walkNodup = true
 
-  pure val events: Set[int] = Set(7, 8)
+  pure val BRANCHES: Set[int] = Set(0, 1)
+  pure def before(b: int): int = 2 + b
+  pure def after(b: int): int = 4 + b
+  pure val FIRST: int = 1
+  pure val LAST: int = 9
+  pure val STEPS: Set[int] = Set(1, 2, 3, 4, 5, 9)
+  pure val MAX_FAULTS: int = 1
+  // The name a park waits on under `parkByName = false`, which no emit wakes.
+  pure def unheard(b: int): int = 10 + b
 
-  // The gather's branches. Branch 0 contains an `Await(7)` — the suspend-in-gather
-  // trigger; branch 1 is await-free.
-  pure val branchSpecs: List[List[Op]] =
-    [ [Step(2), Await(7), Ledger(20)],
-      [Step(3), Ledger(21)] ]
-
-  // Top-level workflow: a step, then the gather, then a final ledger commit.
-  pure val workflow: List[Op] = [Step(1), Gather, Ledger(30)]
-
-  // HANDLER TOGGLE (the rung-1 experiment): the *fixed* handler defines a rule for an
-  // await inside a branch (suspend → resume when the event arrives). The *buggy*
-  // handler has none: a hole at await-in-branch. Flip to false and
-  // `verify --invariant=total` finds a reachable config the handler can't handle.
-  pure val handlerFixed: bool = true
-
-  // === Imported from Lean as explicit assumptions (the §8.3 division of labor) ===
-  //
-  // Quint EXPLORES reachability/interleavings; it does NOT re-derive the pure facts
-  // Lean proves. It *imports* them as assumptions so the model stays small. Each is
-  // discharged in `formal/lean/` (axiom footprint shown); were any false, this model's
-  // results would be vacuous. Naming them here is the point — the reliance is explicit
-  // and auditable, not silently embodied.
-
-  // T2 — determinism. Lean: `Effective.Step.step_deterministic` ([propext]). Given the
-  // recorded results, the transition relation is a partial function (one rule fires,
-  // outcome unique). RELIED ON: each op has a single deterministic clause and the
-  // guards are mutually exclusive, so we never model nondeterministic rule-racing.
-  // Step-Replay being a no-op (L2.5) is witnessed at the model level by `chk.union`
-  // being idempotent — re-recording an already-present name changes nothing.
-  assume T2_determinism = true
-
-  // T3 — append-only + idempotent. Lean: `Effective.Ledger.ledger_monotone` ([propext])
-  // and `ledger_idem` (axiom-free). The ledger only grows (prefix order) and never
-  // duplicates an eid. RELIED ON: `led` is only ever extended by a guarded append; the
-  // `ledgerNodup` invariant below is the model-side reflection (Lean owns the general
-  // over-runs proof).
-  assume T3_appendOnly = true
-
-  // L1.5 — gather naming injectivity. Lean: `Effective.Keys.gather_naming_injective`
-  // ([propext]). Across a gather, (branch index, inner key) ↦ name is injective; branch
-  // namespaces are disjoint. RELIED ON: checkpoint names / eids are a flat int namespace
-  // and distinct logical checkpoints are given distinct ints (branch 0 uses 2, branch 1
-  // uses 3, …). That distinctness STANDS FOR what L1.5 guarantees — were two branches to
-  // reuse an int here, it would model a name collision L1.5 rules out. Importing it (vs
-  // re-deriving) IS §8.3: Lean owns injectivity so Quint needn't carry prefixed keys and
-  // re-check disjointness at every state. (Parent↔branch disjointness additionally needs
-  // generator freshness — the runtime's obligation, not a Lean theorem.)
-  assume L15_gatherNamingInjective = true
-
-  pure def ledHas(l: List[int], x: int): bool =
-    l.indices().exists(i => l[i] == x)
-
-  // The handler's rule for an op head, by where the head stands. The actions fire on it and
-  // the invariants read it, so a rule taken out of the handler is a hole `total` sees.
-  type Rule = Advance | ResumeOn(int) | NoRule
-
-  pure def rule(op: Op, inBranch: bool): Rule =
-    match op {
-      | Await(e) => if (inBranch and not(handlerFixed)) NoRule else ResumeOn(e)
-      | Gather   => if (inBranch) NoRule else Advance   // a nested gather is not modeled
-      | _        => Advance
-    }
-
-  pure def fires(r: Rule, delivered: Set[int]): bool =
-    match r {
-      | Advance     => true
-      | ResumeOn(e) => delivered.contains(e)
-      | NoRule      => false
-    }
-
-  pure def hasRule(r: Rule): bool =
-    match r {
-      | NoRule => false
-      | _      => true
-    }
-
-  // A head parked on an event the environment has yet to deliver.
-  pure def deliveryUnblocks(r: Rule, delivered: Set[int]): bool =
-    match r {
-      | ResumeOn(e) => events.contains(e) and not(delivered.contains(e))
-      | _           => false
-    }
+  var emitted: int -> str     // per branch: "" until its event is emitted, then "approve" | "deny"
+  var record: Set[int]        // the steps checkpointed, durable
+  var runs: int -> int        // per step: how many times its effect ran
+  var phase: str              // "ready" (claimable) | "parked" | "done" | "refused"
+  var waitingOn: int          // the event the task is parked on, or -1
+  var refusedBy: Set[int]     // the branches whose refusals the workflow caught
+  var attempts: int           // the engine's attempt count
+  var faults: int             // the step failures injected so far
+  // ghosts
+  var raced: bool             // a barrier found every parked branch's event stored
+  var refusalWaited: bool     // a refusal waited beside a parked branch
+  var faultBesidePark: bool   // an error failed an attempt in which a branch parked
+  var replayed: bool          // a claim replayed a branch step an earlier claim recorded
+  var bothOpen: bool          // a barrier re-armed with both branches' events missing
+  var last: (str, int, int)   // the action, as `("claim", late, fault)`, `("approve", b, -1)`,
+                              // `("deny", b, -1)` or `("stutter", -1, -1)`, for replay
 
   action init = all {
-    main' = workflow,
-    branches' = [],
-    chk' = Set(),
-    led' = [],
-    evt' = Set(),
+    emitted' = BRANCHES.mapBy(_ => ""),
+    record' = Set(),
+    runs' = STEPS.mapBy(_ => 0),
+    phase' = "ready", waitingOn' = -1, refusedBy' = Set(),
+    attempts' = 1, faults' = 0,
+    raced' = false, refusalWaited' = false, faultBesidePark' = false, replayed' = false,
+    bothOpen' = false,
+    last' = ("init", -1, -1),
   }
 
-  // step the top-level workflow head. Self-guarded (safe to query enabledness under
-  // fairness) AND gated on the gather *join*: while a gather is in progress
-  // (`branches` non-empty) main is blocked — the (Gather) rule's continuation runs only
-  // after all branches join (§2.4). The `Gather` op itself fires when `branches == []`,
-  // spawns the branches, and thereby blocks main until they drain + `joinGather` clears.
-  action stepMain = if (main.length() == 0 or branches.length() > 0)
-    all { false, main' = main, branches' = branches, chk' = chk, led' = led, evt' = evt }
-  else {
-    val op = main.head()
-    val rest = main.tail()
+  // Branch b's round over the checkpoints `rec` and the events `ev`, its first step with no
+  // checkpoint failing when `faulty`: its slot, and the steps whose effects it ran.
+  pure def branch(b: int, rec: Set[int], ev: int -> str, faulty: bool): { slot: str, ran: Set[int] } =
+    val ran1 = if (rec.contains(before(b))) Set() else Set(before(b))
+    if (faulty and not(rec.contains(before(b)))) { slot: "raised", ran: Set() }
+    else if (ev.get(b) == "" and design.parkEndsBranch) { slot: "parked", ran: ran1 }
+    else if (ev.get(b) == "deny") { slot: "refused", ran: ran1 }
+    else if (faulty and not(rec.contains(after(b)))) { slot: "raised", ran: ran1 }
+    else { slot: "value", ran: ran1.union(if (rec.contains(after(b))) Set() else Set(after(b))) }
+
+  // One claim: the round, then the barrier. `late` is a branch whose event lands after its peek
+  // missed it and before the re-arm, or -1; `fault` a branch one of whose steps fails, or -1.
+  action claim(late: int, fault: int): bool =
+    val main = if (record.contains(FIRST)) Set() else Set(FIRST)
+    val r = BRANCHES.mapBy(b => branch(b, record, emitted, b == fault))
+    val parked = BRANCHES.filter(b => r.get(b).slot == "parked")
+    val refused = BRANCHES.filter(b => r.get(b).slot == "refused")
+    val raised = BRANCHES.filter(b => r.get(b).slot == "raised")
+    val ran = BRANCHES.fold(main, (acc, b) => acc.union(r.get(b).ran))
+    val ev = if (late >= 0) emitted.set(late, "approve") else emitted
+    val open = parked.filter(b => ev.get(b) == "")
+    val delivers = refused != Set() and (parked == Set() or not(design.refusalsWait))
+    val race = raised == Set() and not(delivers) and parked != Set() and open == Set()
+    val outcome =
+      if (raised != Set()) "retry"
+      else if (delivers) "refused"
+      else if (parked == Set()) "join"
+      else if (open != Set()) "park"
+      else if (design.onRace == "join") "join"
+      else if (design.onRace == "retry") "retry"
+      else "repark"
+    val joined = outcome == "join"
+    val effects = ran.union(if (joined and not(record.contains(LAST))) Set(LAST) else Set())
+    val kept = if (design.commitEach or joined or outcome == "refused") ran else main
+    val lowestOpen = open.fold(BRANCHES.size(), (m, b) => if (b < m) b else m)
     all {
-      fires(rule(op, false), evt),
-      match op {
-        | Step(n) => all {
-            chk' = chk.union(Set(n)), main' = rest,
-            branches' = branches, led' = led, evt' = evt }
-        | Ledger(eid) => all {
-            led' = if (not(ledHas(led, eid))) led.append(eid) else led, main' = rest,
-            branches' = branches, chk' = chk, evt' = evt }
-        | Await(_) => all {                       // resumes once its event is delivered
-            main' = rest,
-            branches' = branches, chk' = chk, led' = led, evt' = evt }
-        | Gather => all {                         // spawn the branches
-            branches' = branchSpecs, main' = rest,
-            chk' = chk, led' = led, evt' = evt }
-      }
+      phase == "ready",
+      fault == -1 or (faults < MAX_FAULTS and late == -1 and raised.contains(fault)),
+      late == -1 or (parked.contains(late) and emitted.get(late) == ""),
+      emitted' = ev,
+      record' = record.union(kept).union(if (joined) Set(LAST) else Set()),
+      runs' = STEPS.mapBy(s => runs.get(s) + (if (effects.contains(s)) 1 else 0)),
+      phase' =
+        if (outcome == "refused") "refused"
+        else if (outcome == "park") "parked"
+        else if (outcome == "join") "done"
+        else "ready",
+      waitingOn' =
+        if (outcome != "park") -1
+        else if (design.parkByName) lowestOpen
+        else unheard(lowestOpen),
+      refusedBy' = if (outcome == "refused") refused else refusedBy,
+      attempts' = if (outcome == "retry") attempts + 1 else attempts,
+      faults' = if (fault >= 0) faults + 1 else faults,
+      raced' = (raced or race),
+      refusalWaited' = (refusalWaited or (refused != Set() and parked != Set()
+        and not(delivers) and raised == Set())),
+      faultBesidePark' = (faultBesidePark or (raised != Set() and parked != Set())),
+      replayed' = (replayed or BRANCHES.exists(b => record.contains(before(b)))),
+      bothOpen' = (bothOpen or (outcome == "park" and open == BRANCHES)),
+      last' = ("claim", late, fault),
     }
+
+  // Branch b's event is emitted, waking a task parked on it.
+  action emit(b: int, verdict: str): bool = all {
+    emitted.get(b) == "",
+    emitted' = emitted.set(b, verdict),
+    phase' = if (phase == "parked" and waitingOn == b) "ready" else phase,
+    waitingOn' = if (phase == "parked" and waitingOn == b) -1 else waitingOn,
+    record' = record, runs' = runs, refusedBy' = refusedBy, attempts' = attempts,
+    faults' = faults, raced' = raced, refusalWaited' = refusalWaited,
+    faultBesidePark' = faultBesidePark, replayed' = replayed, bothOpen' = bothOpen,
+    last' = (verdict, b, -1),
   }
 
-  // branch indices that still have work
-  val activeBranches: Set[int] =
-    branches.indices().filter(i => branches[i].length() > 0)
+  action emitAny(b: int): bool = any { emit(b, "approve"), emit(b, "deny") }
 
-  // step one active branch head (the interleaving Quint exists to explore).
-  // NOTE: branch ledger rows append in *completion* order, not §2.4's branch-index
-  // order — interleaving is exactly what this model explores; the index-ordered
-  // concatenation (and the replay-stability that rests on it) is Lean's via T2, not
-  // re-imposed here.
-  action stepBranch = if (activeBranches == Set())
-    all { false, main' = main, branches' = branches, chk' = chk, led' = led, evt' = evt }
-  else {
-    nondet i = oneOf(activeBranches)
-    val b = branches[i]
-    val op = b.head()
-    val rest = b.tail()
-    all {
-      fires(rule(op, true), evt),               // the buggy handler has no rule for an await here
-      match op {
-        | Step(n) => all {
-            chk' = chk.union(Set(n)), branches' = branches.replaceAt(i, rest),
-            main' = main, led' = led, evt' = evt }
-        | Ledger(eid) => all {
-            led' = if (not(ledHas(led, eid))) led.append(eid) else led,
-            branches' = branches.replaceAt(i, rest),
-            main' = main, chk' = chk, evt' = evt }
-        | Await(_) => all {
-            branches' = branches.replaceAt(i, rest),
-            main' = main, chk' = chk, led' = led, evt' = evt }
-        | Gather => all {                         // never fires: a nested gather has no rule
-            branches' = branches, main' = main, chk' = chk, led' = led, evt' = evt }
-      }
-    }
+  action stutter = all {
+    emitted' = emitted, record' = record, runs' = runs, phase' = phase, waitingOn' = waitingOn,
+    refusedBy' = refusedBy, attempts' = attempts, faults' = faults, raced' = raced,
+    refusalWaited' = refusalWaited, faultBesidePark' = faultBesidePark, replayed' = replayed,
+    bothOpen' = bothOpen, last' = ("stutter", -1, -1),
   }
 
-  // the gather join: once every branch has drained (all inner programs empty), collapse
-  // `branches` back to empty — this completes the join and unblocks `stepMain`. (We
-  // collapse the drained `[[], []]` to `[]`; the gathered checkpoint/ledger effects are
-  // already merged into the shared state, in completion order — see the stepBranch note.)
-  action joinGather = all {
-    branches.length() > 0,
-    activeBranches == Set(),
-    branches' = [],
-    main' = main, chk' = chk, led' = led, evt' = evt }
-
-  // the environment delivers a specific event (always enabled — models the outside
-  // world; parameterized so fairness can target the awaited event)
-  action deliverEvent(e: int): bool = all {
-    evt' = evt.union(Set(e)),
-    main' = main, branches' = branches, chk' = chk, led' = led }
-
-  action deliver = {
-    nondet e = oneOf(events)
-    deliverEvent(e)
+  action step = any {
+    nondet late = Set(-1, 0, 1).oneOf()
+    nondet fault = Set(-1, 0, 1).oneOf()
+    claim(late, fault),
+    nondet b = BRANCHES.oneOf()
+    emitAny(b),
+    stutter,
   }
 
-  action step = any { stepMain, stepBranch, joinGather, deliver }
+  // --- safety ---
 
-  // --- invariants ---
+  // Each step's effect runs once: a branch's checkpoint is committed at its op, so a park, a
+  // refusal or a failed attempt elsewhere in the round keeps it for the replay.
+  val effectsOnce: bool = STEPS.forall(s => runs.get(s) <= 1)
 
-  // I2 (totality): every reachable configuration's active heads, the main head and every
-  // branch head, have a rule to fire on, a step or a resume. The buggy handler leaves the
-  // in-branch Await(7) with none, and a nested gather in `branchSpecs` would have none.
-  val total: bool =
-    (main.length() == 0 or hasRule(rule(main.head(), false))) and
-    branches.indices().forall(i =>
-      branches[i].length() == 0 or hasRule(rule(branches[i].head(), true)))
+  // A branch's step after its await is recorded only once its event approved it.
+  val awaitHonored: bool =
+    BRANCHES.forall(b => record.contains(after(b)) implies emitted.get(b) == "approve")
 
-  // An await's effect waits for its event: branch 0's row after `Await(7)` lands only once
-  // event 7 is delivered. The stuckness checks cannot see a rule that fires too early.
-  val awaitHonored: bool = ledHas(led, 20) implies evt.contains(7)
+  // The walk goes on past the gather only once every branch has run to its end.
+  val joinedWhole: bool = phase == "done" implies BRANCHES.forall(b => record.contains(after(b)))
 
-  // T3 cross-check carried over: the ledger never holds a duplicate.
-  val ledgerNodup: bool =
-    led.length() == led.foldl(Set(), (acc, x) => acc.union(Set(x))).size()
+  // The refusals the workflow catches are every branch's that refuses: thrown only once each
+  // branch's event is in.
+  val refusalsWhole: bool = phase == "refused" implies (
+    BRANCHES.forall(b => emitted.get(b) != "")
+    and refusedBy == BRANCHES.filter(b => emitted.get(b) == "deny"))
 
-  // === I3 liveness (temporal — a new rung) ===
-  //
-  // I2 (totality) said the handler always *can* act. I3 says it always eventually
-  // *makes progress to rest*: the whole workflow eventually terminates. This is a
-  // temporal property, and it is **conditional on fairness** — without it the trivial
-  // counterexample is "the environment delivers other events forever and never the
-  // awaited one," or "the scheduler stutters and never steps the parked branch." So
-  // the honest statement is `fairness implies eventuallyTerminates`.
-  //
-  // CHECK THESE WITH `--backend=tlc` (TLC fully supports temporal+fairness; Apalache's
-  // temporal support is experimental and prompts interactively). E.g.
-  //   quint verify gather.qnt --temporal=liveness --max-steps=14 --backend=tlc
+  // Only a failed step spends an attempt; the wake race does not.
+  invariant raceSpendsNoAttempt: bool = attempts == 1 + faults
 
-  val terminated: bool = main.length() == 0 and activeBranches == Set()
+  invariant safe: bool = all { effectsOnce, awaitHonored, joinedWhole, refusalsWhole }
 
-  // --- deadlock-freedom (a whole-STATE safety invariant, sibling to the per-head `total`) ---
-  // `total` checks every reachable op-head has a rule. `noDeadlock` checks every reachable
-  // non-terminal *configuration* can make progress now, or has a pending await that a
-  // delivery would unblock AND the handler can resume. It catches a stuck *state* even when
-  // it isn't a missing-rule one, which `total` cannot see. Quint invariants are state
-  // predicates rather than `enabled(action)`, so the heads' enabledness reads `rule` and
-  // `fires`, as the actions do, and the join and the main gate restate their guards.
-  val mainStepEnabled: bool =
-    main.length() > 0 and branches.length() == 0 and fires(rule(main.head(), false), evt)
+  // A parked task waits on a branch's event still to be emitted, which wakes it.
+  invariant noDeadlock: bool =
+    phase == "parked" implies (BRANCHES.contains(waitingOn) and emitted.get(waitingOn) == "")
 
-  val branchStepEnabled: bool =
-    activeBranches.exists(i => fires(rule(branches[i].head(), true), evt))
+  // --- liveness ---
 
-  val joinEnabled: bool = branches.length() > 0 and activeBranches == Set()
+  val terminated: bool = phase == "done" or phase == "refused"
 
-  // a not-yet-delivered, deliverable event whose await the handler will resume on delivery
-  val deliverWouldHelp: bool =
-    (main.length() > 0 and branches.length() == 0 and
-       deliveryUnblocks(rule(main.head(), false), evt))
-    or activeBranches.exists(i => deliveryUnblocks(rule(branches[i].head(), true), evt))
+  val vars = (emitted, record, runs, phase, waitingOn, refusedBy, attempts, faults)
 
-  // I2-adjacent: no reachable configuration is genuinely stuck. FIXED handler: holds.
-  // BUGGY handler: fires at `[[Await(7),Ledger(20)],[]]`, the in-branch await with no rule,
-  // which neither steps nor waits on a delivery.
-  val noDeadlock: bool =
-    terminated or mainStepEnabled or branchStepEnabled or joinEnabled or deliverWouldHelp
-
-  // Expected to be violated: a head parks on an undelivered event, so `awaitHonored` is checked
-  // where it can fail.
-  val neverParked: bool = not(deliverWouldHelp)
-
-  val vars = (main, branches, chk, led, evt)
-
-  temporal eventuallyTerminates = eventually(terminated)
-
-  // Weak fairness: an action continuously enabled eventually fires. We need the
-  // awaited event delivered (deliverEvent(7) is always enabled) and the work stepped.
-  // NOTE: aggregate `weakFair(stepBranch)` over the nondet branch pick is sufficient
-  // here ONLY because branches are finite — once branch 1 drains, branch 0 is the sole
-  // active one and WF must step it. Nested/looping branches (the 'Next' item) would
-  // need per-branch or strong fairness to avoid starvation; aggregate WF would not do.
+  // A claimable task is claimed, and each branch's event is emitted, in time.
   temporal fairness =
-    weakFair(deliverEvent(7), vars) and
-    weakFair(stepMain, vars) and
-    weakFair(stepBranch, vars) and
-    weakFair(joinGather, vars)
+    weakFair(claim(-1, -1), vars) and weakFair(emitAny(0), vars) and weakFair(emitAny(1), vars)
 
-  // I3: under fairness, the workflow terminates. FIXED handler: holds. BUGGY handler:
-  // fails — the in-branch await never resumes (its step is never enabled, so fairness
-  // cannot force it), so the gather never completes. Liveness pins the buggy handler's
-  // permanent stall, a failure mode distinct from (though here caused by) the I2 hole.
-  temporal liveness = fairness implies eventuallyTerminates
+  temporal liveness = fairness implies eventually(terminated)
 
-  // NON-VACUITY GUARD. `liveness` is vacuously true if `fairness` is satisfiable by no
-  // behavior. This property asserts "no fair behavior ever terminates" — so its
-  // **EXPECTED RESULT IS A VIOLATION**: the counterexample TLC returns is a fair,
-  // terminating run (routing through the Await(7) resume), which proves `fairness` is
-  // satisfiable and `liveness` is therefore not hollow. Check (expect a violation):
-  //   quint verify gather.qnt --temporal=nonVacuityWitness --max-steps=14 --backend=tlc
+  // NON-VACUITY GUARD: expected to be VIOLATED, by a fair run that ends, so `fairness` is
+  // satisfiable and `liveness` is not hollow (`FORMAL_EXPECT_VIOLATION`).
   temporal nonVacuityWitness = fairness implies always(not(terminated))
+
+  // --- the states the properties quantify over, each reached ---
+  observation reachedDone: bool = phase == "done"
+  observation reachedRefused: bool = phase == "refused"
+  observation reachedParked: bool = phase == "parked"
+  observation reachedWakeRace: bool = raced
+  observation reachedRefusalWaited: bool = refusalWaited
+  observation reachedFaultBesidePark: bool = faultBesidePark
+  observation reachedReplay: bool = replayed
+  observation reachedBothOpen: bool = bothOpen
+
+  // Runs that end, each written as a trace the replay test runs on both engines
+  // (`scripts/quint_traces.py`): violated where reachable.
+  val neverEndsDone: bool = not(phase == "done" and replayed)
+  val neverEndsDoneFromBothOpen: bool = not(phase == "done" and bothOpen)
+  val neverEndsDoneAfterRace: bool = not(phase == "done" and raced)
+  val neverEndsRefusedAfterWait: bool = not(phase == "refused" and refusalWaited)
+  val neverEndsDoneAfterFault: bool = not(phase == "done" and faultBesidePark)
 }
