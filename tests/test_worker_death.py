@@ -20,7 +20,7 @@ import psycopg
 import pytest
 from _clock import HeldClock
 from _conformance import IMMEDIATE_RETRY, private
-from _death import DIED, ORDER, SCENARIOS, cut, program
+from _death import EXITS, ORDER, SCENARIOS, cut, program
 from _durable import DSN, pg_ready
 from _schedules import Turnstile, ledger_path
 
@@ -59,7 +59,7 @@ def die(engine: str, where: str, task: str, scenario: str) -> None:
         capture_output=True,
         timeout=60,
     )
-    assert child.returncode == DIED, child.stderr.decode()
+    assert child.returncode == EXITS[scenario], child.stderr.decode()
 
 
 def appended(names: Any) -> list[str]:
@@ -202,6 +202,18 @@ def test_a_losers_op_the_death_interrupted_after_the_choice_never_reruns(tmp_pat
     assert died.recovered_rows == ["l0", "w0"], "l1 never ran"
     assert died.recovered_appended == ["w0"], "l0 was never run again after the choice"
     assert died.result == [["Won", 0], ["Stopped", 1]]
+
+
+@pytest.mark.parametrize("death", ENGINES)
+def test_a_worker_whose_barrier_gives_up_exits_and_its_next_attempt_completes(tmp_path, death):
+    """The race's choice fails to save while the loser's first append never returns: the barrier
+    gives up on the loser, the worker process exits, and nothing is recorded for the attempt, so
+    the claim expires and the next attempt completes the run from the record."""
+    died = death(tmp_path, "stuck")
+
+    assert died.appended == ["w0"], "the winner's append committed, and the loser's never did"
+    assert died.ended == ("completed", 2)
+    assert died.recovered_rows.count("w0") == 1
 
 
 def test_an_injected_fault_at_the_cut_lets_a_sibling_commit(backend):

@@ -2,7 +2,7 @@
 
 `gather` is an effect (`yield from gather([b0, b1, ...])`), not a host-language
 helper. RecordingHandler runs the branches under structured concurrency
-(asyncio.TaskGroup), joins them in **branch order** (never completion order), and
+(`BranchThreads`), joins them in **branch order** (never completion order), and
 records each branch's LEAF ops keyed by their `gather:{g},{i};` path (the gather itself
 is pure structure, with no entry of its own). ReplayHandler
 re-runs the branch generators sequentially, feeding each leaf its recorded result and
@@ -274,7 +274,7 @@ def _ok_branch():
 
 
 def test_L5_concurrent_gather_branch_failure_is_an_exceptiongroup_uncatchable():
-    # L5, concurrent mode (RecordingHandler's TaskGroup): a branch failure surfaces as an
+    # L5, concurrent mode (RecordingHandler's `BranchThreads`): a branch failure surfaces as an
     # ExceptionGroup AND is NOT catchable by a try/except around `yield from gather(...)` — it
     # propagates from the handler loop, never delivered into the workflow via gen.throw.
     def raising():

@@ -11,10 +11,12 @@ an Option-C coroutine, since both speak ``.send()`` / yield over the same ops.
 """
 
 import asyncio
+import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from typing import Any, assert_never
 
 from pydantic_core import to_jsonable_python
@@ -27,8 +29,11 @@ from effective.govern import all_refusals, delivered
 from effective.handlers.admission import ChoiceBox, drive_racing
 from effective.handlers.base import (
     NO_RACE,
+    NOT_ABANDONED,
+    Abandoned,
     BranchRaised,
     BranchStopped,
+    BranchThreads,
     Racing,
     Stop,
     Stopping,
@@ -39,6 +44,7 @@ from effective.handlers.base import (
     branch_slot,
     deadline_of,
     ending_of,
+    every_branch,
     forwards_held,
     keyed_call,
     kinded_name,
@@ -400,6 +406,7 @@ class RecordingHandler:
         _prefix: str = "",
         _in_gather: bool = False,
         _stop: Stop = NO_RACE,
+        _abandoned: Abandoned = NOT_ABANDONED,
     ) -> None:
         # A `dict` is COPIED — it is the caller's, and 111 fixtures build one inline, so a later
         # mutation must not leak in. Any other Mapping is used AS GIVEN, because a Mapping that
@@ -444,6 +451,8 @@ class RecordingHandler:
         self._in_gather = _in_gather
         # When this handler, as a race loser or inside one, must stop at its next admission.
         self._stop = _stop
+        # The barriers enclosing this handler's walk that have abandoned their branches.
+        self._abandoned = _abandoned
         self._position = FramePosition()
 
     def run[T](self, program: Callable[[], Effect[T]]) -> T | Suspended[T]:
@@ -475,7 +484,7 @@ class RecordingHandler:
         # ADMISSION. Once its race's choice is saved, a loser stops at its next op of any kind,
         # a structure included: a recording has no earlier attempt to replay, so every op past
         # the choice is new work. The generator is abandoned at a yield it never resumes from.
-        if self._stop.now():
+        if self._stop.now() or self._abandoned.now():
             raise Stopping
         if self._stop.racing and isinstance(op, AwaitEvent | SleepUntil):
             refuse_a_park_in_a_race_branch(op, self._prefix)
@@ -726,7 +735,7 @@ class RecordingHandler:
 
         Each branch *i* of the *g*-th gather in this handler runs in a child handler whose
         keys are namespaced ``{self._prefix}gather:{g},{i};``, in its own thread, so there
-        is no shared mutation while they run concurrently. An ``asyncio.TaskGroup`` is the
+        is no shared mutation while they run concurrently. ``BranchThreads`` is the
         structured scope: it barriers on all branches, each branch runs to its end, and the
         branches' exceptions surface together as one ``ExceptionGroup``. Post-barrier the branch
         traces are merged into this handler's trace in **branch-index order** (never completion
@@ -741,29 +750,32 @@ class RecordingHandler:
     async def _gather_async(
         self, g: int, branches: tuple[Callable[[], Any], ...]
     ) -> list[Any] | GatherSuspended[Any]:
-        async def run_branch(i: int, thunk: Callable[[], Any]) -> tuple[RecordingHandler, Any]:
-            child = RecordingHandler(
+        abandon = threading.Event()
+        handlers = [
+            RecordingHandler(
                 responses=self.responses,
                 op_layers=self.op_layers,
                 _prefix=self._prefix + gather_prefix(g, i),
                 _in_gather=True,
                 _stop=self._stop,
+                _abandoned=self._abandoned.within(abandon),
             )
-            # A branch park is a VALUE at the barrier: the child returns its
-            # Suspended, the round completes, and the merge is DEFERRED — merging
-            # completed siblings early would put their entries ahead of a parked
-            # branch's later ones and break the branch-index replay order. A branch's exception
-            # is a value too, so no branch's error cancels a sibling that would raise its own.
-            try:
-                return child, await asyncio.to_thread(child.run, thunk)
-            except Stopping:
-                return child, BranchStopped()
-            except Exception as raised:
-                return child, BranchRaised(raised)
-
-        async with asyncio.TaskGroup() as tg:
-            tasks = [tg.create_task(run_branch(i, b)) for i, b in enumerate(branches)]
-        children = [task.result() for task in tasks]
+            for i in range(len(branches))
+        ]
+        # A branch park is a VALUE at the barrier: the child returns its Suspended, the round
+        # completes, and the merge is DEFERRED — merging completed siblings early would put their
+        # entries ahead of a parked branch's later ones and break the branch-index replay order. A
+        # branch's exception is a value too, so no branch's error cancels a sibling that would
+        # raise its own.
+        async with BranchThreads(len(branches), abandon) as threads:
+            ended = await every_branch(
+                threads,
+                (
+                    partial(branch_slot, child.run, thunk)
+                    for child, thunk in zip(handlers, branches, strict=True)
+                ),
+            )
+        children = list(zip(handlers, ended, strict=True))
         lowest = next((slot for _, slot in children if isinstance(slot, Suspended)), None)
         slots = [slot for _, slot in children]
         if (raised := barrier_errors(slots, parked=lowest is not None)) is not None:
@@ -799,7 +811,7 @@ class RecordingHandler:
         under its lock at its next admission. The race returns at the barrier, and its record is
         the choice, each branch's ops in branch-index order, then the endings."""
         r, chosen = self._position.next_race(), ChoiceBox()
-        tree = self._stop.tree_lock()
+        tree, abandon = self._stop.tree_lock(), threading.Event()
 
         def child(i: int) -> RecordingHandler:
             return RecordingHandler(
@@ -808,6 +820,7 @@ class RecordingHandler:
                 _prefix=self._prefix + race_prefix(r, i),
                 _in_gather=True,
                 _stop=self._stop.within(lambda: chosen.loses(i), tree),
+                _abandoned=self._abandoned.within(abandon),
             )
 
         children = [child(i) for i in range(len(op.branches))]
@@ -820,6 +833,7 @@ class RecordingHandler:
             enclosed=self._stop.now,
             tree=tree,
             deadline=deadline_of(op),
+            abandon=abandon,
         )
         slots = asyncio.run(racing.concurrently())
         merged = list(zip(children, slots, strict=True))
@@ -901,8 +915,9 @@ class RecordingHandler:
         return False, None
 
     def _stop_if_chosen(self) -> None:
-        """Stop this loser once its race's choice is saved: new work is past the choice."""
-        if self._stop.now():
+        """Stop this loser once its race's choice is saved, and this branch once its barrier has
+        abandoned it: new work is past either."""
+        if self._stop.now() or self._abandoned.now():
             raise Stopping
 
     def _ledgered(self, op: AppendLedgerRow | ReadLedgerRow, here: Key) -> Any:

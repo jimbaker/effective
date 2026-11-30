@@ -7,9 +7,9 @@ effect, a layer's injected ops included.
 
 | state                 | lock                        | read by                                   |
 |-----------------------|-----------------------------|-------------------------------------------|
-| a cursor's count, its | the cursor's own            | its branch, per op; the publisher, once   |
-| bounds, `sealed`      |                             | per decision                              |
-| a race's members, cut | the race tree's lock `T`    | registration, retirement, publication     |
+| a cursor's count, its | the cursor's own; `T` too   | its branch, per op; the publisher, once   |
+| bounds, `sealed`      | for a barrier's accrual     | per decision                              |
+| a race's members, cut | the race tree's lock `T`    | registration, unregistration, publication |
 | a race's choice       | its `ChoiceBox`'s own       | the barrier; the recorder's stop tests    |
 | a handler's `_free`,  | none: confined to the       | that thread; its parent only after the    |
 | `_halted`, `_gated`,  | handler's thread            | branch's future has joined                |
@@ -49,7 +49,7 @@ class Halt(Exception):
 @dataclass(frozen=True)
 class Bound:
     """One enclosing race's limit on a cursor: `limit` walk ops, exact when the choice's horizon
-    named this cursor and a cap folded from a finished parent otherwise."""
+    named this cursor and, otherwise, a cap carried down from its parent's remaining limit."""
 
     race: RaceState
     index: int
@@ -117,11 +117,14 @@ class Cursor:
             )
         return child
 
-    def fold(self, finished: int) -> None:
-        """Count a structure whose children have all ended, and their work, as this thread's own,
-        so a replay's cap covers them."""
+    def accrue(self, ended: int) -> None:
+        """Add a gather or race whose branches have all ended to this thread's count: one op for
+        the gather or race itself, plus `ended`, the ops its branches counted, so a replay's cap
+        covers them. The caller holds `T`: a publisher seals only while it holds `T`, so this
+        count never changes under a seal, and a choice reads it either before or after the
+        branches' ops reach it, with the branches still live before."""
         with self.lock:
-            self.count += 1 + finished
+            self.count += 1 + ended
 
 
 class ChoiceBox:
@@ -153,7 +156,7 @@ class RaceState:
         self.members: dict[str, Cursor] = {}
 
     def register(self, cursor: Cursor, index: int | None = None) -> None:
-        """Enroll `cursor`: a branch, when `index` is given, and its descendants otherwise. The
+        """Register `cursor`: a branch, when `index` is given, and its descendants otherwise. The
         caller holds `T`."""
         if index is not None:
             choice = self.box.current()
@@ -161,7 +164,7 @@ class RaceState:
                 cursor.bounds += (Bound(self, index, choice, self.cut.get(cursor.frame, 0)),)
         self.members[cursor.frame] = cursor
 
-    def retire(self, cursor: Cursor) -> None:
+    def unregister(self, cursor: Cursor) -> None:
         """Remove a cursor whose thread has ended. The caller holds `T`."""
         self.members.pop(cursor.frame, None)
 

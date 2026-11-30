@@ -14,6 +14,8 @@ repeat returns the task already spawned under it.
 """
 
 import json
+import os
+import sys
 import time
 import traceback
 from collections.abc import Callable
@@ -22,6 +24,8 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
+
+from effective.handlers.base import IncompleteJoin
 
 if TYPE_CHECKING:
     from effective.engines.absurd import AbsurdEngine
@@ -161,6 +165,34 @@ CLAIM_TIMEOUT_SECONDS: int = 120
 """How long a claim holds a task before another worker may take it, the same on both engines and
 named as Absurd names it (`absurd.CLAIM_TIMEOUT_SECONDS`, `sqlite.CLAIM_TIMEOUT_SECONDS`): the
 SDK's default claim timeout. A checkpoint the claim writes renews it on either engine."""
+
+INCOMPLETE_JOIN_EXIT = 75
+"""The status a worker process exits with when a barrier gave up on branches still running
+(`EX_TEMPFAIL`): the task is not failed, and its next attempt runs once the claim expires."""
+
+
+def exit_on_incomplete_join[T](work: Callable[[], T]) -> T:
+    """Run a worker process's `work`, such as one engine's `work_batch`, ending the process at once
+    when a barrier raises `IncompleteJoin`.
+
+        while True:
+            exit_on_incomplete_join(engine.work_batch)
+
+    The branches the barrier gave up on are threads in this process, and only the process's end
+    stops them, which ends any overlap with the task's next attempt. `os._exit`, since an orderly
+    exit waits for every executor thread and would wait for them. Neither engine's worker records
+    anything for `IncompleteJoin`, a `BaseException`, so the claim expires and the task's next
+    attempt replays from the record. Embed a worker without this, in a process that must outlive
+    one, and the error reaches the caller instead."""
+    try:
+        return work()
+    except IncompleteJoin as incomplete:
+        try:
+            traceback.print_exception(incomplete)  # with the error that made the barrier give up
+            sys.stderr.flush()
+        finally:
+            os._exit(INCOMPLETE_JOIN_EXIT)
+
 
 REPARK_MARGIN = 0.25
 """Seconds past its engine's clock at which a repark parks a task, the same on both engines.

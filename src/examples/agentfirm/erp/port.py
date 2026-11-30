@@ -31,7 +31,8 @@ A retire answers the entry its key's post landed, and whether it stands unrevers
 landed nothing is held void by the retire, and an op sent under it later is `Refused`, so a post an
 expired attempt sent lands nothing once its key is retired. The retire and the post claim the key
 the same way, so of the two overlapping on one key, either the post lands and the retire answers
-it, or the retire holds the key and the post is refused.
+it, or the retire holds the key and the post is refused. A retire may expect a memo, and is then
+refused an entry that reads as another.
 
 An entry is named by the id its adapter gives it, or by the id of a document the books hold, such
 as an invoice or a payment. An issued invoice is held by its document id from then on: the document
@@ -131,6 +132,11 @@ class Retire(BaseModel):
 
     op: Literal["retire"] = "retire"
     retires: str
+    expects: PostMemo | None = None
+    """The memo the key's post asked for, compared as a replay of that post compares it. An entry
+    that reads as another is `Refused`, and a draft of it is left a draft. The comparison and the
+    post of a draft are two calls, as a post's are, so a draft edited between them is posted and
+    then refused."""
 
 
 class Read(BaseModel):

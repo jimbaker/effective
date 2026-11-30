@@ -15,9 +15,14 @@ from test_grammar_induction import ATOMS, CELLS, _compose
 
 from effective.govern import GOVERN
 from effective.graph.view import from_keys, project
+from effective.handlers.base import gated_record, refusal_record
 from effective.keys import Key, Segment, Tag, compose_key
 from effective.keys.frame import (
+    ARM_TAGS,
+    FRAME_ARMS,
+    RECORD_TAGS,
     admits,
+    frame_path,
     leads_with_an_arm,
     past_frames,
     scope_prefix,
@@ -34,7 +39,7 @@ from effective.keys.grammar import (
     parse,
     split_occurrence,
 )
-from effective.keys.processor import gather_prefix
+from effective.keys.processor import gather_prefix, race_prefix
 
 READ = (
     "$awaitEvent:ask:foo",
@@ -130,6 +135,42 @@ def test_the_composer_refuses_a_foreign_tag_at_a_term_head(template, names):
 def test_a_scope_atom_carrying_an_occurrence_is_refused():
     with pytest.raises(ValueError, match="occurrence"):
         scope_prefix(Key.parse("rec:1#2"))
+
+
+@pytest.mark.parametrize("arm", [a for a in ARM_TAGS if a not in FRAME_ARMS])
+def test_a_scope_atom_opening_with_an_op_arm_is_refused(arm):
+    """`split_frames` ends a path's frames at the first op arm, so a frame opening with one would
+    be read back as the start of the op's own key, and the path would lose it."""
+    with pytest.raises(ValueError, match=f"op arm {arm!r}"):
+        scope_prefix(Key.parse(f"{arm}:3"))
+
+
+def test_the_record_tags_are_the_ones_a_branchs_records_put_in_front_of_a_key():
+    placed = Key.parse("step;tool:act")
+    leading = {record(placed).terms()[0].tag for record in (refusal_record, gated_record)}
+    assert leading == set(RECORD_TAGS)
+
+
+@pytest.mark.parametrize("tag", RECORD_TAGS)
+def test_a_scope_named_for_a_record_is_refused(tag):
+    """A race branch records a refusal at `refusal;{key}` within its frames, which is where a
+    step of the same key inside a scope `refusal` would store its checkpoint: that step would
+    read the record as its own result and never run."""
+    from effective.ops import CompositionRefused, Scoped
+
+    with pytest.raises(CompositionRefused, match=f"record tag {tag!r}"):
+        Scoped(scope=Key.parse(tag), body=lambda: None)
+    with pytest.raises(ValueError, match=f"record tag {tag!r}"):
+        scope_prefix(Key.parse(f"{tag}:1"))
+
+
+def test_a_path_of_scopes_and_branches_splits_back_to_its_frames():
+    frames = ["rec:0", gather_prefix(1, 2).removesuffix(";"), "d:4", race_prefix(0, 1)[:-1]]
+    path = ""
+    for frame in frames:
+        path = frame_path(path, Key.parse(frame))
+    key = Key.parse("step;tool:x").prefixed(path)
+    assert split_frames(key.stored()) == (tuple(frames), "step;tool:x")
 
 
 def test_a_key_prefixed_by_a_fragment_carrying_an_occurrence_is_refused():

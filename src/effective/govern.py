@@ -48,7 +48,7 @@ from typing import Any, Protocol, assert_never, runtime_checkable
 
 from pydantic import BaseModel, Field, model_validator
 
-from effective.cost import Feature, has, held
+from effective.cost import Feature, has, held, under
 from effective.keys import AuthorityTag, Index, Key, Name, Run, Scope, Segment, compose_key
 from effective.keys.grammar import render_terms
 from effective.layers import (
@@ -197,9 +197,11 @@ class Share:
         return Share(self.fraction / n, self.base + self.spent / self.fraction)
 
     def exceeded(self, ceiling: float) -> Exceeded | None:
-        """`Exceeded` when this branch's spend reached its part of `ceiling`."""
+        """`Exceeded` when this branch's spend is not `under` its part of `ceiling`."""
         allowed = self.allowed(ceiling)
-        return Exceeded(self.spent, allowed, branch=True) if self.spent >= allowed else None
+        return (
+            Exceeded(self.spent, allowed, branch=True) if not under(self.spent, allowed) else None
+        )
 
 
 WHOLE = Share(1.0, 0.0)
@@ -268,11 +270,15 @@ class ChildRefused(Exception):
 
 
 REFUSALS: tuple[type[Exception], ...] = (Refused, ChildRefused)
-"""The runtime refusals. A gate's refusal re-derives on a retry from what the record holds, so
-every attempt reaches the same one. A refusal whose state the record does not hold, such as a
-service's token cap, is asked again. In a race branch, a domain's `Refused` is recorded and
-served again without a call, while a subclass of it is recorded and asked again
-(`handlers.base.refusal_record`)."""
+"""The runtime refusals. A refusal is stable by contract: for a fixed program and task record, an
+op refused once is refused again on every later attempt of its task, as the same type with the
+same reason and fields, so a failure of refusals alone fails the task at once
+(`handlers.base.failing_leaf`). A gate keeps the contract by construction, since its refusal
+re-derives from what the record holds. A domain whose refusal rests on state the record does not
+hold, such as a service's token cap, is asked again on a later attempt and owes the same answer;
+a condition meant to clear within a task's retries parks or raises a retryable error instead. In
+a race branch, a domain's `Refused` is recorded and served again without a call, while a subclass
+of it is recorded and asked again (`handlers.base.refusal_record`)."""
 
 
 def all_refusals(raised: BaseException) -> bool:
@@ -614,10 +620,11 @@ class Policy(Protocol):
 def combine(verdicts: Iterable[Verdict]) -> Verdict:
     """The council's conjunctive fold — `govern`'s decision, as ONE explicit transition.
 
-    Any `Refuse` refuses (carrying every refusing reason); else any `Park` parks (fusing every
-    ask into one park); else `Proceed`. Total and deterministic. The VERDICT is order-free: a
-    permutation of the input gives the same constructor. The fused payload preserves argument
-    order, so a fused prompt reads in the order the gate was assembled.
+    Any `Refuse` refuses (carrying every refusing reason, and the first spend given); else any
+    `Park` parks (fusing every ask into one park); else `Proceed`. Total and deterministic. The
+    verdict is order-free: permuting the input preserves the constructor, and whether a refusal
+    carries a spend, so the gate raises the same exception. Reasons and asks keep the input's
+    order, and a refusal carries the first spend given.
 
     Refuse dominating Park is the fail-closed direction: a gate never asks a human to grant past
     a policy that has already said no.

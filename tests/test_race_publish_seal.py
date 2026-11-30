@@ -9,6 +9,7 @@ tick waits until the bounds carry the choice and then stops.
 | seal, then read the count into the cut | the count is read under the seal        |
 | write the bounds, then unseal          | the unseal follows the bounds           |
 | a tick in the store write waits it out | a loser admitted during the store write |
+| a failed write installs no choice       | a failed save leaves the loser free     |
 
 The first two watch the cursor's own state, so they hold on any scheduler; the third drives a
 real tick through the window.
@@ -17,6 +18,7 @@ real tick through the window.
 import threading
 from typing import Any
 
+import pytest
 from _witness import WatchedCondition
 from test_race_shapes import HOLD, until
 
@@ -102,3 +104,18 @@ def test_the_count_is_read_under_the_seal():
 
 def test_the_unseal_follows_the_bounds():
     assert _published().unsealed_as_loser == [True]
+
+
+def test_a_failed_save_leaves_the_loser_free():
+    race = RaceState(None, {})
+    loser = Cursor("branch:1")
+    race.register(loser, index=1)
+
+    def settle(value: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("the store refused the choice")
+
+    with pytest.raises(RuntimeError, match="refused the choice"):
+        race.publish(Choice("winners", (0,), (0,)), settle)
+
+    assert (race.box.current(), loser.sealed, loser.stopped()) == (None, False, False)
+    assert loser.tick(leaf=True)

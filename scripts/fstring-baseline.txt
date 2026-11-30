@@ -698,7 +698,6 @@ src/examples/agentfirm/manifest.py :: 'height  adopts from ' :: raise -> structu
 src/examples/agentfirm/saga.py :: 'a compensable leg and only a compensable leg has an undo: ' :: raise -> structured exception
 src/examples/agentfirm/saga.py :: 'a saga continues at one of its retriable legs, not ' :: raise -> structured exception
 src/examples/agentfirm/saga.py :: 'compensable, then at most one pivot, then retriable: ' :: raise -> structured exception
-src/examples/agentfirm/saga.py :: 'the undo of  was rejected: ' :: raise -> structured exception
 src/examples/agentfirm/world.py :: 'an unreadable tool call: ' :: raise -> structured exception
 src/examples/coder/tools.py :: ' was left unchanged: ' :: raise -> structured exception
 src/examples/coder/tools.py :: 'There is no file . The project has: .' :: raise -> structured exception

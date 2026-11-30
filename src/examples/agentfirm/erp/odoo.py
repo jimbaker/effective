@@ -190,6 +190,9 @@ DESCRIBED = (
 )
 """The fields a keyed move is checked against the op by: a key names one move, and only it."""
 
+ANOTHER_MOVE = "the key names another move"
+"""What an op is refused with when its key names an entry it does not describe."""
+
 MIRROR = {"out_refund": "out_invoice", "out_invoice": "out_refund"}
 """The move type of the entry that reverses a move of each type."""
 
@@ -418,8 +421,8 @@ class OdooErp:
                 return self._unretired(key, partial(self._receipt, key, op))
             case Apply() | Unapply():
                 return self._matching(op, key)
-            case Retire(retires=retires):
-                return self._retire(retires)
+            case Retire(retires=retires, expects=expects):
+                return self._retire(retires, expects)
             case Read(invoice=invoice) if self._held(invoice):
                 return Statement(owed=self.residual(invoice), entries=self.entries(invoice))
             case Read(invoice=invoice):
@@ -437,9 +440,10 @@ class OdooErp:
             self._reap_payments_named(retired.name)
             return Refused(reason="the key was retired", about={"key": retired.name})
 
-    def _retire(self, key: str) -> Retired:
+    def _retire(self, key: str, expects: PostMemo | None) -> Retired | Refused:
         """The entry the key names, a move or a received payment's, posted if it is still a
-        draft, or the key held void."""
+        draft, or the key held void. An entry that is not the memo expected is refused, before it
+        is posted."""
         name, found = name_of(key), Found.EXISTING
         if self._claim(name, MODULE) is None:
             void = {"module": MODULE, "name": name, "model": RETIRED, "res_id": 0}
@@ -451,14 +455,35 @@ class OdooErp:
         match self._claim(name, MODULE):
             case (model, _) if model == RETIRED:
                 return Retired(entry=None, standing=False, found=found)
+            case ("account.move", int(move)) if expects is not None:
+                return self._retired_memo(name, move, expects)
             case ("account.move", int(move)):
                 return self._retired_entry(self._posted_move(name, move))
+            case ("account.payment", int(payment)) if expects is not None:
+                return Refused(reason=ANOTHER_MOVE, about={"payment": str(payment)})
             case ("account.payment", int(payment)):
                 return self._retired_entry(self._posted_payment(name, payment))
             case None:
                 raise RetireUnread(name, None)
             case unexpected:
                 raise ClaimDiverged(name, unexpected)
+
+    def _retired_memo(self, name: str, move: int, expects: PostMemo) -> Retired | Refused:
+        """The move a retired key names, when it is the memo expected, read again once posted."""
+        asked: Row | Refused = self._row(expects, fresh=False)
+        match asked:
+            case Refused():
+                return asked
+            case Row():
+                another = Refused(reason=ANOTHER_MOVE, about={"move": str(move)})
+                if asked.described(self._read(move, *DESCRIBED)) != asked:
+                    return another
+                self._posted_move(name, move)
+                if asked.described(self._read(move, *DESCRIBED)) != asked:
+                    return another
+                return self._retired_entry(move)
+            case unreachable:
+                assert_never(unreachable)
 
     def _retired_entry(self, move: int) -> Retired:
         return Retired(entry=str(move), standing=not self._reversed(move), found=Found.EXISTING)
@@ -799,7 +824,7 @@ class OdooErp:
             case (draft, _) if row.described(self._read(draft, *DESCRIBED)) != row:
                 # Checked however the draft was found: an orphan adopted, or one recovered after
                 # a load whose answer was lost, may be another attempt's under the same key.
-                return Refused(reason="the key names another move", about={"move": str(draft)})
+                return Refused(reason=ANOTHER_MOVE, about={"move": str(draft)})
             case (draft, found):
                 pass
             case unreachable:
@@ -844,9 +869,7 @@ class OdooErp:
                     self._read(held, "narration")["narration"] or ""
                 ):
                     if row.described(self._read(held, *DESCRIBED)) != row:
-                        return Refused(
-                            reason="the key names another move", about={"move": str(held)}
-                        )
+                        return Refused(reason=ANOTHER_MOVE, about={"move": str(held)})
                     return held
                 case None:
                     raise ClaimUnread(document)
@@ -1114,7 +1137,7 @@ class OdooErp:
         fields = ("state", "date", *DESCRIBED)
         match self._read(move, *fields):
             case held if row.described(held) != row:
-                return Refused(reason="the key names another move", about={"move": str(move)})
+                return Refused(reason=ANOTHER_MOVE, about={"move": str(move)})
             case {"state": "draft"}:
                 with suppress(Unknown):
                     self.transport.call("account.move", "action_post", [move])
@@ -1124,7 +1147,7 @@ class OdooErp:
                 raise Unknown(f"move {move} reads as {unexpected!r}")
         match self._read(move, *fields):
             case held if row.described(held) != row:
-                return Refused(reason="the key names another move", about={"move": str(move)})
+                return Refused(reason=ANOTHER_MOVE, about={"move": str(move)})
             case {"state": "posted"} if self._reversed(move):
                 return Refused(reason="the key names a reversed move", about={"move": str(move)})
             case {"state": "posted", "date": str(date), "amount_total": total}:

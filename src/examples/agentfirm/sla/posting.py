@@ -20,8 +20,11 @@ an open generation to another invocation is a person's ruling, and so is an open
 row holds no token, which `Untokened` names. After a compensation the port
 confirms, the admission stands and the next call posts in a new generation with new keys; the
 earlier generation is fenced, since the port refuses a key naming a reversed memo. A compensation
-the port rejects fails the run with the generation open and no ending recorded, so the retry of
-its invocation resumes it under its keys.
+the port rejects fails its task (`saga.UndoRejected`) with the generation open, its memo standing,
+and no ending recorded. The refusal is on the task's record, so no retry of it asks the port again,
+and a later invocation answers `InFlight`: the generation is a person's to close. A memo the ERP
+refuses has its key retired before the generation is compensated (`ar.posted_memo`), and a key
+naming anything but the memo standing leaves the generation open in the same way.
 
 The posting's plan is data (`plan_of`): the memo, dated when the credit is admitted, and its
 application, each with the step that undoes it, every argument fixed but the memo's entry and the
@@ -41,7 +44,17 @@ from effective.api import Effect, claim_ledger, read_ledger, scoped
 from effective.keys import Index, Key, Name, Subject, compose_key
 from effective.ops import LedgerRow, Named
 
-from ..ar import ERP, Planned, Replanned, Sent, key_of, performed, planned
+from ..ar import (
+    ERP,
+    RETIRE_MEMO,
+    Planned,
+    Replanned,
+    Sent,
+    key_of,
+    performed,
+    planned,
+    posted_memo,
+)
 from ..erp.port import OPS, PostMemo
 from ..saga import Compensated, Completed, Ended, Leg, LegKind, Outcome, Unlanded, saga
 from .claim import Credit, StaleCredit, committed, credit_of
@@ -228,8 +241,13 @@ def _legs(plan: list[Planned], credit: Credit, generation: int) -> list[Leg]:
 
     def sending(sent: Sent) -> Callable[[Any], Effect[Outcome]]:
         def send(landed: Any) -> Effect[Outcome]:
-            op = OPS.validate_python(sent.args_with(landed, key))
-            return performed(sent.step, op, fact_of(credit, generation, sent.step))
+            fact = fact_of(credit, generation, sent.step)
+            match OPS.validate_python(sent.args_with(landed, key)):
+                case PostMemo() as memo:
+                    retire = fact_of(credit, generation, RETIRE_MEMO)
+                    return posted_memo(sent.step, memo, fact, retire)
+                case op:
+                    return performed(sent.step, op, fact)
 
         return send
 

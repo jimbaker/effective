@@ -1,5 +1,6 @@
 """Two positions in one run never share a key: every walk places a repeated key at `#n`."""
 
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -8,7 +9,7 @@ import pytest
 from _conformance import PG_DSN, CountingDomain, Fault
 from _steps import placed_step
 
-from effective.api import await_event, call_tool, scoped
+from effective.api import append_ledger, await_event, call_tool, read_ledger, scoped, sleep_until
 from effective.budget import Grant, MeasuredBudget, depth_grant_name
 from effective.checkpoints import is_step_checkpoint
 from effective.cost import Usage
@@ -17,7 +18,7 @@ from effective.handlers.base import op_key
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.handlers.replay import ReplayHandler, ReplayMismatch
 from effective.keys import Key, Name, compose_key
-from effective.ops import AwaitEvent
+from effective.ops import AwaitEvent, CompositionRefused, LedgerRow, SleepUntil
 
 LANE = compose_key(t"lane:{Name('p')}")
 GO = compose_key(t"go")
@@ -175,3 +176,64 @@ def test_a_fork_tail_asks_a_settlement_name_at_the_prefix_count():
         grants={GRANT.occurrence(2): answer},
     )
     assert (tail.parked_at, tail.result) == (None, [answer, 99, answer])
+
+
+def _reads_a_numbered_id():
+    first = yield from read_ledger(Key.parse("row").occurrence(2))
+    second = yield from read_ledger(Key.parse("row").occurrence(2))
+    return [first, second]
+
+
+def _appends_under_a_numbered_id():
+    yield from append_ledger(LedgerRow(event_id=Key.parse("row").occurrence(2)))
+
+
+@pytest.mark.parametrize("workflow", [_reads_a_numbered_id, _appends_under_a_numbered_id])
+def test_the_recorder_refuses_a_ledger_id_an_author_numbered(workflow):
+    """The walk places a numbered key as written, so two reads of `row#2` would share one key."""
+    with pytest.raises(CompositionRefused, match="carries an occurrence"):
+        RecordingHandler(responses={}).run(workflow)
+
+
+@pytest.mark.parametrize("workflow", [_reads_a_numbered_id, _appends_under_a_numbered_id])
+def test_the_engines_refuse_a_ledger_id_an_author_numbered(backend, workflow):
+    run_id = f"r-{uuid4().hex[:8]}"
+    backend.register(run_id, lambda run_id="": workflow(), CountingDomain(), Fault(None), ())
+    failure = backend.run_until_result(backend.spawn(run_id, run_id)).failure
+    assert failure is not None
+    assert "carries an occurrence" in failure.text
+    assert "already carries occurrence" not in failure.text
+
+
+def _a_numbered_append_beside_each_sleep(op):
+    """A layer that appends under a numbered id while the walk places a sleep."""
+    if isinstance(op, SleepUntil):
+        yield from append_ledger(LedgerRow(event_id=Key.parse("row").occurrence(2)))
+    return (yield op)
+
+
+def _sleeps():
+    yield from sleep_until(datetime(2026, 1, 1, tzinfo=UTC))
+
+
+def test_the_recorder_refuses_a_numbered_ledger_id_a_layer_appends_beside_a_sleep():
+    """A sleep's placed name stands in only for a positional op's missing key, never for a
+    refusal."""
+    with pytest.raises(CompositionRefused, match="carries an occurrence"):
+        RecordingHandler(responses={}, op_layers=[_a_numbered_append_beside_each_sleep]).run(
+            _sleeps
+        )
+
+
+def test_the_engines_refuse_a_numbered_ledger_id_a_layer_appends_beside_a_sleep(backend):
+    run_id = f"r-{uuid4().hex[:8]}"
+    backend.register(
+        run_id,
+        lambda run_id="": _sleeps(),
+        CountingDomain(),
+        Fault(None),
+        (_a_numbered_append_beside_each_sleep,),
+    )
+    failure = backend.run_until_result(backend.spawn(run_id, run_id)).failure
+    assert failure is not None
+    assert "carries an occurrence" in failure.text

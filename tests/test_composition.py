@@ -289,7 +289,7 @@ def test_an_absolute_await_reroutes_under_a_scope_and_is_refused_in_a_branch(out
     if disposition is Disposition.LOUD:
         # Caught explicitly rather than with `pytest.raises(..., match=...)`: a gather branch
         # wraps the refusal in an `ExceptionGroup` (the documented L5 shape) whose own `str`
-        # is "unhandled errors in a TaskGroup", so a `match` would test the wrapper, not the
+        # is "gather branches raised", so a `match` would test the wrapper, not the
         # message.
         #
         # Parenthesized deliberately: PEP 758 drops the parens for `except A, B:` but NOT when
@@ -427,7 +427,7 @@ def test_a_task_addressing_terminal_is_refused_exactly_where_the_body_runs_in_a_
 
     if disposition is Disposition.LOUD:
         # A gather branch wraps the refusal in an `ExceptionGroup` (the documented L5 shape)
-        # whose own `str` is "unhandled errors in a TaskGroup", so `pytest.raises(match=...)`
+        # whose own `str` is "gather branches raised", so `pytest.raises(match=...)`
         # would test the wrapper rather than the message.
         caught: BaseException | None = None
         try:

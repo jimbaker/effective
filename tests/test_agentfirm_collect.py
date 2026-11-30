@@ -43,6 +43,8 @@ from examples.agentfirm.erp.port import (
     Read,
     Receive,
     Statement,
+    Unapplied,
+    Unapply,
 )
 from examples.agentfirm.erp.scripted import ScriptedOdoo
 from examples.agentfirm.qtc import disputes
@@ -395,18 +397,29 @@ TOP = SUPERVISION.model_copy(update={"ladder": ()})
 """A process with no office to offer to: the write-off is asked at the due date."""
 
 
-def at_apply(act: Callable[[], None]) -> Any:
-    """An op layer that runs `act` once, as the write-off's memo is about to be applied."""
+def at_step(name: str, act: Callable[[], None], *, after: bool = False) -> Any:
+    """An op layer that runs `act` once, as the step `name` is about to be sent, or `after` it is
+    answered."""
     done: list[bool] = []
 
     @op_layer
     def layer(op: Any) -> Any:
-        if isinstance(op, Step) and op.name == "apply-write-off" and not done:
+        ours = isinstance(op, Step) and op.name == name and not done
+        if ours:
             done.append(True)
+        if ours and not after:
             act()
-        return (yield op)
+        answered = yield op
+        if ours and after:
+            act()
+        return answered
 
     return layer
+
+
+def at_apply(act: Callable[[], None]) -> Any:
+    """An op layer that runs `act` once, as the write-off's memo is about to be applied."""
+    return at_step("apply-write-off", act)
 
 
 def test_a_credit_applied_before_the_write_off_undoes_it_and_the_rest_is_asked(sqlite_app):
@@ -877,10 +890,11 @@ def test_a_collector_of_an_earlier_episode_stops_once_the_obligation_reopens(sql
 @dataclass
 class Dies:
     """An op layer under which a collector dies at every op `at` matches, before sending it: its
-    task fails once its attempts are spent. A step it dies at is kept, to land late."""
+    task fails once its attempts are spent. A step or a row it dies at is kept, to land late."""
 
     at: Callable[[Any], bool]
     sent: list[Step] = field(default_factory=list)
+    rows: list[LedgerRow] = field(default_factory=list)
 
     def layer(self) -> Any:
         @op_layer
@@ -888,6 +902,8 @@ class Dies:
             if self.at(op):
                 if isinstance(op, Step) and not self.sent:
                     self.sent.append(op)
+                if isinstance(op, AppendLedgerRow) and not self.rows:
+                    self.rows.append(op.row)
                 raise RuntimeError("the collector died")
             return (yield op)
 
@@ -953,7 +969,13 @@ class Collection:
             "credit",
         )
         assert isinstance(memo, Posted)
+        self.credited = memo.entry
         self.world.erp.perform(Apply(entry=memo.entry, invoice=self.invoice), "apply-credit")
+
+    def charge_back(self) -> None:
+        """The credit memo unapplied, so the invoice owes its $6,000 again."""
+        undo = Unapply(entry=self.credited, invoice=self.invoice, undoes="apply-credit")
+        assert isinstance(self.world.erp.perform(undo, "charge-back"), Unapplied)
 
     def collector(self, *layers: Any, fault: Fault | None = None) -> tuple[Any, Any]:
         """A collector's task run to its end, every write-off it asks approved."""
@@ -1017,6 +1039,39 @@ def test_a_successor_takes_back_a_dead_collectors_write_off_and_its_late_call_la
         assert isinstance(late.idempotency_key, Named)
         books.world.erp.perform(OPS.validate_python(late.op.args), key_of(late.idempotency_key))
     assert (books.owed(), books.memos_left()) == (0, {Decimal(0)})
+
+
+def test_a_write_off_whose_statement_still_owes_is_taken_back_though_its_memo_is_spent(backend):
+    """A $6,000 payment is taken back after the $12,000 memo is applied in full and before the
+    statement is read. The memo has nothing left to match and the invoice owes $6,000, so the
+    write-off is taken back, and the write-off of $18,000 asked."""
+    books = Collection(backend)
+    books.credit()
+    charged = at_step("apply-write-off", books.charge_back, after=True)
+    done, run = books.collector(charged)
+    assert done.state == "completed", done
+    assert books.asked(run) == ["1200000", "1800000"]
+    assert (books.latest().state, books.owed()) == (State.WRITTEN_OFF, 0)
+
+
+def test_a_dead_collectors_late_keep_lands_nothing_over_the_take_back_of_its_memo(backend):
+    """A collector dies as it is about to keep its write-off. The row it would have written is
+    claimed by a task of its own as its successor is about to reverse the memo. No engine lets the
+    dead attempt write it, and the successor's own hold on the write-off came first, so the row
+    would land nothing if one did."""
+    books, dies = Collection(backend), Dies(_revision("written off"))
+    dead, _ = books.collector(dies.layer())
+    assert dead.state == "failed", dead
+    (keep,) = dies.rows
+
+    def lands() -> None:
+        driven(books.backend, books.world, lambda _: claim_ledger(keep))
+
+    done, run = books.collector(at_step("reverse-write-off", lands))
+    assert done.state == "completed", done
+    assert books.asked(run) == ["1800000"]
+    assert (books.latest().state, books.owed()) == (State.WRITTEN_OFF, 0)
+    assert books.memos_left() == {Decimal(0)}
 
 
 CRASHES = [

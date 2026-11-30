@@ -223,8 +223,8 @@ differently, and the difference is the instructive part.
 | `fork ∘ A ∘ fork` | **by construction.** The fence lives on the **ctx** (`RenamedAwaitCtx`), `_root_ctx` retains it, and `scoped`/`route`/`descend` reuse the same handler |
 | `respawn ∘ A ∘ respawn` | **by a `ContextVar`, `ops.CHAIN_DEPTH`, set and checked by the combinator.** A handler never sees "we are inside a respawn": the combinator is ordinary workflow code until its step returns `Again`, so the interpreter observes exactly one `Respawn` op, the *inner* one. (The variable is *declared* in `ops.py` so a handler need not import a combinator; the guard is the combinator's.) |
 
-That `ContextVar` also makes the two *gather* cells work, because `asyncio.to_thread`
-copies the context where a plain global would race.
+That `ContextVar` also makes the two *gather* cells work, because each branch runs in a copy
+of the context (`BranchThreads`) where a plain global would race.
 
 ### 4.10 The general rule those two instantiate
 

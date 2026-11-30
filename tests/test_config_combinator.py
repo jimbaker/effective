@@ -1,6 +1,7 @@
 """The config combinator's values, refusals and resolution: what a law test over integers cannot
 reach. The laws themselves are in `test_config_laws.py`."""
 
+import json
 from decimal import Decimal
 from typing import Any
 
@@ -19,6 +20,7 @@ from effective.config.combinator import (
     BOOL,
     FLOAT,
     INT,
+    SECRET,
     STR,
     Config,
     Malformed,
@@ -29,6 +31,7 @@ from effective.config.combinator import (
     Scalar,
     UnboundName,
     Undeclared,
+    bindings,
     declare,
     digest,
     given,
@@ -221,6 +224,48 @@ def test_a_float_is_finite(value):
         given("x", value)
 
 
+class Leg(BaseModel):
+    p: int
+    q: int
+
+
+class Legs(BaseModel):
+    legs: list[Leg]
+
+
+def test_a_records_key_order_inside_a_list_never_reshapes_it():
+    """The model holds its fields in their declared order, and the config in the given one."""
+    config = given("legs", [{"q": 2, "p": 1}])
+    assert resolve(config, Legs) == Legs(legs=[Leg(p=1, q=2)])
+
+
+SURROGATES = chr(0xD83D) + chr(0xDE00)
+"""The two surrogates JSON writes for U+1F600, as two characters of a Python string."""
+
+
+@pytest.mark.parametrize(
+    "bound",
+    [
+        lambda text: text,
+        lambda text: [text],
+        lambda text: {"k": text},
+        lambda text: SecretRef(scope="s", name=text, purpose="p"),
+    ],
+)
+def test_two_surrogates_are_the_character_they_encode(bound):
+    """A record reads the two back as the character, so a config holds it from the start: a replay
+    composes the values the first run did, and a union's result ignores the order of its parts."""
+    pair, character = (given("x", bound(text)) for text in (SURROGATES, chr(0x1F600)))
+    assert pair == character == union(pair, character) == union(character, pair)
+    assert pair.value("x") == bound(chr(0x1F600))
+    assert digest(pair) == digest(character)
+    assert json.loads(json.dumps(bindings(pair))) == bindings(pair)
+
+
+def test_a_lone_surrogate_is_kept():
+    assert given("x", chr(0xDC80)).value("x") == chr(0xDC80)
+
+
 def test_signed_zero_is_one_value():
     plus, minus = given("x", 0.0), given("x", -0.0)
     assert plus == minus
@@ -228,12 +273,18 @@ def test_signed_zero_is_one_value():
     assert union(plus, minus) == plus
 
 
-def test_a_string_subclass_is_not_a_string():
+def test_a_subclass_of_a_value_is_not_the_value():
     class Label(str):
         pass
 
+    class Scoped(SecretRef):
+        pass
+
+    for text in (Label("x"), Label("é")):
+        with pytest.raises(Mistyped):
+            Config({X: STR}, {X: text}, {X: ()})
     with pytest.raises(Mistyped):
-        given("x", Label("x"), STR)
+        Config({X: SECRET}, {X: Scoped(scope="s", name="n", purpose="p")}, {X: ()})
 
 
 def test_nothing_a_caller_holds_changes_a_config():

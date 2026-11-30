@@ -9,7 +9,9 @@
 Every compensable leg precedes the pivot, and every retriable leg follows it; `saga` refuses any
 other order before anything runs. An undo is itself a step with its own key, so a crash between an
 effect and its undo replays to both, once each. A rejected undo fails the run, since nothing
-compensates a compensation, and leaves the landed legs it had not reached as they stand.
+compensates a compensation, and leaves the landed legs it had not reached as they stand. The
+rejection is the undo's recorded answer, so a retry of the task would replay it: the run fails with
+`UndoRejected`, which no retry follows.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -25,6 +27,7 @@ from effective.api import Effect, scoped
 from effective.combinators import Converged, Grantor, Unconverged, fixpoint
 from effective.govern import BudgetRefused
 from effective.keys import Name, compose_key
+from effective.ops import Unretryable
 
 RETRIES = 3
 """Times a retriable leg is asked, without a grant, before the saga stops with it unlanded."""
@@ -63,6 +66,17 @@ class Leg:
 
 class SagaOrder(ValueError):
     """A saga whose legs cannot be compensated in the order given."""
+
+
+class UndoRejected(RuntimeError, Unretryable):
+    """A compensation whose undo of `leg` was rejected, for `reason`."""
+
+    def __init__(self, leg: str, reason: str) -> None:
+        super().__init__(leg, reason)
+        self.leg, self.reason = leg, reason
+
+    def __str__(self) -> str:
+        return f"the undo of {self.leg} was rejected: {self.reason}"
 
 
 class Completed(BaseModel):
@@ -194,7 +208,7 @@ def _compensate(legs: Sequence[Leg], landed: dict[str, Any]) -> Effect[list[str]
                 case Landed():
                     undone.append(leg.name)
                 case Rejected(reason=reason):
-                    raise RuntimeError(f"the undo of {leg.name} was rejected: {reason}")
+                    raise UndoRejected(leg.name, reason)
                 case unreachable:
                     assert_never(unreachable)
     return undone

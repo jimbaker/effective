@@ -70,7 +70,7 @@ from effective.keys import Index, Key, Name, Subject, compose_key
 from effective.ops import Arrived, Expired, LedgerRow, Named, WaitOutcome
 from effective.permission import MandateConfig
 
-from ..ar import ERP, key_of, performed, statement
+from ..ar import ERP, key_of, performed, retired, statement
 from ..erp.port import (
     RESULTS,
     Applied,
@@ -84,6 +84,9 @@ from ..erp.port import (
     Unapply,
 )
 from ..erp.port import Refused as Declined
+from ..erp.port import (
+    Refused as ErpRefused,
+)
 from ..saga import Landed, Outcome, Rejected
 from ..sla.contract import Cents, amount
 from . import notices
@@ -534,15 +537,13 @@ def _retired(writing: Obligation) -> Effect[Retired]:
     """The memo key of the write-off `writing` retired: the memo it posted, or none, and none will
     post under it after."""
     op = Retire(retires=key_of(_keyed(writing, MEMO)))
-    call = CallTool(name=ERP, args=op.model_dump(mode="json"), result_schema=dict)
-    result: ErpResult = RESULTS.validate_python(
-        (yield from step(RETIRE, call, idempotency_key=_keyed(writing, RETIRE)))
-    )
-    match result:
-        case Retired():
-            return result
-        case _:
-            raise UnreadableWriteOff(writing.id, writing.revision, result)
+    match (yield from retired(RETIRE, op, _keyed(writing, RETIRE))):
+        case Retired() as found:
+            return found
+        case ErpRefused() as refused:
+            raise UnreadableWriteOff(writing.id, writing.revision, refused)
+        case unreachable:
+            assert_never(unreachable)
 
 
 def stranded_of(obligation: str, revision: int) -> Key:

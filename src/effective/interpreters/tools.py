@@ -102,8 +102,9 @@ def subagent_runner(
 
     The child runs under its own `MeteredInterpreter` (so it has an independent meter
     and an independent, narrow tool set) with an optional `traced` layer (the telemetry
-    peek: spans tagged `agent_name`). `accrue`, if given, folds the child's total
-    `Usage` into a parent-supplied meter so a bench can still total real cost. The
+    peek: spans tagged `agent_name`). `accrue`, if given, is called once with the child's
+    total `Usage` when the child finishes, so a bench can add it to a meter of its own and
+    total real cost. The
     child's final answer is returned as the parent's single `ToolResult`.
     """
 

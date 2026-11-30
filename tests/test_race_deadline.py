@@ -7,10 +7,11 @@ clock as it ends, which is what makes the tie at the deadline decidable at all.
 
 Two facts about a held clock, both of them why the rows below are shaped as they are:
 
-| holding the clock | does |
-|---|---|
-| at or past the deadline | decides the race before a branch is launched, so nothing is asked |
-| before the deadline | leaves the wait real, so only a branch moving the clock arrives at it |
+| the clock held                  | does                                                         |
+|---------------------------------|--------------------------------------------------------------|
+| at or past the deadline         | decides the race before a branch runs: nothing is asked      |
+| before it, as `race_time` alone | leaves the wait real: only a branch moving the clock ends it |
+| before it, through `on_races`   | holds the wait too: moving the clock to the deadline ends it |
 """
 
 import asyncio
@@ -421,21 +422,13 @@ def test_a_branch_that_ended_late_says_so_even_where_the_clock_reads_early(monke
     assert ReplayHandler(handler.trace).run(program) == answer
 
 
-UNTIL_THE_DEADLINE = 0.05
-"""How far before the deadline, in seconds, the clock of the row below stays until a wait the
-race bounded returns with no branch done; the clock then reads the deadline.
-
-The row shows that the deadline wakes a race whose branches are all still running. Both branches
-are blocked until the choice is saved, so the timeout is the only way the race can move, and a
-race that stopped bounding its wait hangs here and fails."""
-
-
 def test_the_deadline_wakes_a_race_whose_branches_are_all_still_running(monkeypatch):
     """The race waits on its branches with the deadline as the wait's timeout, and that timeout
     ends the race. Both branches sit inside a domain call until the choice is saved, so no branch
-    can return first and end the wait."""
+    can return first and end the wait: the clock reaching the deadline is the only way the race
+    can move, and a race that stopped bounding its wait hangs here and fails."""
+    clock = HeldClock(DEADLINE - A_LONG_WAY_OFF).on_races(monkeypatch)
     choice_landed = threading.Event()
-    timed_out = threading.Event()
     read = base.Racing.read
 
     def reading(self: base.Racing, *args: Any) -> bool:
@@ -445,31 +438,24 @@ def test_the_deadline_wakes_a_race_whose_branches_are_all_still_running(monkeypa
         return failing
 
     monkeypatch.setattr(base.Racing, "read", reading)
-    waits: list[float | None] = []
-    real_wait = asyncio.wait
+    bounded: list[bool] = []
 
-    async def recording_wait(tasks: Any, **kw: Any) -> Any:
-        waits.append(kw.get("timeout"))
-        done, pending = await real_wait(tasks, **kw)
-        if kw.get("timeout") is not None and not done:
-            timed_out.set()
-        return done, pending
-
-    def clock() -> float:
-        before = 0.0 if timed_out.is_set() else UNTIL_THE_DEADLINE
-        return DEADLINE.timestamp() - before
-
-    monkeypatch.setattr(asyncio, "wait", recording_wait)
+    def deadline_arrives() -> None:
+        bounded.append(clock.bounded())
+        clock.advance_to(DEADLINE)
 
     def program():
         return (yield from race([_forever("a"), _forever("b")], deadline=DEADLINE))
 
-    held = _Held(HeldClock(DEADLINE), {}, choice_landed, holds=("tool:a", "tool:b"))
-    answer, handler = _run(monkeypatch, clock, program, held)
-    assert answer == TimedOut((Stopped(0), Stopped(1)))
-    assert [timeout for timeout in waits if timeout is not None], (
-        "no wake was bounded, so the race decided without waiting on its deadline"
+    arrives = threading.Thread(target=deadline_arrives)
+    arrives.start()
+    handler = RecordingHandler(
+        responses=_Held(clock, {}, choice_landed, holds=("tool:a", "tool:b"))
     )
+    answer = handler.run(program)
+    arrives.join()
+    assert answer == TimedOut((Stopped(0), Stopped(1)))
+    assert bounded == [True], "no wake was bounded, so the race decided without its deadline"
     assert ReplayHandler(handler.trace).run(program) == answer
 
 
@@ -557,7 +543,8 @@ def test_a_race_that_can_decide_no_more_stops_bounding_its_wakes(monkeypatch, st
     released = threading.Event()
     enclosing, chosen = [stops_it == "a choice saved before it began"], []
     waits: list[tuple[float | None, bool]] = []
-    real_wait = asyncio.wait
+    clock = HeldClock(DEADLINE - A_LONG_WAY_OFF).on_races(monkeypatch)
+    real_wait = asyncio.wait  # the held wait: the recorder sees the race's own bounds
 
     def alive() -> bool:
         return not (chosen or enclosing[0])
@@ -567,7 +554,6 @@ def test_a_race_that_can_decide_no_more_stops_bounding_its_wakes(monkeypatch, st
         return await real_wait(tasks, **kw)
 
     monkeypatch.setattr(asyncio, "wait", recording_wait)
-    clock = HeldClock(DEADLINE - A_LONG_WAY_OFF).on_races(monkeypatch)
 
     def run(i: int) -> Any:
         if i == 1:

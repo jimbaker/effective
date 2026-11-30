@@ -80,7 +80,7 @@ from effective.keys.grammar import Atom, Coordinate, Term
 from effective.ops import LedgerRow, Minted, Named
 from effective.spawning import spawn_child
 
-from .ar import CLAIMANT, ERP, key_of, performed, statement
+from .ar import CLAIMANT, ERP, MemoInDoubt, key_of, performed, posted_memo, statement
 from .cases import Case, DiscountTerm, SlaTerms, Terms, in_cents
 from .erp.port import (
     RESULTS,
@@ -108,7 +108,7 @@ from .qtc.obligation import (
     opened,
     written,
 )
-from .saga import Compensated, Completed, Leg, LegKind, Outcome, Unlanded, saga
+from .saga import Compensated, Completed, Leg, LegKind, Outcome, Rejected, Unlanded, saga
 from .saga import Ended as SagaEnded
 from .sla import claim as chain
 from .sla import posting
@@ -399,7 +399,7 @@ def _discount(request: EarlyPaymentDiscount) -> Effect[dict[str, Any]]:
     fact = partial(_discounted, invoice.id)
 
     def post(attempt: int, landed: Any) -> Effect[Outcome]:
-        return performed("discount-memo", memo, fact("memo"))
+        return _discount_posted(invoice.id, memo)
 
     def reverse(landed: Any) -> Effect[Outcome]:
         undo = Reverse(entry=str(landed["memo"]), reason="the discount was not applied")
@@ -429,6 +429,22 @@ def _discount(request: EarlyPaymentDiscount) -> Effect[dict[str, Any]]:
             raise CashUnapplied(invoice.id, "the discount", str(outcome))
         case unreachable:
             assert_never(unreachable)
+
+
+def _discount_posted(invoice: str, memo: PostMemo) -> Effect[Outcome]:
+    """The discount's memo posted. Its key is the invoice's, so a reversed memo under it is the
+    discount an earlier settlement took back, and this one is refused."""
+    fact = partial(_discounted, invoice)
+    try:
+        return (yield from posted_memo("discount-memo", memo, fact("memo"), fact("retire")))
+    except MemoInDoubt as doubt:
+        match doubt.found:
+            case Retired():
+                return Rejected(reason="the discount was reversed")
+            case Refused():
+                raise
+            case unreachable:
+                assert_never(unreachable)
 
 
 def _discounted(invoice: str, leg: str) -> Named:

@@ -5,6 +5,8 @@ immutable threading, the ``ge=0`` un-bounding guard, and the exhaustion check â€
 before any combinator consumes it.
 """
 
+import math
+
 import pytest
 from pydantic import ValidationError
 
@@ -19,6 +21,7 @@ from effective.budget import (
     enforce_generation,
     enforce_measured,
 )
+from effective.govern import Share
 from effective.keys import Key
 
 
@@ -111,6 +114,24 @@ def test_each_ceiling_is_enforced_independently():
 
     assert isinstance(enforce_generation(2.0, per_only, 0, 0.0, 0, {}), Exceeded)
     assert isinstance(enforce_measured(2.0, per_only, 0.0, 0, {}), Cleared)
+
+
+NON_FINITE = [math.nan, math.inf, -math.inf]
+
+
+@pytest.mark.parametrize("spent", NON_FINITE)
+def test_a_spend_that_is_not_finite_is_over_every_ceiling(spent):
+    """One such cost keeps the meter there for the rest of the run, so clearing it would leave the
+    run with no ceiling."""
+    budget = MeasuredBudget(run_id="r1", overall=1.0, on_exhaust="fail")
+    assert isinstance(enforce_measured(spent, budget, 0.0, 0, {}), Exceeded)
+    assert Share(0.5, 0.0, spent).exceeded(1.0) is not None
+
+
+def test_a_ceiling_that_is_no_number_is_reached_at_once():
+    budget = MeasuredBudget(run_id="r1", overall=math.nan, on_exhaust="fail")
+    assert isinstance(enforce_measured(0.0, budget, 0.0, 0, {}), Exceeded)
+    assert Share(0.5, math.nan).exceeded(1.0) is not None
 
 
 def test_the_two_grants_are_different_questions_and_different_names():

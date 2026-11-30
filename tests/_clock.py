@@ -1,20 +1,24 @@
 """One clock a test holds and moves forward: a race's deadline reads it, and so does the engine a
 run is on, so a row places each read by moving the clock rather than by waiting for a real one.
 
-| reads it                | held by                                                       |
-|-------------------------|---------------------------------------------------------------|
-| a race's deadline       | `on_races`, installing the clock as `base.race_time`          |
-| the Absurd SDK          | `on_absurd`, installing it as `_get_current_time`             |
-| `absurd.current_time()` | `absurd.fake_now`, set by `on_absurd` and `hold` on a session |
+| reads it                | held by                                                         |
+|-------------------------|-----------------------------------------------------------------|
+| a race's deadline       | `on_races`, installing the clock as `base.race_time`            |
+| a race's bounded wake   | `on_races`, waking a wait bounded by a timeout at the instant   |
+|                         | the clock reaches, in place of the seconds `asyncio.wait` takes |
+| the Absurd SDK          | `on_absurd`, installing it as `_get_current_time`               |
+| `absurd.current_time()` | `absurd.fake_now`, set by `on_absurd` and `hold` on a session   |
 
 A held clock only moves forward. A row that needs an earlier instant starts there, and a row whose
 clocks disagree, as two workers' do, holds one clock each.
 """
 
+import asyncio
 import contextlib
 import datetime as dt
 import threading
 from collections.abc import Generator
+from functools import partial
 from typing import Any
 
 import pytest
@@ -28,6 +32,9 @@ class HeldClock:
         self._at = at
         self._sessions: list[Any] = []
         self._lock = threading.Lock()
+        self._bounded: list[tuple[float, asyncio.AbstractEventLoop, asyncio.Future[None]]] = []
+        self._waiting = threading.Condition(self._lock)
+        self._read = threading.local()
 
     @property
     def at(self) -> dt.datetime:
@@ -35,7 +42,10 @@ class HeldClock:
             return self._at
 
     def __call__(self) -> float:
-        return self.at.timestamp()
+        """The instant now, which this thread's next bounded wait counts its timeout from: a race
+        reads the clock, then waits `deadline - read` seconds."""
+        self._read.at = now = self.at.timestamp()
+        return now
 
     def advance(self, by: dt.timedelta) -> None:
         with self._lock:
@@ -46,8 +56,51 @@ class HeldClock:
             self._move(at)
 
     def on_races(self, monkeypatch: pytest.MonkeyPatch) -> HeldClock:
+        """Hold a race's clock and its wake: the deadline is read on this clock, and a wait
+        bounded by a timeout ends when this clock reaches the instant the timeout names, so no
+        race waits in real time for its deadline."""
         monkeypatch.setattr(base, "race_time", self)
+        monkeypatch.setattr(asyncio, "wait", partial(self._wait, asyncio.wait))
         return self
+
+    async def _wait(
+        self, real: Any, tasks: Any, *, timeout: float | None = None, **kw: Any
+    ) -> Any:
+        """`asyncio.wait`, with a timeout counted on this clock from the instant this thread last
+        read it, so the bound is the instant the caller computed it for."""
+        if timeout is None:
+            return await real(tasks, **kw)
+        tasks = set(tasks)
+        loop = asyncio.get_running_loop()
+        reached: asyncio.Future[None] = loop.create_future()
+        with self._lock:
+            until = getattr(self._read, "at", self._at.timestamp()) + timeout
+            if until <= self._at.timestamp():
+                reached.set_result(None)
+            entry = (until, loop, reached)
+            self._bounded.append(entry)
+            self._waiting.notify_all()
+        when = kw.get("return_when", asyncio.ALL_COMPLETED)
+        try:
+            pending = {t for t in tasks if not t.done()}
+            while pending and not reached.done():
+                if when == asyncio.FIRST_COMPLETED and len(pending) < len(tasks):
+                    break
+                if when == asyncio.FIRST_EXCEPTION and _raised(tasks - pending):
+                    break
+                await real({*pending, reached}, return_when=asyncio.FIRST_COMPLETED)
+                pending = {t for t in tasks if not t.done()}
+        finally:
+            with self._lock:
+                self._bounded.remove(entry)
+        done = {t for t in tasks if t.done()}
+        return done, tasks - done
+
+    def bounded(self, timeout: float = 10.0) -> bool:
+        """Wait until a race waits on a bound this clock ends, and whether one did in `timeout`
+        seconds."""
+        with self._waiting:
+            return self._waiting.wait_for(lambda: bool(self._bounded), timeout)
 
     def hold(self, session: Any) -> None:
         """Hold `absurd.fake_now` on a session the test opened, so what it writes is stamped
@@ -96,6 +149,18 @@ class HeldClock:
         self._at = at
         for session in self._sessions:
             self._set(session)
+        for until, loop, reached in self._bounded:
+            if until <= at.timestamp():
+                loop.call_soon_threadsafe(_reach, reached)
 
     def _set(self, session: Any) -> None:
         session.execute("SELECT set_config('absurd.fake_now', %s, false)", (self._at.isoformat(),))
+
+
+def _reach(reached: asyncio.Future[None]) -> None:
+    if not reached.done():
+        reached.set_result(None)
+
+
+def _raised(ended: set[Any]) -> bool:
+    return any(not t.cancelled() and t.exception() is not None for t in ended)

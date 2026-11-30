@@ -1,6 +1,11 @@
-"""A held clock answers every reader it holds with one instant, and moves only forward."""
+"""A held clock answers every reader it holds with one instant, moves only forward, and wakes a
+wait bounded by a timeout when it reaches the instant the timeout names."""
 
+import asyncio
 import datetime as dt
+import threading
+from collections.abc import Callable
+from typing import Any
 
 import psycopg
 import pytest
@@ -25,6 +30,84 @@ def test_a_held_clock_moves_forward_and_refuses_to_step_back(monkeypatch):
     with pytest.raises(AssertionError, match="moves forward"):
         clock.advance(-AN_HOUR)
     assert clock.at == start + AN_HOUR
+
+
+START = dt.datetime(2026, 9, 21, 12, 0, tzinfo=dt.UTC)
+
+
+def _on_loop(loop: asyncio.AbstractEventLoop, read: Callable[[], Any]) -> Any:
+    """`read()`, run on `loop` after every callback already queued there."""
+    answered: list[Any] = []
+    ran = threading.Event()
+
+    def call() -> None:
+        answered.append(read())
+        ran.set()
+
+    loop.call_soon_threadsafe(call)
+    assert ran.wait(10)
+    return answered[0]
+
+
+def test_a_bounded_wait_ends_when_the_held_clock_reaches_its_bound_and_not_before(monkeypatch):
+    clock = HeldClock(START).on_races(monkeypatch)
+    seen: list[bool] = []
+
+    async def bounded() -> tuple[set, set, asyncio.Future[None]]:
+        loop = asyncio.get_running_loop()
+        never: asyncio.Future[None] = loop.create_future()
+
+        def mover() -> None:
+            assert clock.bounded()
+            clock.advance(AN_HOUR - dt.timedelta(seconds=1))
+            seen.append(_on_loop(loop, lambda: clock._bounded[0][2].done()))
+            clock.advance(dt.timedelta(seconds=1))
+
+        moving = threading.Thread(target=mover)
+        moving.start()
+        clock()  # the race reads the clock, then bounds its wait from that read
+        done, pending = await asyncio.wait({never}, timeout=AN_HOUR.total_seconds())
+        moving.join()
+        never.cancel()
+        return done, pending, never
+
+    done, pending, never = asyncio.run(bounded())
+    assert (done, pending, seen) == (set(), {never}, [False])
+
+
+def test_a_bound_is_counted_from_the_read_that_computed_it(monkeypatch):
+    """A clock that moves between the race's read and its wait must not move the bound with it."""
+    clock = HeldClock(START).on_races(monkeypatch)
+
+    async def bounded() -> set:
+        never = asyncio.get_running_loop().create_future()
+        deadline = START + AN_HOUR
+        left = deadline.timestamp() - clock()
+        clock.advance(AN_HOUR / 2)
+        waiting = asyncio.create_task(asyncio.wait({never}, timeout=left))
+        await asyncio.sleep(0)
+        clock.advance_to(deadline)
+        done, _ = await asyncio.wait_for(waiting, 10)
+        never.cancel()
+        return done
+
+    assert asyncio.run(bounded()) == set()
+
+
+def test_a_wait_whose_bound_has_passed_returns_each_task_as_it_stands(monkeypatch):
+    clock = HeldClock(START).on_races(monkeypatch)
+
+    async def bounded() -> tuple[set, set, asyncio.Future[int], asyncio.Future[int]]:
+        loop = asyncio.get_running_loop()
+        ended, running = loop.create_future(), loop.create_future()
+        ended.set_result(1)
+        clock()
+        done, pending = await asyncio.wait({ended, running}, timeout=0)
+        running.cancel()
+        return done, pending, ended, running
+
+    done, pending, ended, running = asyncio.run(bounded())
+    assert (done, pending) == ({ended}, {running})
 
 
 def _fake_now(session) -> str:

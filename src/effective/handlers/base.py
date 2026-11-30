@@ -36,10 +36,12 @@ import math
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from types import MemberDescriptorType
 from typing import (
     Any,
@@ -78,7 +80,7 @@ from effective.keys import (
 )
 from effective.keys.frame import split_frames
 from effective.keys.grammar import PATH_SEPARATOR, KeySyntaxError
-from effective.layers import current_op_name, op_name_scope, run_scope
+from effective.layers import current_op_name, note_on, op_name_scope, run_scope
 from effective.ops import (
     AppendLedgerRow,
     AwaitEvent,
@@ -88,6 +90,7 @@ from effective.ops import (
     MalformedStepName,
     Minted,
     Named,
+    NumberedLedgerId,
     NumberedStepName,
     Race,
     RaceUndecided,
@@ -675,6 +678,15 @@ def step_key(name: str | Key, kind: OpKind) -> Key:
     return compose_key(t"step;{kinded:domain=any}")
 
 
+def _refuse_numbered(event_id: Key) -> None:
+    """Refuse a ledger `event_id` that carries an occurrence (`NumberedLedgerId`): the walk places
+    a numbered key as written, so two ops on `row#2` would share one key. Checked before the
+    composition rather than inside its hole, since the registry names a hole's field by its
+    source expression."""
+    if event_id.structure().occurrence is not None:
+        raise NumberedLedgerId(event_id.stored())
+
+
 def _await_key(name: Key) -> Key:
     """The `event` arm's key. Text arriving here is turned away by name: `event_name` is the door
     an author's name passes through, and it is where an occurrence the author wrote is refused."""
@@ -723,8 +735,10 @@ def op_key(op: WorkflowOp) -> Key:
         case AppendLedgerRow(row=row):
             # The row's `event_id` IS a `Key`, so it splices as one — no `str()` in sight, and
             # no `.get` default to stand in for a missing id, because the model requires it.
+            _refuse_numbered(row.event_id)
             return compose_key(t"ledger;{row.event_id:domain=address}")
         case ReadLedgerRow(event_id=event_id):
+            _refuse_numbered(event_id)
             return compose_key(t"ledger-read;{event_id:domain=address}")
         case StoreArtifact():
             return artifact_key(op)
@@ -754,10 +768,9 @@ def op_key(op: WorkflowOp) -> Key:
             raise TypeError(
                 "a Respawn has no op key, and no PLACED key either — it is terminal: the run "
                 "ends and nothing resumes, so there is no checkpoint to name and no trace entry "
-                "to key. `TypeError` and NOT `ValueError` deliberately, unlike the two arms "
-                "above: `placed_key` catches `ValueError` to fall back to the walk-minted "
-                "positional name, which a Scoped has and a Respawn never does. "
-                "`replay._named` catches this type for the same reason."
+                "to key. `placed_key` propagates this `TypeError`, since a Respawn takes no "
+                "walk-minted name as the positional ops do, and `replay._named` catches it to "
+                "name the op in a diagnostic."
             )
         case unreachable:
             assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
@@ -850,22 +863,23 @@ def placed_key(op: WorkflowOp) -> Key:
     walk knows it.
 
     Outside a drive loop (a layer exercised directly in a unit test) there is no walk, so this
-    re-raises `op_key`'s refusal rather than inventing a name — a layer that needs a positional
+    raises `op_key`'s refusal rather than inventing a name — a layer that needs a positional
     op's identity must be driven by a handler, which is the only place that identity exists.
 
-    **An `AwaitEvent` is handled before the `try`, and it must be**, because `op_key` SUCCEEDS
-    for one — `event:{name}` — so the `except` arm below would never consult the walk and the
+    **An `AwaitEvent` is handled apart, and it must be**, because `op_key` SUCCEEDS for one —
+    `event:{name}` — so the `op_key` arm below would never consult the walk and the
     trace key would keep the unqualified name while the wait used the qualified one. Two names
     for one op is precisely the drift this function exists to prevent, so the key is recomposed
     from `placed_await_name` and the two cannot disagree."""
-    if isinstance(op, AwaitEvent):
-        return compose_key(t"event;{placed_await_name(op):domain=address}")
-    try:
-        return op_key(op)
-    except ValueError:
-        if (minted := current_op_name()) is not None:
+    match op:
+        case AwaitEvent():
+            return compose_key(t"event;{placed_await_name(op):domain=address}")
+        # Only a positional op takes the walk's name: another op's refusal (a numbered ledger id
+        # a layer appends while a sleep is placed) propagates rather than being renamed the sleep.
+        case SleepUntil() | Gather() | Race() | Scoped() if (minted := current_op_name()):
             return minted
-        raise
+        case _:
+            return op_key(op)
 
 
 def keyed_call(op: Step[Any], inner: DomainOp[Any]) -> tuple[CallTool[Any], Minted | Named] | None:
@@ -994,6 +1008,162 @@ NO_RACE = Stop()
 """The stop of a handler no race encloses: it never stops."""
 
 
+ABANDONED_JOIN_SECONDS: float = 30.0
+"""How long a gather's or race's barrier waits for its branches after it has abandoned them.
+
+A quarter of `engines.CLAIM_TIMEOUT_SECONDS`, so a wait begun soon after the lease was last renewed
+ends inside it, and the worker exits before another can claim the task. A branch's checkpoint
+renews the lease, so the bound is spent once per attempt: a barrier handed an `IncompleteJoin`
+from below passes it up without waiting again. A lease last renewed long before the error can
+still expire during the wait, as it can during any op that outlasts it; the next attempt then runs
+beside this one's branches until this process exits, and both engines refuse the stale attempt's
+checkpoints."""
+
+
+class IncompleteJoin(BaseException):
+    """A gather's or race's barrier gave up on branches still running after it abandoned them.
+
+    A thread cannot be stopped from outside, so those branches run on in this process, and
+    nothing they hold has passed to the parent: the barrier takes no count, input or meter from
+    them. A `BaseException`, so no `except Exception` on the way out takes it for a failure to
+    record. It ends the attempt without a word to the store, and the worker process that ran it
+    must exit (`engines.exit_on_incomplete_join`); the claim's lease then expires and the next
+    attempt replays from the record."""
+
+    def __init__(self, running: int, started: int) -> None:
+        super().__init__(running, started)
+        self.running, self.started = running, started
+
+    def __str__(self) -> str:
+        return (
+            f"{self.running} of {self.started} branches were still running "
+            f"{ABANDONED_JOIN_SECONDS:g} seconds after their barrier abandoned them"
+        )
+
+
+@dataclass(frozen=True)
+class Abandoned:
+    """The barriers enclosing a branch that have abandoned their branches, one flag each.
+
+    A branch stops at its next op admission once any of them is set: the barrier that set it
+    raised, and is waiting for its branches to end."""
+
+    flags: tuple[threading.Event, ...] = ()
+
+    def now(self) -> bool:
+        return any(flag.is_set() for flag in self.flags)
+
+    def within(self, flag: threading.Event) -> Abandoned:
+        """The flags of a branch one barrier deeper, behind `flag`."""
+        return Abandoned((*self.flags, flag))
+
+
+NOT_ABANDONED = Abandoned()
+"""The flags of a handler no barrier encloses."""
+
+
+class BranchThreads:
+    """The threads a gather's or race's branches run in, and its barrier's exit.
+
+        async with BranchThreads(n, abandon) as threads:
+            ended = threads.start(work)
+
+    Each branch runs in a thread of this barrier's own executor, in a copy of the starting
+    context, as `asyncio.to_thread` runs it. Leaving the block normally finds every branch ended,
+    since the barrier collects each one. Leaving it with an exception sets `abandon`, so every
+    branch under it stops at its next op admission, and then:
+
+    | the exception, and the branches                 | the barrier raises                      |
+    |-------------------------------------------------|-----------------------------------------|
+    | `IncompleteJoin` from a barrier below           | it, at once                             |
+    | any other; an ended branch raised               | that branch's, as soon as the barrier   |
+    | `IncompleteJoin`                                | sees it, with the exception noted on it |
+    | any other; every branch ends within the wait    | the exception                           |
+    | any other; a branch still runs after the wait,  | `IncompleteJoin`, from the exception or |
+    | or a cancellation or interrupt cuts it short    | from what cut the wait short            |
+
+    The wait is `ABANDONED_JOIN_SECONDS`. The executor is private so that the `asyncio.run`
+    driving the barrier has no branch threads of its own to wait for."""
+
+    def __init__(self, branches: int, abandon: threading.Event) -> None:
+        self.abandon = abandon
+        self._executor = ThreadPoolExecutor(
+            max_workers=max(1, branches), thread_name_prefix="effective-branch"
+        )
+        self._started: list[asyncio.Future[Any]] = []
+
+    def start[T](self, work: Callable[[], T]) -> asyncio.Future[T]:
+        """Run `work` in a branch thread."""
+        context = copy_context()
+        started = asyncio.get_running_loop().run_in_executor(self._executor, context.run, work)
+        self._started.append(started)
+        return started
+
+    async def __aenter__(self) -> BranchThreads:
+        return self
+
+    async def __aexit__(self, kind: object, raised: BaseException | None, trace: object) -> None:
+        try:
+            if raised is None:
+                return  # the barrier collected every branch
+            self.abandon.set()
+            if isinstance(raised, IncompleteJoin):
+                return
+            try:
+                await self._wait_out()
+            except BaseException as interrupted:
+                self._give_up(interrupted)
+                raise
+            self._give_up(raised)
+        finally:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+
+    async def _wait_out(self) -> None:
+        """Wait up to `ABANDONED_JOIN_SECONDS` for the running branches, until none runs or an
+        ended one raised `IncompleteJoin`, which ends the wait at once."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + ABANDONED_JOIN_SECONDS
+        while (running := self._running()) and self._given_up() is None:
+            left = deadline - loop.time()
+            if left <= 0:
+                return
+            await asyncio.wait(running, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+
+    def _give_up(self, error: BaseException) -> None:
+        """Raise an ended branch's `IncompleteJoin` with `error` noted on it, or a new one from
+        `error` while a branch still runs; return when every branch ended without one."""
+        if (below := self._given_up()) is not None:
+            note_on(below, error)
+            raise below
+        if running := self._running():
+            raise IncompleteJoin(len(running), len(self._started)) from error
+
+    def _running(self) -> set[asyncio.Future[Any]]:
+        return {started for started in self._started if not started.done()}
+
+    def _given_up(self) -> IncompleteJoin | None:
+        """The first `IncompleteJoin` an ended branch raised, having read every ended branch's
+        exception so asyncio reports none as unretrieved."""
+        errors = [
+            started.exception()
+            for started in self._started
+            if started.done() and not started.cancelled()
+        ]
+        return next((error for error in errors if isinstance(error, IncompleteJoin)), None)
+
+
+async def every_branch[T](threads: BranchThreads, works: Iterable[Callable[[], T]]) -> list[T]:
+    """Each of `works` run to its end in `threads`, in index order. A branch that raised out of its
+    thread, which only an exception no slot holds can do, raises here at once."""
+    started = [threads.start(work) for work in works]
+    pending: set[asyncio.Future[T]] = set(started)
+    while pending:
+        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_EXCEPTION)
+        for ended in done:
+            ended.result()
+    return [ended.result() for ended in started]
+
+
 type Settled = Literal["won", "lost", "raised", "stopped"]
 
 
@@ -1104,7 +1274,9 @@ class Racing:
     `run(i)` drives branch `i` to its slot, `choose` saves a decided choice and publishes it,
     `decided` says whether one has been published, and `enclosed` whether an enclosing race's
     choice has stopped this race, which then decides nothing. `tree` is the race tree's lock,
-    held from the `enclosed` check through the publish."""
+    held from the `enclosed` check through the publish. `abandon` is the flag the branches'
+    handlers read at each admission, which the race sets when its batch loop raises
+    (`BranchThreads`)."""
 
     want: int
     branches: int
@@ -1114,6 +1286,7 @@ class Racing:
     enclosed: Callable[[], bool]
     tree: threading.Lock
     deadline: float | None = None
+    abandon: threading.Event = field(default_factory=threading.Event)
 
     def expired(self) -> bool:
         """Whether the deadline has arrived. The instant itself counts as arrived."""
@@ -1195,7 +1368,15 @@ class Racing:
 
         A deadline bounds one wake, the one it ends: a wake it cuts short reads an empty batch and
         the race decides on it. Every later wake is the barrier waiting for the branches to end,
-        which no deadline shortens."""
+        which no deadline shortens.
+
+        The race's branches run in `BranchThreads`, so a race that returns has every branch's
+        slot, and one whose loop raises abandons its branches and waits a bounded time for them,
+        raising `IncompleteJoin` if any is still running then. Cancelling an asyncio task would not
+        stop the thread running its branch, which is why the barrier waits on the threads and not
+        on a `TaskGroup`; a `TaskGroup` would also group an ordinary exception from `choose` in an
+        `ExceptionGroup`, and on Absurd a checkpoint write raises the SDK's `CancelledTask` or
+        `FailedTask`, which its worker catches by class and would then miss."""
 
         def ended(i: int) -> tuple[Any, float]:
             # Stamped in the branch's own thread: a loaded event loop can reach a finished task
@@ -1205,25 +1386,26 @@ class Racing:
         slots: list[Any] = [None] * self.branches
         ended_at = [math.inf] * self.branches
         self.before_any_branch(slots, ended_at)
-        tasks = {asyncio.create_task(asyncio.to_thread(ended, i)): i for i in range(self.branches)}
-        pending, earlier, failing = set(tasks), list[int](), False
-        bounded = self.deadline is not None and not self.undecidable()
-        while pending:
-            left = None
-            if bounded and self.deadline is not None:
-                left = max(0.0, (self.deadline - race_clock()).settled())
-            done, pending = await asyncio.wait(
-                pending, timeout=left, return_when=asyncio.FIRST_COMPLETED
-            )
-            for task in done:
-                slots[tasks[task]], ended_at[tasks[task]] = task.result()
-            batch = sorted(tasks[task] for task in done)
-            failing = self.read(batch, slots, ended_at, earlier, len(pending), failing)
-            # Disarmed by what the race has become, never by a second look at the clock: an
-            # advancing clock crossing the deadline BETWEEN the batch's read and this one would
-            # otherwise leave the next wake unbounded with nothing decided, waiting on a
-            # completion that may never come.
-            bounded = bounded and not (self.undecidable() or failing)
+        async with BranchThreads(self.branches, self.abandon) as threads:
+            tasks = {threads.start(partial(ended, i)): i for i in range(self.branches)}
+            pending, earlier, failing = set(tasks), list[int](), False
+            bounded = self.deadline is not None and not self.undecidable()
+            while pending:
+                left = None
+                if bounded and self.deadline is not None:
+                    left = max(0.0, (self.deadline - race_clock()).settled())
+                done, pending = await asyncio.wait(
+                    pending, timeout=left, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in done:
+                    slots[tasks[task]], ended_at[tasks[task]] = task.result()
+                batch = sorted(tasks[task] for task in done)
+                failing = self.read(batch, slots, ended_at, earlier, len(pending), failing)
+                # Disarmed by what the race has become, never by a second look at the clock: an
+                # advancing clock crossing the deadline BETWEEN the batch's read and this one
+                # would otherwise leave the next wake unbounded with nothing decided, waiting on a
+                # completion that may never come.
+                bounded = bounded and not (self.undecidable() or failing)
         return slots
 
     def in_order(self) -> list[Any]:

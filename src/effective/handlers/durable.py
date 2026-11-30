@@ -39,7 +39,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import cache
+from functools import cache, partial
 from types import MappingProxyType
 from typing import Any, Never, Protocol, assert_never
 
@@ -63,6 +63,7 @@ from effective.choice import (
     Answer,
     Choice,
     EndingLost,
+    WinnerLost,
     answer,
     endings_from_stored,
     stored_endings,
@@ -99,11 +100,14 @@ from effective.handlers.admission import (
 )
 from effective.handlers.base import (
     NO_RACE,
+    NOT_ABANDONED,
     BranchRaised,
     BranchStopped,
+    BranchThreads,
     Continued,
     EngineSignal,
     Finished,
+    IncompleteJoin,
     Racing,
     RefusalDiverged,
     Stop,
@@ -117,6 +121,7 @@ from effective.handlers.base import (
     content_digest,
     deadline_of,
     ending_of,
+    every_branch,
     forwards_held,
     gated_record,
     keyed_call,
@@ -158,6 +163,7 @@ from effective.layers import (
     CHECKPOINTED_OPS,
     OpLayer,
     check_seam,
+    closed_after,
     current_op_name,
     current_placement,
     drive_through,
@@ -409,7 +415,7 @@ class _GatherPark(BaseException):
     Raised at the op arm (a branch's unsatisfied await peek / undue sleep) and at a
     NESTED gather's barrier (with the path-composed relative name); caught by the
     branch handler's ``run``, which returns a ``BranchParked`` sentinel — so no
-    exception ever crosses the ``TaskGroup`` and the round completes. A
+    exception ever crosses the barrier and the round completes. A
     ``BaseException`` deliberately: a layer's or workflow's broad ``except
     Exception`` must never swallow a park mid-flight. ``event`` is the
     branch-RELATIVE name (the parent re-adds its ``gather:{g},{i};`` prefix when
@@ -1570,10 +1576,10 @@ class DurableHandler:
         #
         # | field              | holds                                                        |
         # |--------------------|--------------------------------------------------------------|
-        # | `_cursor`          | this thread of control's walk position in its race tree     |
+        # | `_cursor`          | this thread of control's walk position in its race tree      |
         # | `_free`            | whether the walk op being driven was admitted with no choice |
-        # |                    | naming this thread a loser                                  |
-        # | `_halted`          | this thread was stopped, so every later op stops too        |
+        # |                    | naming this thread a loser                                   |
+        # | `_halted`          | this thread was stopped, so every later op stops too         |
         # | `_fresh`           | no earlier execution reached this walk: attempt 1, and no    |
         # |                    | enclosing race's choice was on the store; `None` until the   |
         # |                    | first race asks                                              |
@@ -1582,10 +1588,12 @@ class DurableHandler:
         # | `_domain_refusals` | the domain's refusals while driving that op                  |
         # | `_inputs`          | witnesses of what this thread's workflow was handed, in      |
         # |                    | order, each `None` when it has none                          |
-        # | `_children`        | child handlers whose cursors retire at their barrier         |
+        # | `_children`        | child handlers whose cursors unregister at their barrier     |
         self._cursor: Cursor | None = None
         self._free = True
         self._halted = False
+        # The barriers enclosing this handler's walk that have abandoned their branches.
+        self._abandoned = NOT_ABANDONED
         self._fresh: bool | None = None
         self._gated = False
         self._domain_refusals: list[BaseException] = []
@@ -1688,7 +1696,7 @@ class DurableHandler:
                     return self._drive(program)
                 except _GatherPark as park:
                     # A branch park is a VALUE at the round barrier, not an exception
-                    # through the TaskGroup — the generator is abandoned; resume is
+                    # through the barrier — the generator is abandoned; resume is
                     # whole-task replay (the branch re-runs, committed ops re-bind).
                     return BranchParked(event=park.event, until=park.until, name=park.name)
         match self.run_task(program):
@@ -1752,7 +1760,7 @@ class DurableHandler:
         operator surface."""
         # `gen:` is `effective.improve`'s tag at another arity; one tag, one shape.
         # BEFORE the spawn — the whole point of the ordering. See the refusal's docstring for
-        # the liveness half (a TaskGroup turns `_ChainContinues` into an uncatchable group).
+        # the other half (a branch's `_ChainContinues` would make its barrier abandon the round).
         if self._in_gather:
             refuse_respawn_in_branch(getattr(self.ctx, "prefix", ""))
         # `fork ∘ respawn` is refused LOUD. Handler-side (the combinator's `ContextVar` catches
@@ -1845,10 +1853,8 @@ class DurableHandler:
         gen = program()
         if not self._stop.racing:
             return self._walk(gen)
-        try:
+        with closed_after(gen):  # a cleanup that raises leaves the unwinding error in flight
             return self._walk(gen)
-        finally:
-            gen.close()
 
     def _walk(self, gen: Any) -> Any:
         """The drive loop over a started workflow generator."""
@@ -1860,6 +1866,8 @@ class DurableHandler:
             except StopIteration as done:
                 return done.value
             throw = None
+            if self._abandoned.now():
+                raise Stopping
             if self._stop.racing:
                 self._admit(op)
             try:
@@ -1921,7 +1929,11 @@ class DurableHandler:
                 return
 
     def _new_work(self) -> None:
-        """A layer's resume yielded an op: new work, which a stopped loser starts none of."""
+        """A layer's resume yielded an op: new work, which a stopped loser or an abandoned branch
+        starts none of."""
+        if self._abandoned.now():
+            self._halted = True
+            raise Stopping
         if self._cursor is None:
             return
         try:
@@ -2529,20 +2541,20 @@ class DurableHandler:
             return None
         raise _GatherPark(until=when, name=name)
 
-    def _branch_handler(self, g: int, i: int, n: int) -> DurableHandler:
+    def _branch_handler(self, g: int, i: int, n: int, abandon: threading.Event) -> DurableHandler:
         """A child handler for branch *i* of gather *g*'s *n*, over a ``gather:{g},{i};`` ctx."""
-        return self._child(gather_prefix(g, i), self._stop, n)
+        return self._child(gather_prefix(g, i), self._stop, n, abandon)
 
     def share(self) -> Share:
         """This handler's share of the measured budget, with what it has spent."""
         return replace(self._shared, spent=self._meter.cost)
 
-    def _child(self, prefix: str, stop: Stop, n: int) -> DurableHandler:
+    def _child(self, prefix: str, stop: Stop, n: int, abandon: threading.Event) -> DurableHandler:
         """A child handler for one of `n` gather or race branches, over `prefix`. It carries its
         OWN per-branch meter subtotal, folded into this parent at the barrier in index order, an
         equal part of what this handler has left of its share, and the grants so far, and stops
-        as `stop` says. It runs under this handler's record, its features and its gate, and reads
-        neither again."""
+        as `stop` says, or once its barrier or one enclosing it sets its `abandon` flag. It runs
+        under this handler's record, its features and its gate, and reads neither again."""
         child = DurableHandler(
             _PrefixedCtx(self.ctx, prefix),
             self.domain,
@@ -2559,6 +2571,7 @@ class DurableHandler:
         child._features, child._shares = self._features, self._shares
         child._fresh = self._fresh
         child._unreplayed = _Unreplayed(self._unreplayed)
+        child._abandoned = self._abandoned.within(abandon)
         if self._cursor is not None:
             tree = self._stop.tree_lock()
             with tree:
@@ -2569,24 +2582,28 @@ class DurableHandler:
             self._children.append(child)
         return child
 
-    def _retire(self, children: list[DurableHandler]) -> None:
-        """At a barrier: children whose threads have ended leave their races' live sets, and
-        their counts and inputs fold into this thread's."""
+    def _unregister(self, children: list[DurableHandler]) -> None:
+        """At a barrier: children whose threads have ended leave their races' live sets, their
+        counts accrue to this thread's, and their inputs join this thread's.
+
+        The counts accrue under the race tree's lock, as the children leave. A choice published
+        between the two would read this thread's count without its children's ops while naming no
+        child, so a retry would bound the children by what remains of that short count."""
         mine = [child for child in children if child._cursor is not None]
         if not mine or self._cursor is None:
             return
         with self._stop.tree_lock():
-            finished = 0
+            ended = 0
             for child in mine:
                 assert child._cursor is not None
                 with child._cursor.lock:
-                    finished += child._cursor.count
+                    ended += child._cursor.count
                     bounds = child._cursor.bounds
                 for bound in bounds:
-                    bound.race.retire(child._cursor)
+                    bound.race.unregister(child._cursor)
                 handed = digest(child._inputs)
                 self._inputs.append(None if handed is None else ["child", handed])
-        self._cursor.fold(finished)
+            self._cursor.accrue(ended)
         self._children = [child for child in self._children if child not in mine]
 
     def _run_scoped(self, scope: Key, body: Callable[[], Any]) -> Any:
@@ -2640,17 +2657,22 @@ class DurableHandler:
         ledger). Otherwise they run sequentially; the structural keying carries the
         durability either way.
         """
-        g = self._position.next_gather()
-        children = [self._branch_handler(g, i, len(branches)) for i in range(len(branches))]
+        g, abandon = self._position.next_gather(), threading.Event()
+        n = len(branches)
+        children = [self._branch_handler(g, i, n, abandon) for i in range(n)]
         try:
             if getattr(self.ctx, "concurrent_safe", False):
-                slots = asyncio.run(self._gather_concurrent(children, branches))
+                slots = asyncio.run(self._gather_concurrent(children, branches, abandon))
             else:
                 # Sequential round: parks and errors are values here too, so later branches
                 # still run to their end before the barrier.
                 slots = [branch_slot(children[i].run, thunk) for i, thunk in enumerate(branches)]
-        finally:
-            self._retire(children)
+        except IncompleteJoin:
+            raise  # a branch still runs, so nothing of it passes to this thread
+        except BaseException:
+            self._unregister(children)
+            raise
+        self._unregister(children)
         parked = any(isinstance(slot, BranchParked) for slot in slots)
         if (raised := barrier_errors(slots, parked=parked)) is not None:
             if self._shares and not parked:
@@ -2807,20 +2829,23 @@ class DurableHandler:
                 branch_ctx.sleep_until(bp.until, name=self._sleep_name(bp.name))  # undue → parks
 
     async def _gather_concurrent(
-        self, children: list[DurableHandler], branches: tuple[Callable[[], Any], ...]
+        self,
+        children: list[DurableHandler],
+        branches: tuple[Callable[[], Any], ...],
+        abandon: threading.Event,
     ) -> list[Any]:
-        async def run_branch(child: DurableHandler, thunk: Callable[[], Any]) -> Any:
-            # Each branch drives in its own thread (its own child handler → its own meter
-            # subtotal), so the lock-free tool work overlaps; the shared ctx's write-lock
-            # serializes the commits. A branch's exception is its slot, so every branch finishes
-            # and the barrier reports each branch's error.
-            return await asyncio.to_thread(branch_slot, child.run, thunk)
-
-        async with asyncio.TaskGroup() as tg:
-            tasks = [
-                tg.create_task(run_branch(c, b)) for c, b in zip(children, branches, strict=True)
-            ]
-        return [t.result() for t in tasks]  # index order, never completion order
+        # Each branch drives in its own thread (its own child handler → its own meter subtotal),
+        # so the lock-free tool work overlaps; the shared ctx's write-lock serializes the
+        # commits. A branch's exception is its slot, so every branch finishes and the barrier
+        # reports each branch's error. Joined in index order, never completion order.
+        async with BranchThreads(len(children), abandon) as threads:
+            return await every_branch(
+                threads,
+                (
+                    partial(branch_slot, child.run, thunk)
+                    for child, thunk in zip(children, branches, strict=True)
+                ),
+            )
 
     def _run_race(self, op: Race) -> Answer[Any]:
         """Durable race. The choice is read from the store first, with its horizon;
@@ -2838,9 +2863,9 @@ class DurableHandler:
             Choice.from_stored(stored) if found else None,
             dict(stored.get("horizon", {})) if found else {},
         )
-        tree = self._stop.tree_lock()
+        tree, abandon = self._stop.tree_lock(), threading.Event()
         n = len(op.branches)
-        children = [self._racer(state, tree, r, i, n) for i in range(n)]
+        children = [self._racer(state, tree, r, i, n, abandon) for i in range(n)]
         for child in children:
             child._fresh = self._fresh and not found
 
@@ -2856,17 +2881,9 @@ class DurableHandler:
             enclosed=self._stop.now,
             tree=tree,
             deadline=deadline_of(op),
+            abandon=abandon,
         )
-        try:
-            slots = (
-                asyncio.run(racing.concurrently())
-                if getattr(self.ctx, "concurrent_safe", False)
-                else racing.in_order()
-            )
-        finally:
-            self._retire_racers(children, tree)
-        for spent in children:
-            self._meter = self._meter + spent._meter
+        slots = self._race_round(racing, children, tree)
         if (diverged := _diverged(slots)) is not None:
             raise diverged
         if (choice := state.box.current()) is None:
@@ -2907,9 +2924,12 @@ class DurableHandler:
     ) -> list[dict[str, Any]]:
         """Race `r`'s endings as the store holds them, each value ending with a digest of its
         branch's inputs. A branch that ended with a value on an earlier attempt must reproduce
-        it here from the same inputs, or the race fails with `EndingLost`."""
+        it here from the same inputs, and every winner of the saved choice must end with a value
+        here, or the race fails with `EndingLost`."""
         inputs = [digest(child._inputs) for child in children]
         replayed, saved = ctx.peek_step(race_endings(r))
+        if lost := [i for i in choice.winners if settled(slots[i]) != "won"]:
+            raise WinnerLost(lost[0])
         if not replayed:
             endings = [ending_of(i, slot, choice) for i, slot in enumerate(slots)]
             saved = ctx.settle(race_endings(r), stored_endings(endings, inputs))
@@ -2927,23 +2947,60 @@ class DurableHandler:
                 )
         return saved
 
-    def _retire_racers(self, children: list[DurableHandler], tree: threading.Lock) -> None:
-        """A race's branches leave their races' live sets at its barrier. Inside a race branch they
-        also fold into this thread's cursor, as a gather's do."""
+    def _race_round(
+        self, racing: Racing, children: list[DurableHandler], tree: threading.Lock
+    ) -> list[Any]:
+        """A race's branches run to its barrier, concurrently on a `concurrent_safe` ctx and in
+        index order otherwise, then leave their races' live sets, and every branch's meter folds
+        into this one in index order, a stopped loser's included. A run spawned with
+        `cost.Feature.BUDGET_SHARES` folds a round that raised as well, a failed save of the
+        choice among them, so a layer that goes on from the error keeps the spend the branches
+        recorded, as it does a gather's raised round. A race whose barrier gave up on a branch
+        still running unregisters and folds none: nothing of that branch passes to this
+        thread."""
+        try:
+            slots = (
+                asyncio.run(racing.concurrently())
+                if getattr(self.ctx, "concurrent_safe", False)
+                else racing.in_order()
+            )
+        except IncompleteJoin:
+            raise
+        except BaseException:
+            self._leave_race(children, tree, fold=self._shares)
+            raise
+        self._leave_race(children, tree, fold=True)
+        return slots
+
+    def _leave_race(
+        self, children: list[DurableHandler], tree: threading.Lock, *, fold: bool
+    ) -> None:
+        """A race's branches leave their races' live sets at its barrier, and with `fold` their
+        spend folds into this meter. Inside a race branch their counts also accrue to this
+        thread's cursor, as a gather's do."""
         if self._cursor is not None:
-            self._retire(children)
-            return
-        with tree:
-            for child in children:
-                assert child._cursor is not None
-                for bound in child._cursor.bounds:
-                    bound.race.retire(child._cursor)
+            self._unregister(children)
+        else:
+            with tree:
+                for child in children:
+                    assert child._cursor is not None
+                    for bound in child._cursor.bounds:
+                        bound.race.unregister(child._cursor)
+        if fold:
+            for spent in children:
+                self._meter = self._meter + spent._meter
 
     def _racer(
-        self, state: RaceState, tree: threading.Lock, r: int, i: int, n: int
+        self,
+        state: RaceState,
+        tree: threading.Lock,
+        r: int,
+        i: int,
+        n: int,
+        abandon: threading.Event,
     ) -> DurableHandler:
-        """Branch `i` of race `r`'s `n`, its handler's cursor enrolled in `state`."""
-        child = self._child(race_prefix(r, i), NO_RACE, n)
+        """Branch `i` of race `r`'s `n`, its handler's cursor registered in `state`."""
+        child = self._child(race_prefix(r, i), NO_RACE, n, abandon)
         frame = getattr(child.ctx, "prefix", "")
         with tree:
             if child._cursor is None:

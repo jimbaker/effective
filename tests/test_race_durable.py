@@ -29,6 +29,7 @@ from effective.checkpoints import keys, read_sqlite_conn
 from effective.choice import (
     Answer,
     Chosen,
+    EndingLost,
     Raised,
     Refusal,
     Stopped,
@@ -36,8 +37,9 @@ from effective.choice import (
     Unchosen,
     Won,
 )
-from effective.cost import MeteredInterpreter, RecordedFormat, Usage
+from effective.cost import FORMAT_PARAM, NEWEST_FORMAT, MeteredInterpreter, RecordedFormat, Usage
 from effective.domain import CallTool, DomainOp
+from effective.engines import sqlite as sqlite_engine
 from effective.engines.sqlite import SqliteApp, SqliteLedger, SqliteTaskContext
 from effective.govern import Refused
 from effective.handlers.base import Racing, Stop
@@ -58,6 +60,7 @@ from effective.ops import (
     AwaitEvent,
     CompositionRefused,
     LedgerRow,
+    Race,
     Step,
     Unretryable,
     leaves,
@@ -571,9 +574,9 @@ def test_D3_a_retry_serves_the_ops_a_loser_recorded(sqlite_app):
 
 
 def test_D4_a_loser_stops_only_for_a_choice_the_store_holds(sqlite_app):
-    """The save of the choice fails before it writes, while the loser is
-    held until the race has decided: the loser must go on to its next call, since the store holds
-    no choice to stop it for."""
+    """The save of the choice fails before it writes, while the loser is held until the race has
+    decided: the race raises the save's error and the store holds no choice. That the failed save
+    installs no choice in the loser's cursor is `test_race_publish_seal`'s."""
     app = sqlite_app()
     started, deciding = threading.Event(), threading.Event()
 
@@ -594,7 +597,7 @@ def test_D4_a_loser_stops_only_for_a_choice_the_store_holds(sqlite_app):
     ctx = _SaveFails(app.context(app.spawn("run", {})), threading.Event())
     with pytest.raises(RuntimeError, match="refused the choice"):
         DurableHandler(ctx, tools).run(program)
-    assert sorted(tools.calls) == ["a", "b0", "b1"]
+    assert {"a", "b0"} <= set(tools.calls)
     assert ctx.peek_step(race_choice(0)) == (False, None)
 
 
@@ -1393,3 +1396,99 @@ def test_an_inner_race_its_outer_choice_ends_stops_whatever_its_branches_raised(
     )
     assert (result, attempts) == (["chosen", [["stopped", 0, None], ["won", 1, "w"]]], [1])
     assert {"slow", "slow2"} & set(tools.calls), "the inner race never reached its first call"
+
+
+def _races_for_outer(op: Any) -> Any:
+    """A layer that answers the step `outer` with a race of its own, and goes on from the race's
+    error with a value."""
+    if isinstance(op, Step) and op.name == "outer":
+        try:
+            return (yield Race(want=1, branches=(lambda: ask_llm("w", "w", str),)))
+        except RuntimeError:
+            return "recovered"
+    return (yield op)
+
+
+def _fail_settling(monkeypatch: pytest.MonkeyPatch, ctx: Any, key: Key, why: str) -> None:
+    """Make `ctx`'s write of `key` fail, as a store error or a death there would."""
+    settle = ctx.settle
+
+    def failing(name: Key, value: Any) -> Any:
+        if name == key:
+            raise RuntimeError(why)
+        return settle(name, value)
+
+    monkeypatch.setattr(ctx, "settle", failing)
+
+
+@pytest.mark.parametrize("concurrent", [False, True], ids=["sequential", "concurrent"])
+@pytest.mark.parametrize(
+    ("shares", "spent"), [(True, 0.25), (False, 0.0)], ids=["shares", "before shares"]
+)
+def test_a_races_spend_reaches_the_meter_when_its_choice_fails_to_save(
+    concurrent, shares, spent, sqlite_app, monkeypatch
+):
+    """The branch's model call is recorded before the choice's save fails, and a layer goes on
+    from the race's error. A run with branch shares keeps the call's spend, as it keeps a gather's
+    raised round's; a run recorded before them replays as it was written, without it."""
+    if not shares:
+        monkeypatch.setattr(
+            sqlite_engine,
+            "admitted",
+            lambda params, root: {**params, FORMAT_PARAM: NEWEST_FORMAT.value},
+        )
+    app = sqlite_app()
+    ctx = SqliteTaskContext(
+        app.conn, app.spawn("run", {}), app.write_lock if concurrent else None, clock=app.clock
+    )
+    _fail_settling(monkeypatch, ctx, race_choice(0), "the store failed at the choice")
+
+    def program():
+        return (yield from call_tool("outer", {}, str))
+
+    handler = DurableHandler(
+        ctx,
+        MeteredInterpreter(llm=lambda op: ("ans", Usage(cost=0.25)), tools=lambda op: None),
+        op_layers=[_races_for_outer],
+    )
+    assert handler.run(program) == "recovered"
+    assert handler.meter.cost == spent
+
+
+class _FailsThenUnretryable:
+    """A tool that raises an error a layer answers, then on its next call one no layer does."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def run(self, op: DomainOp[Any]) -> Any:
+        self.calls += 1
+        if self.calls == 1:
+            raise ValueError("temporary")
+        raise Unretryable("permanent")
+
+
+def _falls_back(op: Any) -> Any:
+    try:
+        return (yield op)
+    except ValueError:
+        return "fallback"
+
+
+def test_a_saved_winner_that_no_longer_wins_fails_the_race(sqlite_app, monkeypatch):
+    """The winner's value came from a layer's fallback, which the record does not hold. The choice
+    is saved and the attempt dies before the endings are; on the next attempt the winner raises.
+    The race fails with `EndingLost`, where it would otherwise answer with no winner."""
+    app = sqlite_app()
+    ctx = SqliteTaskContext(app.conn, app.spawn("run", {}), None, clock=app.clock)
+    tools = _FailsThenUnretryable()
+
+    def program():
+        return (yield from race([lambda: call_tool("x", {}, str)]))
+
+    with monkeypatch.context() as dying:
+        _fail_settling(dying, ctx, race_endings(0), "death before the endings")
+        with pytest.raises(RuntimeError, match="death before the endings"):
+            DurableHandler(ctx, tools, op_layers=[_falls_back]).run(program)
+    with pytest.raises(EndingLost):
+        DurableHandler(ctx, tools, op_layers=[_falls_back]).run(program)

@@ -5,7 +5,92 @@ to do: a caller's agent reads the section it is upgrading across and adapts its 
 recorded under an earlier release replay as they were written (the recorded format is additive),
 unless an entry says otherwise.
 
-## Unreleased (since effective-public `35d3091`)
+## Unreleased (since effective-public `1b03450`)
+
+Most of these were found by holding the proofs and models in `formal/` to the code. Where an entry
+says that an unfinished run fails on replay, finish such a run under `1b03450`. The replacement for a
+run already failed by a key's refusal takes the corrected name, once the effects of the first are
+reconciled.
+
+### Keys
+
+- **A scope may not open with `refusal` or `gated`.** A race branch stores its records under those
+  tags, so a step inside such a scope could read a record as its result and never run. `Scoped` and
+  `keys.frame.scope_prefix` refuse one with `RecordFrame`, a `CompositionRefused`. Rename the scope.
+  An unfinished run that entered one fails on replay.
+- **`scope_prefix` refuses an atom that opens with an op's arm** (`sleep`, `event`, `ledger`, and the
+  others of `ARM_TAGS` but `gather` and `race`), with `ArmFrame`, a `CompositionRefused`:
+  `split_frames` read such a frame as part of the op's own key. `Scoped` already refused every arm,
+  so this reaches a caller of `api.qualified_event_name` whose frame is a `Key` opening with an arm,
+  and one that composes frames itself.
+- **A ledger op refuses an `event_id` that carries an occurrence** (`row#2`), with
+  `NumberedLedgerId`, a `CompositionRefused`: the walk numbers repeated ops itself, so two reads of
+  `row#2` shared one key on the recorder. Give the row a coordinate that says which one it is. An
+  unfinished run that placed such an op fails on replay.
+
+### Gather and race
+
+- **A barrier that gives up on its branches raises `IncompleteJoin`.** When the loop collecting a
+  gather's or race's branches raises, the barrier now stops every branch under it at its next op
+  admission and waits up to `handlers.base.ABANDONED_JOIN_SECONDS` (30) for the ones still
+  running. If one is still running then, it raises `IncompleteJoin`, a `BaseException` that
+  neither engine's worker records, so the claim expires and the next attempt replays. Run each
+  `work_batch` in a worker process through `engines.exit_on_incomplete_join`, which ends the
+  process (status `INCOMPLETE_JOIN_EXIT`, 75), since only that stops the branch threads. A process
+  that embeds a worker without it gets `IncompleteJoin` raised to it, and must keep the engine
+  open while the branches it gave up on still run: a SQLite connection closed under a running branch
+  can crash the process.
+- **A race that raises keeps its branches' spend.** When a race's round raises after its branches have
+  ended, a failed save of its choice among the causes, their meters now fold into the run's, as a
+  gather's did, so a layer that catches the error and goes on cannot spend that part of the ceiling
+  again. An unfinished run under `Feature.BUDGET_SHARES`, as one spawned under `1b03450` is, folds that
+  spend on replay too, and can reach its ceiling earlier. A run from before that feature replays as it
+  was written, and a round that ended in `IncompleteJoin` folds nothing.
+- **A race fails when a saved winner does not replay to a value.** If a worker died after the choice
+  was saved and before the endings were, and a winner did not reach its value on the next attempt,
+  the race answered with fewer winners than its choice. It now fails with `choice.WinnerLost`, an
+  `EndingLost` and so `Unretryable`. An error that a retry may clear fails the attempt first, as
+  before. An unfinished run in that state fails on replay.
+- **`choice.decide` takes no batch successes when the earlier ones exceed `want`.** It took some, by
+  a negative slice. No race reached the case, since a race stops reading once its choice is saved;
+  only a direct caller could.
+
+### Budget and config
+
+- **A spend that is not finite trips its ceiling, and so does any spend under a ceiling that is
+  NaN.** `meter >= ceiling` is false at a NaN, so one NaN cost left a run with no ceiling.
+  `MeasuredBudget`, a branch's share, and `CostBudget` now compare by `cost.under`. An unfinished run
+  with such a spend, an overall `MeasuredBudget`, and a metered domain is stopped at its next model
+  step, a recorded one included: it parks under `on_exhaust="park"`, and a branch, or a run under
+  `"fail"`, is refused with `BudgetRefused`. A grant cannot bring a spend that is not finite under a
+  ceiling.
+- **A config holds text as JSON reads it back**: two surrogates become the one character they
+  encode, in nested values and in a `SecretRef`'s fields as well. `union` took the two spellings for
+  each other and kept the last part's, and a replay read the character where the first run held the
+  two. No digest changes, since both spellings have one JSON encoding. An unfinished run whose steps
+  depend on the text as Python held it, its length for one, can differ on replay.
+### Examples
+
+- **The agent firm fails a settlement whose undo the ERP rejects with `saga.UndoRejected`**, a
+  `RuntimeError` that is `Unretryable`, where each retry replayed the rejection. An unfinished run that
+  recorded one fails with no further retry. The posting's generation stays open for a person to close.
+- **The agent firm retires a refused memo's key, and answers by what the key names.** A post that an
+  expired attempt sent could otherwise land under the key after the run had ended compensated. The
+  retire is a step of its own (`retire-refused-memo`) that expects the memo (`Retire.expects`):
+
+  | the key names                     | the refused memo                                             |
+  |-----------------------------------|--------------------------------------------------------------|
+  | nothing                           | stays rejected                                               |
+  | the memo, standing                | has landed, and the remaining legs run                       |
+  | a reversed memo, or another entry | stops the run with `ar.MemoInDoubt`, which no retry follows; |
+  |                                   | a discount whose memo was reversed is rejected instead       |
+
+  An ERP adapter that answers `Retire` posts a draft of the expected memo, refuses an entry that
+  reads as another, and leaves a draft of that one a draft. A draft edited between the comparison and
+  its post is posted, and then refused. An unfinished run that recorded a refused memo asks the new
+  step on replay, and can go on to complete.
+
+## Released as effective-public `1b03450` (since `35d3091`)
 
 ### Budget
 

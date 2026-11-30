@@ -27,6 +27,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from effective.cost import under
 from effective.govern import Exceeded
 from effective.keys import AuthorityTag, Index, Key, Run, Scope, compose_key
 from effective.keys.grammar import TAG_SEPARATOR, KeySyntaxError
@@ -426,7 +427,7 @@ def _trip(
 
     Only the ceiling and the NAME differ between the two callers, which is why this is one
     function taking `name_of` rather than two loops that would have to be kept in step."""
-    while meter_cost >= ceiling + granted:
+    while not under(meter_cost, ceiling + granted):
         if on_exhaust == "fail":
             return Exceeded(meter_cost, ceiling + granted)
         if (name := name_of(trips)) not in grants:  # nobody has answered this trip's park yet

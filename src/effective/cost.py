@@ -16,6 +16,7 @@ DB-free, provider-agnostic: `from_response` duck-types the response (no litellm
 import), so the core never pulls a provider SDK.
 """
 
+import math
 import threading
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -104,8 +105,10 @@ class Feature(StrEnum):
     | `PENDING_ASKS`        | leaves an ask a ruling did not answer waiting for its own ruler   |
     | `REVOCATION`          | refuses an approved op whose approval was revoked before it ran   |
 
-    A run with `BUDGET_SHARES` also counts a refused gather's spend in its meter, and one with
-    `RECORDED_GOVERNANCE` is governed by its record on replay and in a fork.
+    A run with `BUDGET_SHARES` also counts in its meter the spend of a round that raised: a
+    gather's with no branch parked, and a race's once all its branches have ended, which an
+    `IncompleteJoin` leaves undone. One with `RECORDED_GOVERNANCE` is governed by its record on
+    replay and in a fork.
     """
 
     BUDGET_SHARES = "budget.shares"
@@ -267,6 +270,12 @@ def _read(source: Any, key: str) -> Any:
     return getattr(source, key, 0) or 0
 
 
+def under(spent: Dollars, ceiling: Dollars) -> bool:
+    """Whether a spend is under its ceiling. A spend that is not finite is under none, and no spend
+    is under a ceiling that is no number, so neither leaves a run with no ceiling."""
+    return math.isfinite(spent) and spent < ceiling
+
+
 @dataclass
 class CostBudget:
     """A running spend tracker with a hard ceiling.
@@ -286,7 +295,7 @@ class CostBudget:
             self.spent = self.spent + usage
 
     def exceeded(self) -> bool:
-        return self.spent.cost >= self.limit
+        return not under(self.spent.cost, self.limit)
 
 
 class BudgetExceeded(RuntimeError):

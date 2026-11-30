@@ -36,7 +36,7 @@ exception propagation back *into* a layer's `yield` (via `.throw`, so a layer's
 
 import time
 from collections.abc import Callable, Generator, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol, assert_never, runtime_checkable
@@ -182,7 +182,7 @@ _RUN_SCOPE: ContextVar[dict[Key, Any] | None] = ContextVar(
 def run_scope() -> Iterator[dict[Key, Any]]:
     """Enter a fresh per-run layer scope — called by a handler's `run`, once per attempt, and by a
     gather or race branch handler's `run`, so a branch accrues in its own dict, apart from its
-    siblings, and nothing folds into the parent."""
+    siblings, and nothing passes to the parent."""
     scope: dict[Key, Any] = {}
     token = _RUN_SCOPE.set(scope)
     try:
@@ -321,7 +321,15 @@ def close_under(gen: Generator[Any, Any, Any], unwinding: BaseException) -> None
         try:
             gen.close()
         except BaseException as cleanup:
-            unwinding.add_note(repr(cleanup))
+            note_on(unwinding, cleanup)
+
+
+def note_on(unwinding: BaseException, other: BaseException) -> None:
+    """Note `other` on `unwinding`, which stays the error in flight: a `repr` of `other` that
+    raises anything, a cancellation or an interrupt included, leaves the note out rather than
+    replacing `unwinding`."""
+    with suppress(BaseException):
+        unwinding.add_note(repr(other))
 
 
 @contextmanager

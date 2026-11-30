@@ -48,6 +48,7 @@ from .erp.port import (
     PostMemo,
     Read,
     Refused,
+    Retire,
     Retired,
     Statement,
     Unapplied,
@@ -72,6 +73,9 @@ APPLY, UNAPPLY = "apply-payment", "unapply-payment"
 
 MEMO, APPLY_MEMO, UNAPPLY_MEMO = "credit-memo", "apply-memo", "unapply-memo"
 """The step names of the memo's post, of its apply, and of the apply's undo."""
+
+RETIRE_MEMO = "retire-refused-memo"
+"""The step name of the retire of a refused memo's key."""
 
 REMIND = "remind"
 """The step, and the tool it calls, that sends the customer a collection notice for what is still
@@ -199,6 +203,81 @@ def performed(name: str, op: ErpOp, fact: Named) -> Effect[Outcome]:
             return Landed(value=statement)
         case Refused(reason=reason):
             return Rejected(reason=reason)
+        case unreachable:
+            assert_never(unreachable)
+
+
+class MemoInDoubt(RuntimeError, Unretryable):
+    """A refused memo whose key names an entry that is not the memo asked standing: the entry is
+    reversed, or it is another. The run stops with no ending recorded, since the entry may be
+    corrected, and what it came to is a person's to rule on."""
+
+    def __init__(self, key: str, found: Retired | Refused) -> None:
+        super().__init__(key, found)
+        self.key, self.found = key, found
+
+    def __str__(self) -> str:
+        return f"the key {self.key} of a refused memo names an entry in doubt: {self.found}"
+
+
+class UnreadableRetire(ValueError):
+    """An answer to a retire that the port does not give."""
+
+    def __init__(self, retires: str, answer: object) -> None:
+        super().__init__(retires, answer)
+        self.retires, self.answer = retires, answer
+
+    def __str__(self) -> str:
+        return f"the retire of {self.retires} was answered {self.answer!r}"
+
+
+def retired(name: str, op: Retire, fact: Named) -> Effect[Retired | Refused]:
+    """A key retired: the entry its post landed, or none, and none will land under it after. A
+    retire the ERP cannot answer raises, and the engine asks it again."""
+    call = CallTool(name=ERP, args=op.model_dump(mode="json"), result_schema=dict)
+    result: ErpResult = RESULTS.validate_python(
+        (yield from step(name, call, idempotency_key=fact))
+    )
+    match result:
+        case Retired() | Refused():
+            return result
+        case Posted() | Applied() | Unapplied() | Statement():
+            raise UnreadableRetire(op.retires, result)
+        case unreachable:
+            assert_never(unreachable)
+
+
+def posted_memo(name: str, memo: PostMemo, fact: Named, retire: Named) -> Effect[Outcome]:
+    """`memo` posted about `fact`. An earlier delivery of a post the ERP refuses may still land
+    under its key, so the key is retired, about `retire`, before the refusal is answered:
+
+    | the key names                     | the memo                          |
+    |-----------------------------------|-----------------------------------|
+    | nothing                           | rejected, and none will land      |
+    | the memo, standing                | landed                            |
+    | a reversed memo, or another entry | in doubt: `MemoInDoubt` is raised |
+    """
+    key = key_of(fact)
+    outcome: Outcome = yield from performed(name, memo, fact)
+    match outcome:
+        case Landed():
+            return outcome
+        case Rejected():
+            found = yield from retired(RETIRE_MEMO, Retire(retires=key, expects=memo), retire)
+            return _unrefused(key, found, outcome)
+        case unreachable:
+            assert_never(unreachable)
+
+
+def _unrefused(key: str, found: Retired | Refused, refused: Rejected) -> Landed | Rejected:
+    """What a refused memo came to, given what its retired `key` names."""
+    match found:
+        case Retired(entry=None):
+            return refused
+        case Retired(entry=entry, standing=True):
+            return Landed(value=entry)
+        case Retired() | Refused():
+            raise MemoInDoubt(key, found)
         case unreachable:
             assert_never(unreachable)
 
@@ -331,9 +410,13 @@ def legs_of(
         def send(attempt: int, landed: Mapping[str, Any]) -> Effect[Outcome]:
             fact = about(case, round, sent.step, *((attempt, continued) if retried else ()))
             args = sent.args_with(landed, lambda step: key_of(about(case, round, step)))
-            if sent.tool == ERP:
-                return performed(sent.step, OPS.validate_python(args), fact)
-            return _told(sent.step, sent.tool, args, fact)
+            if sent.tool != ERP:
+                return _told(sent.step, sent.tool, args, fact)
+            match OPS.validate_python(args):
+                case PostMemo() as memo:
+                    return posted_memo(sent.step, memo, fact, about(case, round, RETIRE_MEMO))
+                case op:
+                    return performed(sent.step, op, fact)
 
         return send
 

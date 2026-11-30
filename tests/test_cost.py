@@ -10,6 +10,7 @@ through it (via DurableHandler + a trivial in-memory ctx) meters the whole
 agent trajectory — the workflow never knows it is being measured.
 """
 
+import math
 import time
 from collections.abc import Mapping
 from types import SimpleNamespace
@@ -89,6 +90,13 @@ def test_cost_budget_flips_at_the_ceiling():
     budget.add(Usage(cost=0.002))
     assert not budget.exceeded()
     budget.add(Usage(cost=0.0035))  # 0.0055 >= 0.005
+    assert budget.exceeded()
+
+
+@pytest.mark.parametrize("cost", [math.nan, math.inf, -math.inf])
+def test_a_spend_that_is_not_finite_exceeds_any_limit(cost):
+    budget = CostBudget(limit=1.0)
+    budget.add(Usage(cost=cost))
     assert budget.exceeded()
 
 

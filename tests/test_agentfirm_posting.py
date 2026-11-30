@@ -229,20 +229,31 @@ def test_a_compensated_generations_memo_key_is_fenced(sqlite_app):
             pytest.fail(repr(unexpected))
 
 
-def test_a_compensation_the_port_rejects_leaves_its_generation_open_to_resume(sqlite_app):
-    """The memo's application and then its reversal are rejected: the run fails with no ending
-    recorded and the memo standing. Once the port accepts the application, the next posting
-    resumes the same generation under the same keys, and the memo it posted is the one
-    applied."""
+def test_a_compensation_the_port_rejects_fails_its_task_with_the_generation_open(sqlite_app):
+    """The memo's application and then its reversal are rejected. The refusal is on record, so a
+    retry would replay it though the port would now accept the reversal: the task fails on that
+    attempt, with the memo standing and no ending. A later invocation finds the generation held."""
     erp = Faulty(ScriptedOdoo.seeded([SLA_CAP]).erp(), reject_apply=True, reject_reversal=True)
     books = Books(sqlite_app, erp)
-    before = books.owed()
-    assert books.post() is None
+    before, attempts = books.owed(), list[int]()
+
+    def task(params: dict[str, Any], ctx: Any) -> Any:
+        attempts.append(len(attempts))
+        erp.reject_reversal = not attempts[1:]
+        ledger = SqliteLedger(books.app.conn, str(ctx.task_id), books.app.write_lock)
+        handler = DurableHandler(ctx, books.world.domain(), ledger=ledger)
+        return handler.run(lambda: posted(CREDIT, executor="run-1", token="run-1"))
+
+    books.app.register_task("posting", default_max_attempts=3)(task)
+    done = books.app.run_until_result(books.app.spawn("posting", {}))
+    assert done is not None
+    assert done.state == "failed"
+    assert done.failure is not None
+    assert done.failure.kind == "UndoRejected"
+    assert attempts == [0]
     assert books.endings() == []
     assert (books.memos(), books.owed()) == ([Kind.CREDIT_MEMO], before)
-    resumed = CreditPosted.model_validate(books.post())
-    assert resumed.generation == 0
-    assert (books.memos(), books.owed()) == ([Kind.CREDIT_MEMO], before - Decimal(12000))
+    assert books.post(executor="run-2") == {"generation": 0, "executor": "run-1"}
 
 
 class Interleaving:

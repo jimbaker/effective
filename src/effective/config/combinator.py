@@ -32,7 +32,8 @@ so no record can take the shape the canonical form gives a `SecretRef`.
 do the same for a value at its schema, for a request that is recorded or crosses a process
 (`effective.config.pinned`).
 
-A config holds its values frozen: lists as tuples, records as read-only mappings, `-0.0` as `0.0`.
+A config holds its values frozen: lists as tuples, records as read-only mappings, `-0.0` as `0.0`,
+and text as JSON reads it back, two surrogates joined into the character they encode.
 Every read (`value`, `resolve`) hands out a thawed copy, so nothing a caller holds can change a
 config, and equality, hashing and `Conflict` agree on one canonical form.
 """
@@ -376,10 +377,22 @@ def _is_layers(history: Any) -> bool:
 # --- the config ----------------------------------------------------------------------------------
 
 
+def _read_back(text: str) -> str:
+    """`text` as JSON reads it back, with two surrogates joined into the character they encode, so
+    a value read from a record is the value held when it was written."""
+    return text if text.isascii() else json.loads(json.dumps(text))
+
+
 def _frozen(value: Any) -> Any:
     """`value` as a config holds it: lists as tuples, records as read-only mappings, `-0.0` as
-    `0.0`, so a held value cannot change and has one canonical form."""
+    `0.0`, text as JSON reads it back, so a held value cannot change and has one canonical form."""
     match value:
+        case str() if type(value) is str:  # a subclass is refused as it stands
+            return _read_back(value)
+        case SecretRef(scope=scope, name=name, purpose=purpose) if type(value) is SecretRef:
+            return SecretRef(
+                scope=_read_back(scope), name=_read_back(name), purpose=_read_back(purpose)
+            )
         case list() | tuple():
             return tuple(_frozen(v) for v in value)
         case dict() | MappingProxyType():

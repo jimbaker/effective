@@ -20,7 +20,7 @@ from pydantic_core import PydanticSerializationError, to_jsonable_python
 
 from effective.domain import DomainOp
 from effective.keys import RESERVED_AUTHORITY_TAGS, Key, authored_key, frame_path
-from effective.keys.frame import ARM_TAGS, leads_with_an_arm
+from effective.keys.frame import ARM_TAGS, RECORD_TAGS, RecordFrame, leads_with_an_arm
 from effective.keys.grammar import (
     METACHARACTER_ROLES,
     METACHARACTERS,
@@ -444,6 +444,7 @@ class Scoped[T]:
     | term                                   | what an author's scope would do               |
     |----------------------------------------|-----------------------------------------------|
     | an op arm (`ARM_TAGS`), leading        | compose the path of a different nesting       |
+    | a record tag (`RECORD_TAGS`), leading  | store an op where a branch stores its record  |
     | a reserved authority tag, in any term  | make every name inside read as a park         |
     | engine bookkeeping (`$awaitEvent:…`)   | hide the steps under it from the readers      |
     """
@@ -460,6 +461,8 @@ class Scoped[T]:
                 f"names a namespace, and the arms ({', '.join(ARM_TAGS)}) name frames and ops "
                 f"the substrate mints. Choose a tag of your own."
             )
+        if tag in RECORD_TAGS:
+            raise RecordFrame(self.scope.display(), tag)
         if reserved := [
             term.tag for term in self.scope.terms() if term.tag in RESERVED_AUTHORITY_TAGS
         ]:
@@ -833,6 +836,23 @@ class NumberedEventName(CompositionRefused):
         )
 
 
+class NumberedLedgerId(CompositionRefused):
+    """A ledger op's `event_id` an author numbered.
+
+    An occurrence is the walk's to place: it counts the placements of an unnumbered key and
+    places a numbered one as written, so two reads of `row#2` would share one key."""
+
+    def __init__(self, event_id: str) -> None:
+        super().__init__(event_id)
+        self.event_id = event_id
+
+    def __str__(self) -> str:
+        return (
+            f"ledger event_id {self.event_id!r} carries an occurrence, which the walk places: "
+            "give the row an id with a coordinate that says which one it is"
+        )
+
+
 class PlacedWriterCollision(CompositionRefused):
     """Two placed ops in one task wrote one canonical `event_id`, so the second row was lost.
 
@@ -955,15 +975,12 @@ def refuse_respawn_in_branch(frame: str) -> Never:
     **Raised BEFORE the spawn commits.** A guard downstream of `ctx.step` would let the branch
     enqueue a real durable child and *then* fail, leaving an orphan running detached.
 
-    It also closes a liveness defect. `_ChainContinues` is a
-    `BaseException` so an author's `except Exception` cannot swallow it — but on the concurrent
-    path an `asyncio.TaskGroup` sits between the raise and `_run`'s catch and wraps it into a
-    `BaseExceptionGroup`, which `except _ChainContinues` does not match. Measured: the group
-    escapes `work_batch` (both engines catch `Exception`), so the WORKER DIES, no failure is
-    recorded, and the task holds a live lease — `sqlite.py`'s own "poison task" comment names the
-    shape — while the successor is already committed and the chain runs on. `_GatherPark` avoids
-    this by becoming a `BranchParked` VALUE before the TaskGroup sees it; `Respawn` cannot,
-    because it has no value to become. So it must never reach a branch at all.
+    It also keeps a round whole. `_ChainContinues` is a `BaseException` so an author's
+    `except Exception` cannot swallow it, and so no branch slot holds it either: raised in a
+    branch, it leaves the branch's thread, and the barrier abandons the siblings mid-round
+    (`BranchThreads`) while the successor is already committed. `_GatherPark` avoids this by
+    becoming a `BranchParked` VALUE before the barrier sees it; `Respawn` cannot, because it has no
+    value to become. So it must never reach a branch at all.
 
     Respawn is asymmetric in the composition table, and the two directions are named rather than
     called a row and a column, since the two conventions are easy to confuse.
@@ -989,8 +1006,8 @@ Lives here rather than in `combinators` for the reason `GENERATION_PARAM` does: 
 read it and **a handler must not import a combinator**. The combinator sets it; the handlers
 hold it for a task run (`chain_held`).
 
-A `ContextVar` rather than a plain global because a gather branch runs in its own thread and
-`asyncio.to_thread` copies the context — so a branch correctly inherits "a chain encloses you"
+A `ContextVar` rather than a plain global because a gather branch runs in its own thread, in a
+copy of the context (`BranchThreads`) — so a branch correctly inherits "a chain encloses you"
 instead of racing a shared counter. Deterministic under replay: it is re-derived by
 re-executing the same generators, never read from the world (the determinism boundary is about
 I/O; this is in-process control state, like a frame's `FramePosition`).

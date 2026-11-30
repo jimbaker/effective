@@ -27,6 +27,7 @@ from effective.keys.grammar import (
     parse,
     render_terms,
 )
+from effective.refusals import CompositionRefused
 
 ARM_TAGS = (
     "step",
@@ -48,6 +49,15 @@ checked both ways by a lint precisely because it is not closed.
 
 `monitor` names no op in the set. It stays reserved for the arrivals monitor the name is ruled
 for, so no author claims it first."""
+
+
+RECORD_TAGS = ("refusal", "gated")
+"""The tags a race branch's records put in front of an op's key: `refusal_record` and
+`gated_record` in `effective.handlers.base`, stored within the branch's frames.
+
+A record is stored as `{frames}refusal;{key}`, which is also what an author's scope `refusal`
+around the same op would store. So no frame may carry one: `Scoped` refuses them for an author,
+and `scope_prefix`, the one place every frame goes through, refuses them too."""
 
 
 GATHER_ARM = "gather"
@@ -398,6 +408,39 @@ def unmintable(key: str) -> str | None:
     return None
 
 
+class RecordFrame(CompositionRefused):
+    """A frame atom named for a race branch's record (`RECORD_TAGS`), whose stored key a record
+    would share."""
+
+    def __init__(self, atom: str, tag: str) -> None:
+        super().__init__(atom, tag)
+        self.atom, self.tag = atom, tag
+
+    def __str__(self) -> str:
+        return (
+            f"scope atom {self.atom!r} opens with the record tag {self.tag!r}: a race branch "
+            f"stores its {self.tag} records under it, so an op in this scope would share a "
+            f"record's key"
+        )
+
+
+class ArmFrame(CompositionRefused):
+    """A frame atom that opens with an op arm other than a frame's.
+
+    `split_frames` ends a path's frames at the first op arm, so such a frame would read back as
+    the start of the op's own key, and the path would lose it."""
+
+    def __init__(self, atom: str, arm: str) -> None:
+        super().__init__(atom, arm)
+        self.atom, self.arm = atom, arm
+
+    def __str__(self) -> str:
+        return (
+            f"scope atom {self.atom!r} opens with the op arm {self.arm!r}: a path's frames end at "
+            f"the first op arm, so this frame would read back as part of the op's own key"
+        )
+
+
 def scope_prefix(atom: Key) -> str:
     """The prefix a ``scoped(...)`` atom contributes to every key minted inside it: ``{atom};``.
 
@@ -413,6 +456,12 @@ def scope_prefix(atom: Key) -> str:
     composition (`Key.prefixed`), and an untyped name is a finding.
     """
     text = atom.stored()
+    if (arm := atom.terms()[0].tag) in ARM_TAGS and arm not in FRAME_ARMS:
+        # `Scoped` refuses every arm for an author; here the gather and race frames, which
+        # `gather_prefix` and `race_prefix` mint, are the arms that pass.
+        raise ArmFrame(text, arm)
+    if arm in RECORD_TAGS:
+        raise RecordFrame(text, arm)
     if (occurrence := atom.structure().occurrence) is not None:
         raise ValueError(
             f"scope atom {text!r} carries occurrence {occurrence}: the suffix counts the uses of "
@@ -469,8 +518,8 @@ class FramePosition:
       rather than identity, so it stays a VALUE: the checkpoint's own state on Absurd, and
       ``available_at`` on both engines, which is what the scheduler reads.
 
-    **Per thread of control, and the reason is concurrency, not taste.** Gather branches run under
-    an ``asyncio.TaskGroup`` on the recording path and on threads when the durable ctx is
+    **Per thread of control, and the reason is concurrency, not taste.** Gather branches run on
+    threads (``BranchThreads``) on the recording path, and on the durable path when the ctx is
     ``concurrent_safe``, so a counter shared across branches would be handed out in *schedule*
     order: a different assignment on every run, and replay would look up a key the record does not
     have. A thread of control is single-threaded by construction, so its ordinals are

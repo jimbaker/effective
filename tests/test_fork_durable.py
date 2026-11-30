@@ -988,7 +988,7 @@ def test_a_fork_point_inside_a_gather_region_is_refused(tmp_path, sqlite_app):
 #
 # These pin forking a gather-bearing region as a supported case. The shape matters: the
 # counterfactual's own tail fans out, so the fork's machinery (SeedingCtx, RenamedAwaitCtx,
-# ForkLedger, DryRun) has to survive branches running in real threads under `asyncio.to_thread`.
+# ForkLedger, DryRun) has to survive branches running in real threads (`BranchThreads`).
 
 
 def _tail_gather_wf(run_id: str):
@@ -1229,9 +1229,9 @@ def test_a_nested_gather_in_the_forked_tail_composes(tmp_path, sqlite_app):
 
 
 def test_a_dry_run_violation_inside_a_forked_gather_is_caught_by_except_star(tmp_path, sqlite_app):
-    """The refusal contract across the fan-out: a branch raises inside an
-    `asyncio.TaskGroup`, so the typed refusal arrives WRAPPED in an `ExceptionGroup`, while the
-    same refusal outside a gather arrives bare. `except*` catches both, which is why
+    """The refusal contract across the fan-out: a branch raises inside a gather, whose barrier
+    groups its branches' errors, so the typed refusal arrives WRAPPED in an `ExceptionGroup`,
+    while the same refusal outside a gather arrives bare. `except*` catches both, which is why
     `run_fork_as_task` classifies with it. The failed task is reported as the refusal itself."""
     db = tmp_path / "tgd.db"
     app = sqlite_app(str(db))

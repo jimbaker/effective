@@ -330,7 +330,7 @@ def decisive(verdict: Verdict) -> bool:
     Split from `decide` because the driver must stop running tiers *eagerly*: a later tier
     may park a human, and a settled cascade must never pay for an approval it does not need.
     `decide` is then a fold over the prefix the driver actually collected — sound precisely
-    because a decisive verdict absorbs everything after it (`decide_ignores_suffix`, Lean)."""
+    because a decisive verdict absorbs everything after it (`suffix_absorbed` in `Decide.lean`)."""
     return not isinstance(verdict, Escalate)
 
 

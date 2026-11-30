@@ -433,10 +433,9 @@ def test_respawn_in_a_gather_branch_is_refused_BEFORE_the_spawn(tmp_path, sqlite
 
     Two properties, and the second is the one the ordering buys:
 
-    1. It is REFUSED — not silently duplicated. `_ChainContinues` is a `BaseException`, and on the
-       concurrent path a `TaskGroup` wraps it into a `BaseExceptionGroup` that `_run` cannot
-       catch, so the group escaped `work_batch` and killed the worker while the successor was
-       already committed.
+    1. It is REFUSED — not silently duplicated. `_ChainContinues` is a `BaseException`, so no
+       branch slot holds it: raised in a branch, it would make the barrier abandon the round
+       while the successor was already committed.
     2. NO CHILD IS ENQUEUED. The guard fires before `ctx.step`, so there is no orphan running
        detached. A guard downstream of the spawn would satisfy (1) and not this.
     """

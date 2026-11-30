@@ -142,7 +142,7 @@ def decide(
     earlier, batch_wins = sorted(earlier), sorted(succeeded)
     batch = tuple(sorted((*batch_wins, *failed)))
     if len(earlier) + len(batch_wins) >= want:
-        winners = tuple(sorted((*earlier, *batch_wins[: want - len(earlier)])))
+        winners = tuple(sorted((*earlier, *batch_wins[: max(0, want - len(earlier))])))
         return Choice("winners", winners, batch)
     if expired:
         return Choice("timeout", (), batch)
@@ -152,12 +152,27 @@ def decide(
 
 
 class EndingLost(Unretryable):
-    """A stored ending names a value its branch did not replay to.
+    """A saved choice or ending names a value its branch did not replay to.
 
     A loser's value can rest on an op its record does not hold, such as a refusal it caught
     after the choice: the retry stops the loser at that op, and nothing on record carries the
     value. A stored copy would come back as JSON, a different type than the one returned, so
     the race fails here instead."""
+
+
+class WinnerLost(EndingLost):
+    """A winner of the saved choice did not replay to a value, so the answer would hold fewer
+    winners than the choice: its value rested on something the record does not hold."""
+
+    def __init__(self, branch: int) -> None:
+        super().__init__(branch)
+        self.branch = branch
+
+    def __str__(self) -> str:
+        return (
+            f"branch {self.branch} won the saved choice and did not replay to a value on this "
+            "attempt"
+        )
 
 
 def stored_endings(
