@@ -38,8 +38,11 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/free-disk
       - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+      # uv finds no download for the pin's `3.14.10+gil` form, so each job installs the
+      # pinned version, whose default build is the GIL one, before anything runs `uv`.
+      - run: uv python install "$(cut -d+ -f1 .python-version)"
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-      # uv sync installs the pinned Python 3.14 + deps (ast-grep comes with the dev group).
+      # uv sync installs the deps (ast-grep comes with the dev group).
       # `just check` runs the full lint set + pytest. This job has no Postgres, so it
       # skips the Postgres tests by the explicit override; the `durable` job runs the
       # whole suite against Postgres.
@@ -87,6 +90,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/free-disk
       - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+      - run: uv python install "$(cut -d+ -f1 .python-version)"
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
       # `pgt-up` stands up the digest-pinned Postgres from infra/pg-test/PIN.txt under
       # rootless podman, applies the vendored absurd.sql and effective.migrate, and takes the
@@ -111,6 +115,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/free-disk
       - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+      - run: uv python install "$(cut -d+ -f1 .python-version)"
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpq5
       - run: podman --version
@@ -131,6 +136,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/free-disk
       - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+      - run: uv python install "$(cut -d+ -f1 .python-version)"
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
       - run: podman --version
       - run: just pgt-up
