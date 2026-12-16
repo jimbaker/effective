@@ -2,7 +2,7 @@
 
     uv run python -m examples.agentfirm sla-cap
     uv run python -m examples.agentfirm sla-cap --odoo     # against `just odoo-up`
-    uv run python -m examples.agentfirm sla-cap --no-critic --show
+    uv run python -m examples.agentfirm config show sla-cap --no-critic
 
 The run is stood up by a config, `FIRM`: the case, whether the critic is engaged, the books, the
 model behind each role, who approves, the budget, and the Odoo password as a `SecretRef`, which
@@ -38,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 from effective import Usage
 from effective import config as cfg
-from effective.cli import configured
+from effective.cli import configurable, configured
 from effective.command import run as written
 from effective.config.secrets import Credentials, SecretRef
 from effective.engines.sqlite import SqliteApp, SqliteLedger
@@ -354,7 +354,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         positional=("case",),
         aliases={"odoo": {"erp": "odoo"}},
     )
-    return written(firm, sys.argv[1:] if argv is None else argv)
+    return written(configurable(firm), sys.argv[1:] if argv is None else argv)
 
 
 if __name__ == "__main__":

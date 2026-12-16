@@ -1320,8 +1320,9 @@ def test_track_refuses_an_empty_list_of_frameworks_and_runs_nothing(tmp_path):
     assert not root.exists()
 
 
-def test_a_run_shows_each_setting_and_the_layer_that_set_it_and_runs_nothing(tmp_path, capsys):
-    argv = ["run", QUESTION, "launch=the year", "--steps", "2", "--dir", str(tmp_path), "--show"]
+def test_config_show_prints_each_setting_of_a_run_and_the_layer_that_set_it(tmp_path, capsys):
+    argv = ["config", "show", "run", QUESTION, "launch=the year", "--steps", "2"]
+    argv += ["--dir", str(tmp_path)]
     assert command.main(argv) == 0
     table = [line for line in capsys.readouterr().out.splitlines() if line.startswith("|")]
     rows = {cells(line)[0]: cells(line)[1:] for line in table[2:]}
@@ -1338,7 +1339,7 @@ def test_track_is_the_framework_tracker(monkeypatch):
 
 
 def test_a_run_takes_its_cells_up_to_the_first_flag_and_a_flag_its_value(tmp_path, capsys):
-    argv = ["run", "Q=x", "a=A", "--model", "x=y", "--dir", str(tmp_path), "--show"]
+    argv = ["config", "show", "run", "Q=x", "a=A", "--model", "x=y", "--dir", str(tmp_path)]
     assert command.main(argv) == 0
     table = [line for line in capsys.readouterr().out.splitlines() if line.startswith("|")]
     rows = {cells(line)[0]: cells(line)[1] for line in table[2:]}

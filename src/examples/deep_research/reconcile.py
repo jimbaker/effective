@@ -13,7 +13,6 @@ budget, a cap that runs out stops it as the budget does, and its spans and recor
 
 import json
 import os
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
@@ -25,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, with_config
 
 from effective import config as cfg
 from effective.cache import Cache, FileStore
-from effective.command import Refusal, Report, run
+from effective.command import Refusal, Report
 from effective.cost import MeteredInterpreter, Usage
 from effective.domain import AskLLM, CallTool
 from effective.markdown import Markdown, markdown, table
@@ -215,11 +214,3 @@ command = questioned(
     required="--report REPORT.json",
 )
 """The command `reconcile QUESTION CELL... --report REPORT.json [FLAG...]`."""
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    return run(command, sys.argv[1:] if argv is None else argv)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

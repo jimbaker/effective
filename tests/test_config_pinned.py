@@ -135,6 +135,7 @@ def test_an_absent_variable_leaves_the_base():
     ("variable", "text", "value"),
     [
         ("FIRM_BUDGET", "null", None),
+        ("FIRM_BUDGET", "5", 5.0),
         ("FIRM_ERP", "null", "null"),
         ("FIRM_ERP", "[1]", "[1]"),
         ("FIRM_NOTE", "null", None),
@@ -148,7 +149,7 @@ def test_a_string_reads_as_text_and_the_rest_as_json(variable, text, value):
 
 @pytest.mark.parametrize(
     ("variable", "text"),
-    [("FIRM_CRITIC", "yes"), ("FIRM_CRITIC", "1"), ("FIRM_BUDGET", "5"), ("FIRM_SEEDS", "[1,")],
+    [("FIRM_CRITIC", "yes"), ("FIRM_CRITIC", "1"), ("FIRM_BUDGET", "true"), ("FIRM_SEEDS", "[1,")],
 )
 def test_a_variable_its_schema_refuses_is_unparsed(variable, text):
     with pytest.raises(Unparsed):
@@ -291,7 +292,8 @@ def test_a_value_reads_back_from_json_at_its_schema(value, schema):
         ("ref", SECRET),
         ({"p": 1}, record(p=INT, q=STR)),
         ([1, "x"], list_of(INT)),
-        (1, FLOAT),
+        (True, FLOAT),
+        (10**400, FLOAT),
     ],
 )
 def test_json_its_schema_refuses_is_mistyped(raw, schema):

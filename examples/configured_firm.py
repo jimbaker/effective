@@ -8,9 +8,9 @@ It runs offline, on the scripted Odoo and the scripted models, and prints five s
 
 | section       | what it shows                                                          |
 |---------------|------------------------------------------------------------------------|
-| `command`     | `python -m examples.agentfirm sla-cap`, and what the run printed      |
+| `command`     | `python -m examples.agentfirm sla-cap`, and what the run printed       |
 | `composition` | a layer over the firm's config, and two parts that disagree            |
-| `show`        | `--no-critic --show`: each name, its value, the layer that set it      |
+| `show`        | `config show`: each name, its value, the layer that set it             |
 | `run`         | the run's tape in its phases, each with its steps and records          |
 | `outcome`     | the two runs' books side by side                                       |
 
@@ -141,8 +141,8 @@ def main_() -> None:
         print('cfg.union(FIRM, cfg.given("critic", False)) -> Conflict:', refused)
 
     section("show")
-    print("$ python -m examples.agentfirm sla-cap --no-critic --show", end="\n\n")
-    print(captured(lambda: main(["sla-cap", "--no-critic", "--show"])), end="")
+    print("$ python -m examples.agentfirm config show sla-cap --no-critic", end="\n\n")
+    print(captured(lambda: main(["config", "show", "sla-cap", "--no-critic"])), end="")
 
     section("run")
     critic, plain = runs["with the reviewer"][1], set(runs["without the reviewer"][1])

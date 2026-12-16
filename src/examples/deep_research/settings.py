@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from effective import config as cfg
-from effective.cli import command
+from effective.cli import command, shows_config
 from effective.command import Refusal, Said
 from effective.config.combinator import Value
 from effective.handlers.base import digest_atom
@@ -225,4 +225,4 @@ def questioned[M: BaseModel](
             [argv[0], *argv[1 + len(pairs) :]]
         )
 
-    return said
+    return shows_config(said)

@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from effective import config as cfg
+from examples.deep_research import __main__ as research
 from examples.deep_research import frameworks
 from examples.deep_research.frameworks import comparison, track
 from examples.deep_research.runner import Incomplete
@@ -98,7 +99,7 @@ def test_the_command_researches_each_named_framework_with_the_steps_as_a_layer(
 
     monkeypatch.setattr(frameworks, "track", recorded)
     argv = ["DBOS", "Restate", "--steps", "2", "--search", "brave", "--dir", str(tmp_path)]
-    assert frameworks.main(argv) == 0
+    assert research.main(["track", *argv]) == 0
     assert [cfg.history(c, name) for c in tracked for name in ("steps", "search")] == [
         ("cli",)
     ] * 4
@@ -128,5 +129,5 @@ def test_the_search_cap_is_the_allowance_per_framework_unless_given(
         return {"cells": {}, "stopped": "leads"}
 
     monkeypatch.setattr(frameworks, "investigate", investigate)
-    assert frameworks.main(["DBOS", "Restate", "--dir", str(tmp_path), *argv]) == 0
+    assert research.main(["track", "DBOS", "Restate", "--dir", str(tmp_path), *argv]) == 0
     assert caps == [cap, cap]

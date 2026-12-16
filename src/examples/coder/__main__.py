@@ -25,6 +25,7 @@ from effective import config as cfg
 from effective.budget import MeasuredBudget
 from effective.checkpoints import read_sqlite_conn
 from effective.cli import command as configured_command
+from effective.cli import configurable
 from effective.coding.tier import tree_paths
 from effective.combinators import hoisted
 from effective.command import Refusal, run
@@ -252,7 +253,7 @@ command = configured_command(
 
 
 def main(argv: list[str] | None = None) -> int:
-    return run(command, sys.argv[1:] if argv is None else argv)
+    return run(configurable(command), sys.argv[1:] if argv is None else argv)
 
 
 if __name__ == "__main__":

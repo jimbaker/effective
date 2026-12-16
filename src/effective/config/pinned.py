@@ -36,14 +36,10 @@ from effective.config.combinator import (
     Path,
     Schema,
     UnboundName,
-    Undeclared,
     bindings,
-    from_json,
-    given,
-    over,
+    over_bindings,
     path,
     spelled,
-    union,
     unspelled,
 )
 from effective.domain import CallTool
@@ -191,15 +187,4 @@ def pin(subject: str, source: Environ | Profile, base: Config, *, layer: str) ->
     wire = ConfigWire.model_validate(found)
     if wire.refused is not None:
         raise wire.refused.raised()
-    if undeclared := [at for at in map(path, wire.bindings) if at not in base.schemas]:
-        raise Undeclared(undeclared, layer)
-    return over(base, union(*_bound(base, wire)), layer=layer)
-
-
-def _bound(base: Config, wire: ConfigWire) -> list[Config]:
-    """Each recorded binding at the base's schema."""
-    return [
-        given(name, from_json(at, base.schemas[at], raw), base.schemas[at])
-        for name, raw in sorted(wire.bindings.items())
-        if (at := path(name)) in base.schemas
-    ]
+    return over_bindings(base, wire.bindings, layer=layer)

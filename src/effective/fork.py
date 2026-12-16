@@ -1263,7 +1263,8 @@ def marginal_sweep(
 def ran_under(read_params: Callable[[str], Mapping[str, Any]], task_id: str) -> Mapping[str, Any]:
     """The params `task_id` ran under, read through `read_params`: its own, or for a fork task its
     own over its base's (`over_base`), since a fork runs under the run it seeds from. So a fork of
-    a fork runs under the features, pin and carried spend of the run at the chain's root."""
+    a fork runs under the features, pin, root, config, and carried spend of the run at the chain's
+    root."""
     params = read_params(task_id)
     if (base := params.get("base_task_id")) is None:
         return params

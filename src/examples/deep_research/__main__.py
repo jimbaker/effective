@@ -2,7 +2,8 @@
 
     deep-research run "Kestrel probe" launch="the year it launched" \\
         operator="the agency that operates it" [--steps N] [--dir DIR] [--held] [--model M] \\
-        [--search tavily|brave] [--reconcile gpt-6-luna] [--format json] [--show]
+        [--search tavily|brave] [--reconcile gpt-6-luna] [--format json]
+    deep-research config show|check run ...   # its settings, or whether they validate
     deep-research demo [--reconcile gpt-6-luna] [--format json]
     deep-research track [NAME ...] [--steps N] [--search ...] [--searches N] [--held]
     deep-research crawl|replay QUESTION CELL ... --dir DIR [...]
@@ -11,20 +12,21 @@
 From a checkout, `uv run deep-research ...`; installed, `uvx --from 'effective[research]'
 deep-research ...`.
 
-`run` is a research's config (`settings.RESEARCH`) on the command line: each flag sets one
-setting, as the layer `cli` over its defaults, and `--show` prints each setting with the layers
-that set it, and runs nothing (`effective.cli`). Each cell is `name="what it asks"`. The run lives
-in a durable SQLite store at `DIR/runs.db`. Search is Tavily's API with `TAVILY_API_KEY`, or with
-`--search brave` Brave's with `BRAVE_SEARCH_API_KEY`. Every response is kept in `DIR/search`, so
-`--held` replays a run's searches, from the provider `--search` names, with no key and no spend.
-Pages are read by `claude -p` on the subscription, and leads are judged by Jev, with
-`JEV_API_KEY`. Each of the three spends against its own cap in `DIR`, checked before every call.
-Reads, judgments and pages are kept in `DIR/ops` by their content, so a run that asks nothing new
-spends nothing. With `--reconcile`, OpenAI's model judges each claim whose quote is on its page,
-with `OPENAI_API_KEY`, and a claim is cited only when it judges the quote to state the value for
-the question's own subject (`reconciler.py`). It prints the settled cells, why the run stopped and
-what it spent, or with `--format json` the whole report: the cells and every claim proposed, with
-its judgment. Each run keeps its record in `DIR/records` (`report.record`).
+`run` is a research's config (`settings.RESEARCH`) on the command line: each flag sets one setting,
+as the layer `cli` over its defaults. `config show` before the line prints each setting with the
+layers that set it, and `config check` validates them; neither runs the research (`effective.cli`).
+Each cell is `name="what it asks"`. The run lives in a durable SQLite store at `DIR/runs.db`.
+Search is Tavily's API with `TAVILY_API_KEY`, or with `--search brave` Brave's with
+`BRAVE_SEARCH_API_KEY`. Every response is kept in `DIR/search`, so `--held` replays a run's
+searches, from the provider `--search` names, with no key and no spend. Pages are read by
+`claude -p` on the subscription, and leads are judged by Jev, with `JEV_API_KEY`. Each of the three
+spends against its own cap in `DIR`, checked before every call. Reads, judgments, and pages are
+kept in `DIR/ops` by their content, so a run that asks nothing new spends nothing. With
+`--reconcile`, OpenAI's model judges each claim whose quote is on its page, with `OPENAI_API_KEY`,
+and a claim is cited only when it judges the quote to state the value for the question's own
+subject (`reconciler.py`). It prints the settled cells, why the run stopped, and what it spent, or
+with `--format json` the whole report: the cells and every claim proposed, with its judgment. Each
+run keeps its record in `DIR/records` (`report.record`).
 
 `demo` researches the fictional Kestrel probe (`kestrel.py`), with no key, network or spend.
 `track` is `frameworks.py`'s, `crawl` and `replay` are `compare.py`'s, and `reconcile` is
@@ -33,7 +35,7 @@ its judgment. Each run keeps its record in `DIR/records` (`report.record`).
 
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -41,9 +43,9 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, RootModel
 
 from effective import config as cfg
-from effective.cli import command
-from effective.command import Refusal, Report, Said, run
-from effective.markdown import Markdown, markdown, table
+from effective.cli import Entry, command, configurable, group
+from effective.command import Command, Refusal, Report, Said, run
+from effective.markdown import Markdown, markdown
 from examples.deep_research import compare, frameworks, kestrel, reconcile
 from examples.deep_research.report import STOPS, answers, recorded
 from examples.deep_research.runner import investigate, live, unset
@@ -140,7 +142,7 @@ def demonstrated(demo: Demo) -> Said:
 
 DOES = {
     "run": 'research a question on the open web, its cells name="what it asks"',
-    "demo": "research the fictional Kestrel probe, offline: no key, network or spend",
+    "demo": "research the fictional Kestrel probe, offline: no key, network, or spend",
     "track": "research each framework Effective is compared with, as one table",
     "crawl": "crawl a question breadth first into a corpus a replay reads",
     "replay": "compare research policies against a crawled corpus, spending nothing",
@@ -148,7 +150,7 @@ DOES = {
 }
 """What each subcommand does, as `deep-research` with no subcommand lists them."""
 
-SUBCOMMANDS: dict[str, Callable[[Sequence[str]], Said]] = {
+SUBCOMMANDS: dict[str, Command] = {
     "run": questioned(RUNNING, Running, researched, name="deep-research run"),
     "demo": command(DEMO, Demo, demonstrated, name="deep-research demo"),
     "track": frameworks.tracked,
@@ -158,18 +160,10 @@ SUBCOMMANDS: dict[str, Callable[[Sequence[str]], Said]] = {
 }
 
 
-def dispatched(argv: Sequence[str]) -> Said:
-    match argv:
-        case [name, *rest] if name in SUBCOMMANDS:
-            return SUBCOMMANDS[name](rest)
-        case [] | ["-h" | "--help", *_]:
-            return Report(table(["subcommand", "what it does"], list(DOES.items())))
-        case [name, *_]:
-            return Refusal(t"no subcommand {name}: one of {', '.join(SUBCOMMANDS)}")
-
-
 def main(argv: Sequence[str] | None = None) -> int:
-    return run(dispatched, sys.argv[1:] if argv is None else argv)
+    subcommands = {name: Entry(DOES[name], subcommand) for name, subcommand in SUBCOMMANDS.items()}
+    program = configurable(group("deep-research", **subcommands))
+    return run(program, sys.argv[1:] if argv is None else argv)
 
 
 if __name__ == "__main__":

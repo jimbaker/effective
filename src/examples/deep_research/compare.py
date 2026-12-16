@@ -19,10 +19,9 @@ that corpus, and says nothing of how a policy varies with a live reader.
 """
 
 import sqlite3
-import sys
 import tempfile
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,7 +33,7 @@ from pydantic import BaseModel, ConfigDict
 
 from effective import config as cfg
 from effective.cache import Answerable, Cache, FileStore
-from effective.command import Refusal, Report, Said, run
+from effective.command import Refusal, Report
 from effective.cost import MeteredInterpreter, Usage
 from effective.domain import Answers, AskLLM, CallTool, Judge
 from effective.handlers.base import step_key
@@ -291,24 +290,3 @@ crawl = questioned(CRAWLING, Crawling, crawled, name="deep-research crawl", requ
 replaying = questioned(
     REPLAYING, Replaying, replayed, name="deep-research replay", required="--dir DIR"
 )
-
-
-def compare(argv: Sequence[str]) -> Said:
-    """`crawl ...` or `replay ...`, as the first argument names."""
-    match argv:
-        case ["crawl", *rest]:
-            return crawl(rest)
-        case ["replay", *rest]:
-            return replaying(rest)
-        case [] | ["-h" | "--help", *_]:
-            return Report(t"crawl or replay QUESTION CELL... --dir DIR")
-        case _:
-            return Refusal(t"compare crawls or replays: crawl QUESTION CELL... or replay ...")
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    return run(compare, sys.argv[1:] if argv is None else argv)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

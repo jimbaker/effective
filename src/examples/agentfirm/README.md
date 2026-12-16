@@ -9,7 +9,7 @@ policy requires one, and a record that survives a crash.
 ```
 uv run python -m examples.agentfirm sla-cap                 # offline, with no keys
 uv run python -m examples.agentfirm sla-cap --no-critic     # without the reviewer
-uv run python -m examples.agentfirm sla-cap --show          # the config, and run nothing
+uv run python -m examples.agentfirm config show sla-cap    # the config, and run nothing
 uv run python -m examples.agentfirm sla-cap --odoo          # on Odoo, after `just odoo-up`
 ```
 
@@ -159,11 +159,11 @@ cfg.union(FIRM, cfg.given("critic", False)) -> Conflict: critic is True in one p
 ```
 <!-- /output -->
 
-`--show` prints each name's value and the layers that set it, and runs nothing; the password
-shows as its reference:
+`config show` before a command line prints each name's value and the layers that set it, and runs
+nothing; the password shows as its reference:
 
 <!-- output: examples/configured_firm.py#show -->
-$ python -m examples.agentfirm sla-cap --no-critic --show
+$ python -m examples.agentfirm config show sla-cap --no-critic
 
 | name              | value                                                 | layers |
 | ----------------- | ----------------------------------------------------- | ------ |

@@ -64,8 +64,8 @@ def test_the_budget_and_models_reach_the_manifest():
     assert manifest.models == {"proposer": "scripted", "critic": "scripted"}
 
 
-def test_show_prints_the_password_as_its_reference(capsys):
-    lines = printed(capsys, ["discount", "--odoo", "--show"])
+def test_config_show_prints_the_password_as_its_reference(capsys):
+    lines = printed(capsys, ["config", "show", "discount", "--odoo"])
     assert lines["code"] == [["0"]]
     cells = [[cell.strip() for cell in " ".join(row).split("|")] for row in lines["|"]]
     rows = {row[0]: row for row in cells if row[0].startswith("`")}

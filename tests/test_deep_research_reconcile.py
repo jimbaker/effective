@@ -3,15 +3,15 @@ and each grouping from `SAME`.
 
 Predicted from the tables before the rows ran:
 
-| the claim                                         | the answer                            |
-|---------------------------------------------------|---------------------------------------|
-| a yes/no cell two hosts' quotes state             | settles as "yes"                      |
+| the claim                                        | the answer                            |
+|--------------------------------------------------|---------------------------------------|
+| a yes/no cell two hosts' quotes state            | settles as "yes"                      |
 | a value named in a sentence about something else | counts for no host                    |
-| a quote about another project                     | counts for no host                    |
-| a quote from which the value is only inferred     | counts for no host                    |
-| a quote that is not on its page, on two hosts     | is not judged, and counts for no host |
-| two spellings of one maintainer, on two hosts     | one entity, settled, in two rounds    |
-| a grouping that changes every round               | reported as not converged             |
+| a quote about another project                    | counts for no host                    |
+| a quote from which the value is only inferred    | counts for no host                    |
+| a quote that is not on its page, on two hosts    | is not judged, and counts for no host |
+| two spellings of one maintainer, on two hosts    | one entity, settled, in two rounds    |
+| a grouping that changes every round              | reported as not converged             |
 """
 
 import re
@@ -28,6 +28,7 @@ from effective.domain import AskLLM, DomainOp
 from effective.engines.sqlite import SqliteApp
 from effective.interpreters.openai import GPT6_LUNA
 from effective.spend import TokenBudget, TokenBudgetExhausted
+from examples.deep_research import __main__ as research
 from examples.deep_research import reconcile as module
 from examples.deep_research.judging import RECONCILER
 from examples.deep_research.reconcile import Asked, reconciled
@@ -215,7 +216,7 @@ def test_the_command_refuses_without_an_openai_key_and_runs_nothing(tmp_path, mo
     report.write_text('{"claims": []}')
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     argv = [QUESTION, *(f"{n}={a}" for n, a in CELLS.items()), "--report", str(report)]
-    assert module.main([*argv, "--dir", str(tmp_path / "dir")]) == 2
+    assert research.main(["reconcile", *argv, "--dir", str(tmp_path / "dir")]) == 2
     assert not (tmp_path / "dir").exists()
 
 
@@ -365,7 +366,7 @@ def test_the_reconcile_command_refuses_a_budget_that_is_not_a_finite_amount(tmp_
     report = tmp_path / "report.json"
     report.write_text('{"claims": []}')
     argv = [QUESTION, *(f"{n}={a}" for n, a in CELLS.items()), "--report", str(report)]
-    assert module.main([*argv, "--dir", str(tmp_path), "--budget", "-1"]) == 2
+    assert research.main(["reconcile", *argv, "--dir", str(tmp_path), "--budget", "-1"]) == 2
 
 
 def test_the_reconcile_command_s_interpreter_traces_each_judgment_into_its_record(tmp_path):

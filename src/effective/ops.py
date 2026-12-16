@@ -510,6 +510,10 @@ ROOT_PARAM = "__root__"
 """The root scope a task was inserted under (`permission.RootScope`, `None` for none), stamped by
 its store at the insert."""
 
+CONFIG_PARAM = "__config__"
+"""The config a run was spawned with (`config.carried.CarriedConfig`), resolved by its host and
+fixed at spawn."""
+
 SUBSTRATE_PARAMS = frozenset(
     {
         GENERATION_PARAM,

@@ -24,7 +24,7 @@ import psycopg
 from pydantic import BaseModel
 
 from effective import config as cfg
-from effective.cli import command
+from effective.cli import command, configurable
 from effective.command import Records, Refusal
 from effective.command import run as run_command
 
@@ -125,7 +125,7 @@ def _migrated(asked: Migrating) -> Records | Refusal:
 def main(argv: Sequence[str] | None = None) -> int:
     """`python -m effective.migrate`."""
     migrating = command(cfg.given("database", "", cfg.STR), Migrating, _migrated)
-    return run_command(migrating, sys.argv[1:] if argv is None else argv)
+    return run_command(configurable(migrating), sys.argv[1:] if argv is None else argv)
 
 
 if __name__ == "__main__":

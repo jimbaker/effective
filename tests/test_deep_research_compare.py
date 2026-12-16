@@ -23,7 +23,8 @@ from effective.interpreters.jev import MODEL as JEV_MODEL
 from effective.interpreters.web import FETCH_TOOL, BraveSearch
 from effective.spend import TokenBudget
 from examples.deep_research import compare, runner
-from examples.deep_research.compare import POLICIES, READER, Scored, main, replay, table
+from examples.deep_research.__main__ import main
+from examples.deep_research.compare import POLICIES, READER, Scored, replay, table
 from examples.deep_research.report import RECORDS, STOPS, kept_record, summary
 from examples.deep_research.settings import Research, asking, chosen
 
@@ -185,8 +186,3 @@ def test_the_replay_command_prints_the_comparison(tmp_path, capsys):
     assert main(argv) == 0
     lines = capsys.readouterr().out.strip().splitlines()
     assert [cells(line)[0] for line in lines[2:]] == list(POLICIES)
-
-
-@pytest.mark.parametrize("argv", [[], ["--help"]])
-def test_compare_answers_help(argv):
-    assert main(argv) == 0

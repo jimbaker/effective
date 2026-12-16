@@ -11,7 +11,7 @@ uv run deep-research run "Kestrel probe" \
 uv run deep-research run ... --search brave   # Brave, with BRAVE_SEARCH_API_KEY
 uv run deep-research run ... --held   # Tavily's kept searches: no key or spend
 uv run deep-research run ... --held --search brave   # Brave's kept searches
-uv run deep-research run ... --show   # each setting, the layers that set it; runs nothing
+uv run deep-research config show run ...   # each setting, the layers that set it; runs nothing
 ```
 
 Installed from effective's wheel, the command is `uvx --from 'effective[research]' deep-research`.
@@ -77,14 +77,18 @@ command lists its subcommands:
 
 ```console
 $ uv run deep-research
-| subcommand | what it does                                                            |
-| ---------- | ----------------------------------------------------------------------- |
-| run        | research a question on the open web, its cells name="what it asks"      |
-| demo       | research the fictional Kestrel probe, offline: no key, network or spend |
-| track      | research each framework Effective is compared with, as one table        |
-| crawl      | crawl a question breadth first into a corpus a replay reads             |
-| replay     | compare research policies against a crawled corpus, spending nothing    |
-| reconcile  | judge a report's claims with a second model and settle each cell        |
+deep-research
+
+| subcommand  | what it does                                                             |
+| ----------- | ------------------------------------------------------------------------ |
+| `run`       | research a question on the open web, its cells name="what it asks"       |
+| `demo`      | research the fictional Kestrel probe, offline: no key, network, or spend |
+| `track`     | research each framework Effective is compared with, as one table         |
+| `crawl`     | crawl a question breadth first into a corpus a replay reads              |
+| `replay`    | compare research policies against a crawled corpus, spending nothing     |
+| `reconcile` | judge a report's claims with a second model and settle each cell         |
+
+`config show|check LINE`: print a command line's config, or check that it validates, and run nothing
 ```
 
 `demo` researches the fictional Kestrel probe's launch year and operator on a fictional web of
@@ -100,11 +104,11 @@ $ uv run deep-research demo
 Stopped: every cell is settled.
 ```
 
-`--show` prints each of a run's settings, the layers that set it and the digest of the whole
-config, and stops there, before any research:
+`config show` before a run's line prints each of its settings, the layers that set it, and the
+digest of the whole config, and stops there, before any research:
 
 ```console
-$ uv run deep-research run "Kestrel probe" launch="the year it launched" --show
+$ uv run deep-research config show run "Kestrel probe" launch="the year it launched"
 | name            | value                                | layers |
 | --------------- | ------------------------------------ | ------ |
 | `budget`        | `1.0`                                | base   |

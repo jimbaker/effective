@@ -17,7 +17,6 @@ one whose research fails gets a row saying why, and the frameworks before and af
 theirs.
 """
 
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, assert_never
@@ -26,7 +25,7 @@ from pydantic import BaseModel, ConfigDict
 
 from effective import config as cfg
 from effective.cli import command
-from effective.command import Refusal, Report, run
+from effective.command import Refusal, Report
 from effective.cost import MeteredInterpreter
 from effective.interpreters.web import SearchProvider
 from effective.markdown import Markdown, table
@@ -138,11 +137,3 @@ tracked = command(
     usage="Usage: deep-research track [NAME...] [OPTIONS]",
 )
 """The command `track [NAME...] [FLAG...]`."""
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    return run(tracked, sys.argv[1:] if argv is None else argv)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

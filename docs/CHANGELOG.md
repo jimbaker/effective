@@ -34,6 +34,20 @@ Where an entry says to finish runs before upgrading, finish them under `328e0dd`
   DROP TABLE alembic_version;
   ```
 
+### Command lines
+
+- **`config show` and `config check` replace the `--show` flag.** A program wraps its command line
+  in `effective.cli.configurable`, and `PROGRAM config show LINE` prints the config `LINE` composes
+  to, each name's value and the layers that set it, then its digest. `config check LINE` composes
+  it and validates it against the command's model; the checks a command makes as it runs, such as
+  whether a database is named, are made only when it runs. Neither runs the command, and a command
+  that does not stop at its config is refused before it runs; a wrapper that hands its line to a
+  configured command marks itself with `shows_config`. `command` and `configured` no longer add
+  `--show`, so a declared name or an alias may be called `show`. `deep-research run ... --show` is
+  now `deep-research config show run ...`, and `frameworks.py`, `compare.py`, and `reconcile.py`
+  no longer run as programs of their own: their commands are `deep-research track`, `crawl`,
+  `replay`, and `reconcile`.
+
 ## 2026-11-29, since `1b03450`
 
 Most of these were found by holding the proofs and models in `formal/` to the code. Where an entry

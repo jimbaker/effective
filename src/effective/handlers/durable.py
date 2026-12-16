@@ -173,6 +173,7 @@ from effective.layers import (
 from effective.ops import (
     ACCRUAL_PARAM,
     CARRY_PARAM,
+    CONFIG_PARAM,
     DONE_EVENT_PARAM,
     FEATURES_PARAM,
     GENERATION_PARAM,
@@ -934,10 +935,12 @@ class Live:
 type Phase = Seeding | Live
 
 
-_BASE_MARKS = frozenset({FEATURES_PARAM, GOVERNANCE_PARAM, ROOT_PARAM, ACCRUAL_PARAM})
+_BASE_MARKS = frozenset(
+    {FEATURES_PARAM, GOVERNANCE_PARAM, ROOT_PARAM, CONFIG_PARAM, ACCRUAL_PARAM}
+)
 """The spawn params a fork takes from its base rather than from its own task: it replays its
-base's run, so it runs under the base's features, pin and root, and starts from what the base's
-chain had spent."""
+base's run, so it runs under the base's features, pin, root, and config, and starts from what the
+base's chain had spent."""
 
 
 def over_base(own: Mapping[str, Any], base: Mapping[str, Any]) -> dict[str, Any]:

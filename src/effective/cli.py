@@ -14,9 +14,11 @@ config, and the command runs on the config resolved.
 - `--models.critic gpt` sets a leaf by its dotted name: a string takes the text, a number or a
   list of scalars its parse;
 - an alias, such as `--odoo`, sets its bindings, here `erp="odoo"`;
-- `--show` prints each name's value and the layers that set it, as `history` holds them, then
-  the config's digest, and runs nothing. A config keeps the layers that set a name, not the
-  values they set, so the earlier values are not shown.
+- `config show` before the line, through `configurable`, prints each name's value and the layers
+  that set it, as `history` holds them, then the config's digest, and runs nothing. A config
+  keeps the layers that set a name, not the values they set, so the earlier values are not shown.
+  `config check` composes the line's config and validates it against the command's model, or
+  refuses as the command would; the checks a command makes as it runs are not made.
 
 A record or a secret reference takes JSON. The flags compose as the layer `cli`, with `union` and
 then `over`, so an alias and a flag that set one name to two values are a `Conflict`, and a value
@@ -55,6 +57,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from functools import reduce
 from itertools import combinations
 from string.templatelib import Template
@@ -69,7 +72,9 @@ from typing import (
     get_args,
     get_origin,
 )
+from weakref import WeakKeyDictionary
 
+import cyclopts
 from cyclopts import App, Parameter
 from cyclopts.exceptions import CycloptsError
 from pydantic import BaseModel, ValidationError
@@ -101,8 +106,18 @@ from effective.ops import CompositionRefused
 LAYER = "cli"
 """The layer the command line's flags compose as."""
 
-_SHOW = "show"
-SHOW_HELP = "Print each setting, its value and the layers that set it, then run nothing."
+type Mode = Literal["run", "show", "check"]
+"""What a configured command does with the line it resolves: run on it, show its config, or check
+that it resolves."""
+
+_MODE: ContextVar[Mode] = ContextVar("effective.cli.mode", default="run")
+
+_SHOWS: WeakKeyDictionary[Command, tuple[str, ...] | None] = WeakKeyDictionary()
+"""Each command that honors the mode: a group, with the words it names, or, with `None`, a command
+`command` or `configured` built or one `shows_config` marks. `config show` and `config check`
+refuse every other command before it runs."""
+
+CONFIG_HELP = "print a command line's config, or check that it validates, and run nothing"
 
 _SCALARS: dict[str, Any] = {"bool": bool, "int": int, "float": float, "str": str}
 _LISTS: dict[str, Any] = {
@@ -142,9 +157,32 @@ WHOLE = Parameter(converter=whole)
 """A parameter that reads a whole number, or a list of them, only as decimal digits: annotate an
 `int` as `Annotated[int, WHOLE]`."""
 
+STDIN = "-"
+"""Standard input's name, by Unix convention: a value a command reads its records from."""
+
+_STDIN_TOKEN = "\x00stdin"
+"""`STDIN` as the parser is handed it, since cyclopts refuses a bare `-` as an unknown option: a
+word no one types, which each parameter's converter turns back into `-` before converting. Every
+other word reaches the parser as typed."""
+
+
+def _from_stdin(convert: Callable[[Any, Sequence[Any]], Any] | None) -> Any:
+    """A converter that reads `_STDIN_TOKEN` as `-`, then converts as `convert`, or as cyclopts
+    does by default, so `-` meets a parameter's choices and fills a list as typed."""
+
+    def converted(type_: Any, tokens: Sequence[Any]) -> Any:
+        restored = [
+            token.evolve(value=STDIN) if token.value == _STDIN_TOKEN else token for token in tokens
+        ]
+        return (
+            convert(type_, restored) if convert is not None else cyclopts.convert(type_, restored)
+        )
+
+    return converted
+
 
 class FlagCollision(ValueError):
-    """Two flags of one name: a declared name, an alias, `show`, or a positional name twice."""
+    """Two flags of one name: a declared name, an alias, or a positional name twice."""
 
     def __init__(self, flags: tuple[str, ...]) -> None:
         super().__init__(flags)
@@ -196,18 +234,98 @@ def group(name: str, /, **entries: Entry) -> Command:
 
     def grouped(argv: Sequence[str]) -> Said:
         match argv:
+            case [word, *_] if word in entries and not _honors_mode(entries[word].command):
+                return Refusal(t"{name} {word} has no config to {_MODE.get()}")
             case [word, *rest] if word in entries:
                 return entries[word].command(rest)
             case [] | ["-h" | "--help", *_]:
                 rows = [[t"{word:code}", entry.help] for word, entry in entries.items()]
-                return Report(t"{name}\n\n{table(['command', 'help'], rows)}")
+                return Report(t"{name}\n\n{table(['subcommand', 'what it does'], rows)}")
             case [word, *_]:
-                return Refusal(t"{name} has no command {word}: one of {', '.join(entries)}")
+                return Refusal(t"{name} has no subcommand {word}: one of {', '.join(entries)}")
 
+    _SHOWS[grouped] = tuple(entries)
     return grouped
 
 
 _COMMAND_NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+
+
+def shows_config[C: Command](command: C) -> C:
+    """`command`, marked as honoring `config show` and `config check`: it hands the line to a
+    command that honors them too, as a wrapper does that builds its command from the line, and
+    runs nothing itself."""
+    _SHOWS.setdefault(command, None)
+    return command
+
+
+def _marked(command: Command) -> bool:
+    """Whether `command` honors the mode; a command `_SHOWS` cannot hold, such as an unhashable
+    callable, does not."""
+    try:
+        return command in _SHOWS
+    except TypeError:
+        return False
+
+
+def _honors_mode(command: Command) -> bool:
+    return _MODE.get() == "run" or _marked(command)
+
+
+def configurable(root: Command) -> Command:
+    """`root`, a program's whole command line, with `config show` and `config check` before any
+    line it takes. `config show LINE` prints the config `LINE` composes to, each name's value and
+    the layers that set it, then its digest. `config check LINE` composes it and validates it
+    against the command's model, or refuses as the command would; the checks a command makes as
+    it runs, such as whether a database is named, are not made. Neither runs the command: the
+    mode passes through `root`'s groups to the command `command` or `configured` built at the
+    line's end, and a command that does not honor it is refused before it runs.
+
+    `root` is a group or a command `command` or `configured` built; a group that names `config`,
+    or a word a typo away from it, is refused when the program is built."""
+    if not _marked(root):
+        raise ValueError(
+            "configurable takes a group or a command that command or configured built"
+        )
+    words = _SHOWS[root]
+    if pairs := [
+        ("config", word) for word in words or () if word == "config" or _typo_apart("config", word)
+    ]:
+        raise CommandCollision(pairs)
+
+    def inspecting(mode: Mode) -> Command:
+        def said(argv: Sequence[str]) -> Said:
+            token = _MODE.set(mode)
+            try:
+                return root(argv)
+            finally:
+                _MODE.reset(token)
+
+        return said
+
+    configs = group(
+        "config",
+        show=Entry(
+            "print the config a command line composes to and the layers that set each name",
+            inspecting("show"),
+        ),
+        check=Entry("compose a command line's config and validate it", inspecting("check")),
+    )
+
+    def said(argv: Sequence[str]) -> Said:
+        match argv:
+            case ["config", *rest]:
+                return configs(rest)
+            case ["-h" | "--help", *_] | [] if words is not None or argv:
+                match listed := root(argv):
+                    case Report(text=Template() as text, code=code):
+                        return Report(t"{text}\n\n`config show|check LINE`: {CONFIG_HELP}", code)
+                    case _:
+                        return listed
+            case _:
+                return root(argv)
+
+    return said
 
 
 def _typo_apart(a: str, b: str) -> bool:
@@ -272,9 +390,9 @@ def configured[M: BaseModel](
     options = [at for at in config.names() if at not in arguments]
     # Each parameter's Python name is generated, and the flag takes its name from `flags`, so a
     # declared name, a keyword or a hyphenated alias each reach the parser as written.
-    idents = [f"p{index}" for index in range(len(config.names()) + len(aliases) + 1)]
+    idents = [f"p{index}" for index in range(len(config.names()) + len(aliases))]
     names = dict(zip(idents, [*arguments, *options], strict=False))
-    switches = dict(zip(idents[len(names) :], [*sorted(aliases), _SHOW], strict=True))
+    switches = dict(zip(idents[len(names) :], sorted(aliases), strict=True))
     flags = {ident: _flag_name(at) for ident, at in names.items()} | switches
     kinds: list[Any] = [inspect.Parameter.POSITIONAL_OR_KEYWORD] * len(arguments)
     kinds += [inspect.Parameter.KEYWORD_ONLY] * len(options)
@@ -294,13 +412,15 @@ def configured[M: BaseModel](
         on = {switches[ident] for ident, value in chosen.items() if ident in switches and value}
         try:
             layered = over(config, union(*_parts(config, values, on, aliases)), layer=LAYER)
-            if _SHOW in on:
+            if (mode := _MODE.get()) == "show":
                 return Report(_shown(layered))
             resolved = resolve(layered, model)
         except CompositionRefused as refused:
             return Refusal(t"{refused}")
         except ValidationError as refused:
             return Refusal(_refused(refused))
+        if mode == "check":
+            return Report(t"the config validates, digest {digest(layered):code}")
         return run(resolved, layered)
 
     entry.__signature__ = signature  # ty: ignore[unresolved-attribute]
@@ -320,11 +440,11 @@ def configured[M: BaseModel](
 
     def said(argv: Sequence[str]) -> Said:
         try:
-            return app(list(argv))
+            return app([_STDIN_TOKEN if word == STDIN else word for word in argv])
         except CycloptsError as refused:
             return Refusal(t"{refused}")
 
-    return said
+    return shows_config(said)
 
 
 def _checked(config: Config, positional: Sequence[str], aliases: Mapping[str, Any]) -> list[Path]:
@@ -334,7 +454,7 @@ def _checked(config: Config, positional: Sequence[str], aliases: Mapping[str, An
         raise Undeclared(undeclared, LAYER)
     # Names compare as their flags spell them, `_` as `-`, since the parser reads them so.
     flagged = {alias: alias.replace("_", "-") for alias in aliases}
-    public = [*(_flag_name(at) for at in config.names()), *flagged.values(), _SHOW]
+    public = [*(_flag_name(at) for at in config.names()), *flagged.values()]
     # A bool flag also answers to its negation, `--no-critic`, which an alias may not take.
     negated = {_flag_name(at) for at in config.names() if _annotation(config.schemas[at]) is bool}
     public += [flag for flag in flagged.values() if flag.removeprefix("no-") in negated]
@@ -412,7 +532,7 @@ def _flag(
         else markdown(t"{described}")
     )
     counted = _annotation(config.schemas[at]) in (int, list[int])
-    parameter = Parameter(help=str(shown), converter=whole if counted else None)
+    parameter = Parameter(help=str(shown), converter=_from_stdin(whole if counted else None))
     return inspect.Parameter(
         ident, kind, default=None, annotation=Annotated[annotation | None, parameter]
     )
@@ -459,13 +579,9 @@ def _refused(refused: ValidationError) -> Template:
 def _switch(
     ident: str, name: str, aliases: Mapping[str, Mapping[str, Value]]
 ) -> inspect.Parameter:
-    """`--show`, or an alias, whose help is the bindings it stands for."""
-    described = (
-        SHOW_HELP
-        if name == _SHOW
-        else str(
-            markdown(t"Set {json.dumps({k: as_json(v) for k, v in aliases[name].items()}):code}.")
-        )
+    """An alias, whose help is the bindings it stands for."""
+    described = str(
+        markdown(t"Set {json.dumps({k: as_json(v) for k, v in aliases[name].items()}):code}.")
     )
     return inspect.Parameter(
         ident,
@@ -476,8 +592,8 @@ def _switch(
 
 
 def _shown(config: Config) -> Any:
-    """The provenance table `--show` prints: each name, its value and the layers that set it, as
-    `history` holds them, `base` for none; then the digest."""
+    """The provenance table `config show` prints: each name, its value, and the layers that set it,
+    as `history` holds them, `base` for none; then the digest."""
     rows = []
     for at in config.names():
         layers = config.histories.get(at, ())

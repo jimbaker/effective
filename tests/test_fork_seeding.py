@@ -23,7 +23,13 @@ from effective.counterfactual import ForkedPrefixAwait
 from effective.fork import ran_under
 from effective.handlers.durable import SeedBoundaryError, SeedingCtx
 from effective.keys import Key, Segment, compose_key
-from effective.ops import ACCRUAL_PARAM, FEATURES_PARAM, GOVERNANCE_PARAM, ROOT_PARAM
+from effective.ops import (
+    ACCRUAL_PARAM,
+    CONFIG_PARAM,
+    FEATURES_PARAM,
+    GOVERNANCE_PARAM,
+    ROOT_PARAM,
+)
 
 
 class _SpyCtx:
@@ -111,8 +117,8 @@ def test_unconsumed_flags_a_prefix_key_the_child_never_reached():
 
 def test_a_fork_takes_its_bases_marks_and_carry_and_keeps_its_own_depth():
     """The child's own params mark this release's features and the depth its spawner gave it; the
-    fork replays its base's record, so it runs under the base's features, pin and root, from the
-    spend the base's chain carried."""
+    fork replays its base's record, so it runs under the base's features, pin, root, and config,
+    from the spend the base's chain carried."""
 
     class _Own(_SpyCtx):
         def recorded_params(self) -> Mapping[str, Any]:
@@ -120,6 +126,7 @@ def test_a_fork_takes_its_bases_marks_and_carry_and_keeps_its_own_depth():
                 **admitted({}, root=None),
                 BUDGET_DEPTH_PARAM: 1,
                 GOVERNANCE_PARAM: {"gate": "spawner"},
+                CONFIG_PARAM: {"digest": "the fork's"},
             }
 
     base = {
@@ -127,11 +134,12 @@ def test_a_fork_takes_its_bases_marks_and_carry_and_keeps_its_own_depth():
         BUDGET_DEPTH_PARAM: 2,
         ACCRUAL_PARAM: [0.5, 0.0, 0],
         ROOT_PARAM: {"revision": 1},
+        CONFIG_PARAM: {"digest": "the base's"},
     }
     ctx = SeedingCtx(_Own(), {}, fork_point=Key.parse("review:m1"), base_params=base)
     held = {
         k: ctx.recorded_params().get(k)
-        for k in (FEATURES_PARAM, BUDGET_DEPTH_PARAM, ACCRUAL_PARAM, ROOT_PARAM)
+        for k in (FEATURES_PARAM, BUDGET_DEPTH_PARAM, ACCRUAL_PARAM, ROOT_PARAM, CONFIG_PARAM)
     }
     assert (held, GOVERNANCE_PARAM in ctx.recorded_params()) == (
         {
@@ -139,6 +147,7 @@ def test_a_fork_takes_its_bases_marks_and_carry_and_keeps_its_own_depth():
             BUDGET_DEPTH_PARAM: 1,
             ACCRUAL_PARAM: [0.5, 0.0, 0],
             ROOT_PARAM: {"revision": 1},
+            CONFIG_PARAM: {"digest": "the base's"},
         },
         False,
     )

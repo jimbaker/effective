@@ -1,6 +1,7 @@
-"""A command line a config stands up: each flag one more layer, `--show` the provenance, every
+"""A command line a config stands up: each flag one more layer, `config show` the provenance, every
 refusal a `Refusal`."""
 
+from dataclasses import dataclass, field
 from string.templatelib import Template
 from typing import Any, Literal, Self
 
@@ -13,8 +14,10 @@ from effective.cli import (
     FlagCollision,
     NotACommandName,
     command,
+    configurable,
     configured,
     group,
+    shows_config,
 )
 from effective.command import Refusal, Report, run
 from effective.config.combinator import (
@@ -106,6 +109,11 @@ def test_no_flags_runs_the_base():
     ("argv", "field", "value"),
     [
         (["discount"], "case", "discount"),
+        (["-"], "case", "-"),
+        (["--case", "-"], "case", "-"),
+        (["--case=-file"], "case", "-file"),
+        (["--", "-file"], "case", "-file"),
+        (["--budget=-1"], "budget", -1.0),
         (["--case", "clean"], "case", "clean"),
         (["--no-critic"], "critic", False),
         (["--budget", "5"], "budget", 5.0),
@@ -119,6 +127,34 @@ def test_no_flags_runs_the_base():
 )
 def test_a_flag_sets_one_declared_name(argv, field, value):
     assert getattr(firm(argv), field) == value
+
+
+class Piped(BaseModel):
+    source: Literal["-", "file"]
+    sources: list[str]
+
+
+@pytest.mark.parametrize(
+    ("argv", "field", "value"),
+    [
+        (["-"], "source", "-"),
+        (["--", "-"], "source", "-"),
+        (["--source", "-"], "source", "-"),
+        (["file", "--sources", "-"], "sources", ["-"]),
+        (["file", "--sources", "a", "--sources", "-"], "sources", ["a", "-"]),
+    ],
+)
+def test_standard_inputs_name_meets_a_choice_and_fills_a_list(argv, field, value):
+    config = union(given("source", "file", STR), given("sources", [], list_of(STR)))
+    main = command(
+        config,
+        Piped,
+        lambda resolved: Report(t"{resolved.model_dump_json()}"),
+        positional=("source",),
+    )
+    said = main(argv)
+    assert isinstance(said, Report)
+    assert getattr(Piped.model_validate_json(hole(said)), field) == value
 
 
 def test_a_secret_reference_takes_json():
@@ -170,8 +206,8 @@ def test_a_positional_name_must_be_declared():
 
 def test_show_prints_each_name_its_layers_and_the_digest_and_runs_nothing(capsys):
     ran = []
-    main = command(FIRM, Firm, ran.append, aliases={"odoo": {"erp": "odoo"}})
-    assert run(main, ["--odoo", "--show"]) == 0
+    main = configurable(command(FIRM, Firm, ran.append, aliases={"odoo": {"erp": "odoo"}}))
+    assert run(main, ["config", "show", "--odoo"]) == 0
     shown = capsys.readouterr().out
     assert ran == []
     rows = {
@@ -184,15 +220,110 @@ def test_show_prints_each_name_its_layers_and_the_digest_and_runs_nothing(capsys
 
 
 def test_show_names_the_digest_of_the_layered_config(capsys):
-    main = command(given("erp", "scripted"), Firm, lambda resolved: None)
-    run(main, ["--erp", "odoo", "--show"])
+    main = configurable(command(given("erp", "scripted"), Firm, lambda resolved: None))
+    run(main, ["config", "show", "--erp", "odoo"])
     assert f"digest `{digest(given('erp', 'odoo'))}`" in capsys.readouterr().out
 
 
 def test_show_names_an_unbound_hole(capsys):
-    main = command(declare("seeds", list_of(INT)), Firm, lambda resolved: None)
-    run(main, ["--show"])
+    main = configurable(command(declare("seeds", list_of(INT)), Firm, lambda resolved: None))
+    run(main, ["config", "show"])
     assert "`unbound`" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("rounds", "said"),
+    [(2, Report), (0, Refusal)],
+    ids=["a line that validates", "a value the model refuses"],
+)
+def test_config_check_validates_the_line_and_runs_nothing(rounds, said):
+    ran = []
+    main = configurable(command(given("rounds", 1), Bounded, ran.append))
+    checked = main(["config", "check", "--rounds", str(rounds)])
+    assert (type(checked), ran) == (said, [])
+
+
+@pytest.mark.parametrize("mode", ["show", "check"])
+def test_config_refuses_a_command_that_does_not_stop_at_its_config_before_it_runs(mode):
+    ran = []
+
+    def write(argv):
+        ran.append(argv)
+        return Report(t"wrote")
+
+    main = configurable(group("firm", write=Entry("write", write)))
+    assert (type(main(["config", mode, "write"])), ran) == (Refusal, [])
+
+
+def test_a_wrapper_shows_config_marks_hands_the_mode_on():
+    ran = []
+    inner = command(given("erp", "x"), Firm, ran.append)
+    main = configurable(group("firm", run=Entry("run it", shows_config(lambda argv: inner(argv)))))
+    assert isinstance(main(["config", "show", "run"]), Report)
+    assert ran == []
+
+
+@pytest.mark.parametrize("word", ["config", "configs"])
+def test_a_group_that_names_config_or_a_typo_of_it_cannot_be_made_configurable(word):
+    with pytest.raises(CommandCollision):
+        configurable(group("firm", **{word: Entry("its own", command(FIRM, Firm, print))}))
+
+
+@dataclass(eq=True)
+class Unhashable:
+    """A command as a callable object that has no hash."""
+
+    ran: list = field(default_factory=list)
+
+    def __call__(self, argv):
+        self.ran.append(argv)
+        return Report(t"ran")
+
+
+def test_config_refuses_an_unhashable_command_before_it_runs():
+    leaf = Unhashable()
+    main = configurable(group("firm", write=Entry("write", leaf)))
+    assert (type(main(["config", "show", "write"])), leaf.ran) == (Refusal, [])
+
+
+def test_shows_config_keeps_a_group_s_words_for_the_collision_check():
+    marked = shows_config(group("firm", config=Entry("its own", command(FIRM, Firm, print))))
+    with pytest.raises(CommandCollision):
+        configurable(marked)
+
+
+def test_an_empty_group_lists_config_with_no_word():
+    listed = configurable(group("firm"))([])
+    assert isinstance(listed, Report)
+    assert isinstance(listed.text, Template)
+    assert "config show|check" in markdown(listed.text)
+
+
+def test_only_a_group_or_a_built_command_can_be_made_configurable():
+    with pytest.raises(ValueError, match="configurable"):
+        configurable(lambda argv: Report(t"ran"))
+
+
+@pytest.mark.parametrize("argv", [["config"], ["config", "--help"]])
+def test_config_lists_show_and_check(argv):
+    main = configurable(command(given("erp", "x"), Firm, lambda resolved: None))
+    listed = main(argv)
+    assert isinstance(listed, Report)
+    assert isinstance(listed.text, Template)
+    assert {"show", "check"} <= set(markdown(listed.text).replace("`", " ").split())
+
+
+def test_config_takes_show_or_check():
+    main = configurable(command(given("erp", "x"), Firm, lambda resolved: None))
+    assert isinstance(main(["config", "list"]), Refusal)
+
+
+def test_a_group_lists_config_beside_its_commands():
+    main = configurable(group("firm", run=Entry("run it", command(FIRM, Firm, print))))
+    listed = main(["--help"])
+    assert isinstance(listed, Report)
+    assert isinstance(listed.text, Template)
+    assert "config show|check" in markdown(listed.text)
 
 
 def test_a_refusal_exits_two_on_stderr(capsys):
@@ -213,12 +344,13 @@ def test_a_value_the_model_refuses_is_a_refusal():
 
 
 class Loose(BaseModel):
-    """A model `--show` never resolves to."""
+    """A model `config show` never resolves to."""
 
 
 def shown(config, argv, aliases=None) -> dict[str, list[str]]:
-    """What `--show` prints, by name: each row's cells after the name."""
-    said = command(config, Loose, lambda resolved: None, aliases=aliases)([*argv, "--show"])
+    """What `config show` prints, by name: each row's cells after the name."""
+    main = configurable(command(config, Loose, lambda resolved: None, aliases=aliases))
+    said = main(["config", "show", *argv])
     assert isinstance(said, Report)
     assert isinstance(said.text, Template)
     lines = markdown(said.text).splitlines()
@@ -242,10 +374,8 @@ def test_an_alias_may_be_any_flag_name():
 @pytest.mark.parametrize(
     ("config", "positional", "aliases"),
     [
-        (given("show", True), (), {}),
         (given("erp", "x"), (), {"erp": {"erp": "y"}}),
         (given("erp", "x"), ("erp", "erp"), {}),
-        (given("erp", "x"), (), {"show": {"erp": "y"}}),
         (given("critic", True), (), {"no-critic": {"critic": True}}),
         (given("until_settled", True), (), {"until-settled": {"until_settled": False}}),
         (given("until_settled", True), (), {"no-until-settled": {"until_settled": True}}),
@@ -277,7 +407,7 @@ def test_show_prints_each_layer_as_applied(layers, shown_as):
 
 def test_show_names_no_last_layer_for_two_parts_merged():
     # Two parts reached one value through different layers: which applied last is not recorded,
-    # so `--show` lists the layers and names none of them the last.
+    # so `config show` lists the layers and names none of them the last.
     live = over(given("erp", "scripted"), given("erp", "odoo"), layer="live")
     pinned = over(given("erp", "scripted"), given("erp", "odoo"), layer="cli")
     assert shown(union(live, pinned), [])["erp"] == ['`"odoo"`', "cli, live"]

@@ -227,8 +227,14 @@ def as_json(value: Value) -> Any:
 
 def from_json(at: Path, schema: Schema, raw: Any) -> Value:
     """The value `raw` stands for at `schema`, the inverse of `as_json`; `Mistyped` when `schema`
-    refuses it."""
+    refuses it. A whole number at a float schema reads as that float, since JSON, YAML, and a
+    command line write `40` for a threshold; a boolean stays refused there."""
     match schema, raw:
+        case Scalar(kind="float"), int() if not isinstance(raw, bool):
+            try:
+                value = float(raw)
+            except OverflowError:
+                raise Mistyped(at, schema, raw) from None
         case Secret(), dict():
             try:
                 value: Value = SecretRef.model_validate(raw)
@@ -580,6 +586,24 @@ def over(base: Config, change: Config, *, layer: str) -> Config:
     for at in change.values:
         histories[at] = (*base.histories.get(at, ()), layer)
     return Config(base.schemas, {**base.values, **change.values}, histories)
+
+
+def over_bindings(base: Config, found: Mapping[str, Any], *, layer: str) -> Config:
+    """`base` with `found`, JSON values by dotted name as `bindings` writes them, as the layer
+    `layer`: each read at the name's schema, a name the base does not declare `Undeclared`."""
+    names = {name: path(name) for name in found}
+    if undeclared := [at for at in names.values() if at not in base.schemas]:
+        raise Undeclared(undeclared, layer)
+    return over(
+        base,
+        union(
+            *(
+                given(name, from_json(at, base.schemas[at], found[name]), base.schemas[at])
+                for name, at in sorted(names.items())
+            )
+        ),
+        layer=layer,
+    )
 
 
 def within(prefix: str, config: Config) -> Config:
