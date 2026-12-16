@@ -33,7 +33,7 @@ from effective.react import AssistantTurn, ToolRequest
 from examples.coder.machine import coder
 from examples.coder.tools import serve
 
-pytestmark = pytest.mark.journey
+pytestmark = [pytest.mark.coding, pytest.mark.journey]
 
 SEED = {"mod.py": "def add(a, b):\n    return a - b\n"}
 DEPTH = 3

@@ -7,14 +7,17 @@ domain the durable tests drive lives in ``_approval_domain.py``.
 """
 
 import os
+import threading
 from collections.abc import Mapping
 from typing import Any, Protocol
 
 import psycopg
+from _owned import owned
 
 from effective.cost import RecordedFormat
 from effective.engines.absurd import AbsurdEngine
 from effective.keys import Key
+from effective.ledger import PostgresLedger
 
 DSN = os.environ.get("DATABASE_URL", "postgresql://effective:effective@localhost:5432/effective")
 
@@ -44,6 +47,9 @@ class Fault:
         self.k = k  # crash before the k-th op (1-based); None/0 => never
         self.count = 0
         self.armed = k is not None
+        # Counting and deciding are one step, as in `_conformance.Fault`: a gather's branches
+        # tick from threads of their own.
+        self.lock = threading.Lock()
 
 
 class FaultCtx:
@@ -61,9 +67,12 @@ class FaultCtx:
 
     def _tick(self) -> None:
         f = self._fault
-        f.count += 1
-        if f.armed and f.count == f.k:
-            f.armed = False
+        with f.lock:
+            f.count += 1
+            fire = f.armed and f.count == f.k
+            if fire:
+                f.armed = False
+        if fire:
             raise FaultInjected(f"crash before op #{f.k}")
 
     def step(self, name, fn):  # duck-typed ctx
@@ -98,7 +107,15 @@ def absurd() -> AbsurdEngine:
 
     opened = open(DSN)
     assert isinstance(opened, AbsurdEngine)
-    return opened
+    return owned(opened)
+
+
+def pg_ledger(
+    run_id: str | None = None, *, dsn: str | None = None, hypothetical: bool = False
+) -> PostgresLedger:
+    """A ledger writer on the test Postgres, closed when the test ends: a task body that builds
+    one per attempt leaves it to the harness."""
+    return owned(PostgresLedger(dsn or DSN, run_id, hypothetical=hypothetical))
 
 
 class Executes(Protocol):

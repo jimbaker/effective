@@ -26,6 +26,8 @@ from effective.lint import (
     seam_forbidden_for,
 )
 
+pytestmark = pytest.mark.coding
+
 
 def test_clean_workflow_has_no_violations():
     # the test exemplar obeys the rules (dogfooding)

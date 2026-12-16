@@ -6,32 +6,31 @@ parked`, and nothing else — which is exactly what a run that did nothing looks
 bookkeeper can answer it: the checkpoint tape holds what a run *did*, and a run that died before
 committing anything did nothing, truthfully. The engine's task row is where the difference lives.
 
-**Normalized the way `ParkedTask.state` is, but only one engine is read yet.** SQLite says
-`waiting` for an event park and Absurd says `sleeping` for both an event park and a timed one; a
-consumer that had to branch on which engine answered would be reproducing the divergence rather
-than reading past it. `RunState` is the vocabulary that split is normalized into and `raw_state`
-keeps the engine's own word for anyone debugging the engine rather than the run.
+**Normalized the way `ParkedTask.state` is.** SQLite says `waiting` for an event park and
+`sleeping` for a timed one; Absurd says `sleeping` for both, and Absurd's `pending` is SQLite's
+`ready`. A consumer that had to branch on which engine answered would be reproducing the divergence
+rather than reading past it. `RunState` is the vocabulary both are read into, and `raw_state` keeps
+the engine's own word for anyone debugging the engine rather than the run. Both engines read either
+kind of park as `PARKED`, and name the event in `waiting_on` only for an event park: Absurd's
+latest run carries a `wake_event` for an event park and none for a timed one.
 
-**The Absurd half is NOT here.** A first attempt shipped one and it had never been executed: it
-read `t.name`, `r.error` and `t.created_at`, where the columns are `task_name`, `failure_reason`
-and `enqueue_at` on the other table, and `_state` refused `pending`, the ordinary first state of
-every Absurd task.
-
-Writing it is open work, and what makes it a task rather than a patch is not the
-column names. Absurd spells a timed sleep and an event park with one word, `sleeping`, so telling
-PARKED from READY needs the run-table join and a `wake_event` discriminator rather than a state
-lookup, which is a ruling about the shared vocabulary. The failure needs none: both engines keep
-the SDK's record of a failed run, and `failure` is its text either way.
+The failure needs no ruling: both engines keep the SDK's record of a failed run, and `failure` is
+its text either way.
 """
 
 import sqlite3
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from effective.engines.sqlite import connect, read_json, stored_failure
+from effective.engines import read_failure
+from effective.engines.absurd import queue_table
+from effective.engines.sqlite import read_json, read_only, stored_failure
+
+if TYPE_CHECKING:
+    import psycopg
 
 
 class RunState(StrEnum):
@@ -80,6 +79,16 @@ class RunStatus:
         return str((self.params or {}).get("run_id", self.task_id))
 
 
+_ABSURD_STATES = {
+    "pending": RunState.READY,
+    "running": RunState.RUNNING,
+    "sleeping": RunState.PARKED,
+    "completed": RunState.COMPLETED,
+    "failed": RunState.FAILED,
+    "cancelled": RunState.CANCELLED,
+}
+"""Absurd's words, mapped as SQLite's are: `sleeping` covers an event park and a timed one."""
+
 _SQLITE_STATES = {
     "ready": RunState.READY,
     "running": RunState.RUNNING,
@@ -93,16 +102,27 @@ _SQLITE_STATES = {
 `_state`, which refuses instead of guessing."""
 
 
-def _state(raw: str) -> RunState:
+class UnmappedState(ValueError):
+    """An engine's word for a task's state that its table does not map."""
+
+    def __init__(self, raw: str) -> None:
+        super().__init__(raw)
+        self.raw = raw
+
+    def __str__(self) -> str:
+        return f"unmapped engine state {self.raw!r}: map it in the engine's table deliberately"
+
+
+def _state(raw: str, states: dict[str, RunState] = _SQLITE_STATES) -> RunState:
     """Normalize, or REFUSE.
 
     A `.get(raw, RunState.READY)` would turn an engine word nobody mapped into a confident wrong
     answer, and the wrong answer would be the reassuring one — a surface saying "ready" about a run
     in a state this module has never heard of. The engines are ours and their vocabularies are
     small, so an unmapped word is a fact worth raising on."""
-    if raw not in _SQLITE_STATES:
-        raise ValueError(f"unmapped engine state {raw!r} — add it to _SQLITE_STATES deliberately")
-    return _SQLITE_STATES[raw]
+    if raw not in states:
+        raise UnmappedState(raw)
+    return states[raw]
 
 
 _SQLITE_RUNS = (
@@ -130,7 +150,7 @@ def read_sqlite_runs(path: str | Path) -> tuple[RunStatus, ...]:
     `file:…?mode=ro` rather than a `SqliteApp`, whose constructor runs `executescript(_SCHEMA)` —
     a read-only observer that reached for the driver would issue DDL against somebody else's store
     to answer a GET. The same rule `read_sqlite_parked` follows, and for the same reason."""
-    conn = connect(f"file:{Path(path)}?mode=ro", uri=True)
+    conn = read_only(path)
     try:
         return read_sqlite_runs_conn(conn)
     finally:
@@ -154,9 +174,40 @@ def read_sqlite_runs_conn(conn: sqlite3.Connection) -> tuple[RunStatus, ...]:
     )
 
 
+def read_absurd_runs(
+    conn: psycopg.Connection[Any], *, queue: str = "default"
+) -> tuple[RunStatus, ...]:
+    """Every task on an Absurd queue, newest first, joined to its latest attempt.
+
+    The task row holds the state; its latest attempt, `t.last_attempt_run`, holds the failure and
+    the wake event, so the join gives one row per task, as `read_absurd_parked`'s does. A task
+    never claimed has a pending attempt of its own, so the join keeps every task."""
+    r_tbl, t_tbl = queue_table("r", queue), queue_table("t", queue)
+    rows = conn.execute(
+        t"SELECT t.task_id, t.task_name, t.state, r.wake_event, r.failure_reason, t.params "
+        t"FROM absurd.{t_tbl:i} t "
+        t"LEFT JOIN absurd.{r_tbl:i} r ON r.run_id = t.last_attempt_run "
+        t"ORDER BY t.enqueue_at DESC, t.task_id DESC"
+    ).fetchall()
+    return tuple(
+        RunStatus(
+            task_id=task_id,
+            task_name=name,
+            state=_state(state, _ABSURD_STATES),
+            raw_state=state,
+            failure=read_failure(failure).text if state == "failed" and failure else None,
+            waiting_on=wake_event if state == "sleeping" else None,
+            params=params,
+        )
+        for task_id, name, state, wake_event, failure, params in rows
+    )
+
+
 __all__ = [
     "RunState",
     "RunStatus",
+    "UnmappedState",
+    "read_absurd_runs",
     "read_sqlite_runs",
     "read_sqlite_runs_conn",
 ]

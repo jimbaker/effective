@@ -6,13 +6,13 @@ The environment takes the locked versions of the core and the `research` extra
 hold. It reads the package index for whatever uv's cache lacks."""
 
 import json
-import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from _child_env import for_a_gil_build
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -29,7 +29,7 @@ def uv(*args: str | Path, env: Path | None = None) -> None:
         cwd=ROOT,
         check=True,
         capture_output=True,
-        env={**os.environ, **extra},
+        env={**for_a_gil_build(), **extra},
     )
 
 

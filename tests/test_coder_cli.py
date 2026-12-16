@@ -16,7 +16,7 @@ from effective.react import AssistantTurn
 from examples.coder import __main__ as cli
 from examples.coder import tools
 
-pytestmark = pytest.mark.journey
+pytestmark = [pytest.mark.coding, pytest.mark.journey]
 
 COST = 0.01
 """What one answer costs, above the smaller budget below and within the larger."""

@@ -26,6 +26,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from typing import Any
 from uuid import uuid4
 
@@ -96,6 +97,13 @@ class Closed:
     root: Path
     provider: SearchProvider
     misses: Counter[str] = field(default_factory=Counter)
+    _counting: Lock = field(default_factory=Lock, repr=False)
+
+    def _missed(self, kind: str) -> None:
+        """Count a miss: a gather's branches answer on threads of their own, and `+=` on a
+        counter is a read and a write another thread can come between."""
+        with self._counting:
+            self.misses[kind] += 1
 
     def answer(self, asked: Research, run: str) -> MeteredInterpreter:
         """The corpus answering a run, whatever it asks: a closed world has one interpreter."""
@@ -110,19 +118,19 @@ class Closed:
                     try:
                         return held(op)
                     except NotHeld:
-                        self.misses["search"] += 1
+                        self._missed("search")
                         return Searched(hits=[])
                 case name if name == FETCH_TOOL:
-                    self.misses["fetch"] += 1
+                    self._missed("fetch")
                     return Fetched.of(op.args["url"], Unreached(reason="not in the corpus"))
             raise LookupError(f"the corpus answers search and fetch, not {op.name!r}")
 
         def read(op: AskLLM[Any]) -> tuple[Read, Usage]:
-            self.misses["read"] += 1
+            self._missed("read")
             return Read(claims=[], leads=[]), Usage()
 
         def judge(op: Judge[Any]) -> tuple[Answers, Usage]:
-            self.misses["judgment"] += 1
+            self._missed("judgment")
             return Answers.model_validate({"settles": {"p": UNSCORED}}), Usage()
 
         answered: dict[Answerable, str] = {AskLLM: READER, Judge: JEV_MODEL, FETCH_TOOL: "httpx"}

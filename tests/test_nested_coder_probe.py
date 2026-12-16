@@ -17,6 +17,7 @@ composes.
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from _conformance import Fault
 
 from effective.api import Effect, scoped
@@ -26,6 +27,8 @@ from effective.machine.evidence import CommandRun
 from effective.react import AssistantTurn
 from examples.coder.machine import coder
 from examples.coder.tools import serve
+
+pytestmark = pytest.mark.coding
 
 SEED = {"mod.py": "def add(a, b):\n    return a - b\n"}
 

@@ -28,7 +28,6 @@ from effective.react import Tool, ToolLog, ToolResult, run_agent, run_turns, typ
 from effective.smol import smol
 from examples.agentfirm.erp.odoo import OdooErp, XmlRpc, environ_credentials
 from examples.agentfirm.world import World
-from examples.coder.tools import RUNNERS, TOOLS
 
 REF = SecretRef(scope="firm", name="ledger", purpose="erp")
 
@@ -226,5 +225,8 @@ def test_the_tool_tables_the_benches_assemble_reach_no_credentials(tools, agents
     make_tool_runner(tools, agents)
 
 
+@pytest.mark.coding
 def test_the_coders_tools_reach_no_credentials():
+    from examples.coder.tools import RUNNERS, TOOLS
+
     assert credentialed([RUNNERS, TOOLS]) is None

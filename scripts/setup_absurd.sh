@@ -74,13 +74,13 @@ if [[ "$has" != "1" ]]; then
   PGPASSWORD="${PW}" psql "${DSN}" -v ON_ERROR_STOP=1 -c "SELECT absurd.create_queue('default');" >/dev/null
 fi
 
-echo "==> apply our schema via alembic (ledger)"
-( cd "${ROOT}" && DATABASE_URL="${DSN}" uv run alembic upgrade head )
+echo "==> apply our schema (effective.migrate: the ledger and the root scope)"
+( cd "${ROOT}" && DATABASE_URL="${DSN}" uv run python -m effective.migrate )
 
 # The TEMPLATE the parallel test lane copies, taken from `${DB}` the moment it is up to date.
 # Refreshed on every run because `just migrate` reaches `${DB}` and not the template, and a
 # template behind the migrations is a parallel run testing an old schema. `tests/conftest.py`
-# checks `alembic_version` against the tree and refuses rather than letting that pass.
+# checks `effective_migrations` against the tree and refuses rather than letting that pass.
 #
 # Unlike the pg-test container this database is NOT marked disposable, so conftest will refuse to
 # fan out onto it — deliberately. A dev database is not a fixture, and the parallel lane creates

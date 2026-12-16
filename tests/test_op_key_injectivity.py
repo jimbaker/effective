@@ -295,6 +295,7 @@ def test_a_structured_author_name_is_refused():
             op_key(Step(name=name, op=CallTool(name="x", args={}, result_schema=dict)))
 
 
+@pytest.mark.coding
 def test_the_reserved_authority_set_is_DERIVED_from_the_declarations_both_ways():
     """The set is derived, not curated, and the derivation runs in both directions.
 
@@ -330,12 +331,14 @@ def _registry():
     return build_key_registry(files)
 
 
+@pytest.mark.coding
 def test_no_namespace_is_owned_by_two_template_shapes():
     """The gate. Two shapes under one tag means a reader cannot tell which produced a key."""
     _shapes, problems = _registry()
     assert [str(p) for p in problems] == [], [str(p) for p in problems]
 
 
+@pytest.mark.coding
 def test_every_shipping_namespace_is_registered_with_its_producing_site():
     """The map must cover the namespaces the substrate actually mints — if a tag is missing, a key
     bearing it cannot be explained, which is the whole point of the artifact."""
@@ -349,6 +352,7 @@ def test_every_shipping_namespace_is_registered_with_its_producing_site():
         assert any(v.fields for v in keymap.variants[tag]), f"{tag!r} registered no fields"
 
 
+@pytest.mark.coding
 def test_a_key_decodes_back_into_its_named_fields_and_producing_line():
     """The payoff: read a key off the wire, recover how it was produced. The field names come from
     the template's own source EXPRESSIONS — which is what an f-string cannot carry."""
@@ -397,6 +401,7 @@ def test_a_key_decodes_back_into_its_named_fields_and_producing_line():
     }
 
 
+@pytest.mark.coding
 def test_the_occurrence_suffix_is_decoded_as_its_own_coordinate_not_swallowed():
     """`Key.occurrence`'s `#N` is appended AFTER composition, so no registered variant knows
     about it, and a trailing hole would absorb it in silence.
@@ -482,6 +487,7 @@ def test_an_author_cannot_spell_the_occurrence_as_a_term():
         step_key("a;occ:2", "tool")
 
 
+@pytest.mark.coding
 def test_round_trip_every_registered_shape_composes_and_decodes():
     """Property: for each registered shape, a synthetic key built to that shape decodes back to
     the values it was built from. Pins the compose/decode inverse across the WHOLE registry, so a
@@ -496,6 +502,7 @@ def test_round_trip_every_registered_shape_composes_and_decodes():
             assert keymap.explain(key).bindings == expected, (tag, shape.label())
 
 
+@pytest.mark.coding
 def test_apply_and_unapply_are_inverses_over_every_form_a_key_ACTUALLY_takes():
     """The round-trip above, over the forms the substrate really ships rather than the bare one.
 
@@ -553,6 +560,7 @@ def test_an_unregistered_namespace_is_refused_with_a_pointer_to_the_fix():
         KeyMap.from_shapes([]).explain("nosuch:x")
 
 
+@pytest.mark.coding
 def test_a_template_written_as_ADJACENT_literals_is_read_whole():
     """Wrapping a long template across two t-string literals is legal in 3.14 and natural, so the
     scanner must read the GROUP, not just the first segment.
@@ -606,6 +614,7 @@ def _scan(source: str):
 _HEAD = "from effective.keys import compose_key\n"
 
 
+@pytest.mark.coding
 @pytest.mark.parametrize(
     "quoting",
     ['compose_key(t"ev:{n}")', "compose_key(t'ev:{n}')", 'compose_key(t"""ev:{n}""")'],
@@ -618,6 +627,7 @@ def test_the_scanner_reads_a_template_regardless_of_quote_form(quoting):
     assert unregistrable == 0
 
 
+@pytest.mark.coding
 def test_a_compound_static_namespace_is_refused_loudly_not_dropped():
     """`t"a:b:{n}"` is injective on the wire (statics are fixed) but UNDECODABLE: `explain` finds
     the namespace by splitting at the first delimiter. So it must be refused, and refused
@@ -627,6 +637,7 @@ def test_a_compound_static_namespace_is_refused_loudly_not_dropped():
     assert unregistrable == 1
 
 
+@pytest.mark.coding
 def test_a_truly_dynamic_namespace_is_refused_loudly():
     source = (
         "from effective.keys import Tag, compose_key\n"
@@ -637,6 +648,7 @@ def test_a_truly_dynamic_namespace_is_refused_loudly():
     assert unregistrable == 1
 
 
+@pytest.mark.coding
 def test_the_gate_scans_every_tree_that_mints_a_key():
     """`examples/` holds a live producer, so a scan that skips it lets a drifting namespace
     there trip no gate anywhere."""
@@ -1019,6 +1031,7 @@ def test_separation_admits_a_discriminator_and_refuses_a_literal_facing_a_hole()
     assert hole.decode("ns:x,seg,0") == {"name": "x", "kind": "seg", "rest": "0"}
 
 
+@pytest.mark.coding
 def test_the_registry_refuses_an_unseparated_pair_and_names_both_sites():
     """The probe is an OPTIONAL-COORDINATE overlap, deliberately.
 
@@ -1075,6 +1088,7 @@ def test_a_readable_delimiter_bearing_NAME_survives_as_a_splice():
         compose_key(t"fork:{Segment('c')};{'review:m1':domain=address}")
 
 
+@pytest.mark.coding
 def test_the_skill_namespace_ships_as_a_union_of_two_variants():
     """The live payoff: one tag, `skill:`, owns two shapes."""
     from effective.keys.registry import KeyMap
@@ -1369,6 +1383,7 @@ def _scoped_scan(source: str) -> list[str]:
 _SCOPE_HEAD = "from effective.keys import AuthorityTag, Key, Scope, Segment, compose_key\n"
 
 
+@pytest.mark.coding
 def test_QUALIFIED_refuses_a_wrapped_hole_that_is_not_a_Key():
     """`QUALIFIED` says the occurrence question RECURSES into the key it wraps. A `str` there is
     nothing to recurse into, and launders a hand-rolled name into the wrapping namespace."""
@@ -1382,6 +1397,7 @@ def test_QUALIFIED_refuses_a_wrapped_hole_that_is_not_a_Key():
     assert _scoped_scan(typed) == []
 
 
+@pytest.mark.coding
 def test_a_declaration_with_no_scope_names_the_axis_it_is_missing():
     """Unreachable through a ty-clean tree (`scope` is a required keyword), so this covers the
     untyped consumer — and the message has to say WHICH axis, not echo a TypeError."""
@@ -1442,6 +1458,7 @@ def test_the_walk_leaves_an_ACCRUAL_await_alone():
 # --- the scope scanner's reading of hard shapes --------------------------------------------
 
 
+@pytest.mark.coding
 @pytest.mark.parametrize(
     "declaration",
     [
@@ -1461,6 +1478,7 @@ def test_a_declaration_this_scanner_cannot_read_is_REPORTED_not_skipped(declarat
     assert _scoped_scan(source) == ["unresolvable-authority-declaration"]
 
 
+@pytest.mark.coding
 def test_QUALIFIED_reads_every_hole_not_just_the_terminal_one():
     """The obligation is a property, not a position. Checking only the last hole passes
     `t"{T}:{name}:{suffix}"` with `name: str` and `suffix: Key`: the hand-rolled string in the
@@ -1482,6 +1500,7 @@ def test_QUALIFIED_reads_every_hole_not_just_the_terminal_one():
     assert _scoped_scan(wrapped) == []
 
 
+@pytest.mark.coding
 @pytest.mark.parametrize(
     "definition",
     [
@@ -1502,6 +1521,7 @@ def test_QUALIFIED_does_not_false_positive_on_a_legal_definition(definition):
     )
 
 
+@pytest.mark.coding
 def test_an_unreadable_hole_yields_NO_verdict_rather_than_a_false_one():
     """`self.name` is the shape `govern:`'s own reference implementation uses, and there is no
     parameter to annotate. Silence is the honest answer; a red would be unactionable."""
@@ -1687,6 +1707,7 @@ def test_an_authority_occurrence_never_reaches_a_step_shaped_reader():
     assert is_step_checkpoint(f"$awaitEvent:{occurrence}") is False
 
 
+@pytest.mark.coding
 def test_a_framed_key_decodes_to_its_frame_and_its_inner_identity():
     """A frame is applied by `Key.prefixed`, OUTSIDE the composer, so like `Key.occurrence`'s
     suffix it is invisible to every registered variant, and the decoder has to be told. One
@@ -1725,6 +1746,7 @@ def test_a_framed_key_decodes_to_its_frame_and_its_inner_identity():
     assert both.bindings["placed_key(op)"] == "r1;tool:charge_card"
 
 
+@pytest.mark.coding
 def test_a_gather_frame_and_a_mime_path_decode_with_no_special_case():
     """Two live keys that a frame decoder could take apart are unambiguous by construction:
 
@@ -2015,6 +2037,7 @@ def test_the_arms_table_covers_the_whole_decision_table():
     assert len(_ARMS) >= arms
 
 
+@pytest.mark.coding
 def test_the_key_gates_see_a_DOTTED_or_ALIASED_compose_key():
     """One helper feeds THREE rules, so one blind spot is shared three ways.
 

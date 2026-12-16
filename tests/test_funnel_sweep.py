@@ -303,6 +303,7 @@ ORACLE = (
 )
 
 
+@pytest.mark.coding
 @pytest.mark.parametrize("invariant", ORACLE, ids=lambda f: f.__name__)
 def test_the_oracle_holds_on_the_case_we_already_know(invariant):
     """Every invariant, against the scripted submissions — the one case whose answers are
@@ -375,6 +376,7 @@ the two n==1 cases, which is the same corner as `a gather with ONE branch` weari
 The next such seeds are 108, 149 and 188, so nothing between 33 and 107 buys it back."""
 
 
+@pytest.mark.coding
 @pytest.mark.parametrize("seed", SEEDS)
 @pytest.mark.parametrize("invariant", ORACLE, ids=lambda f: f.__name__)
 def test_the_oracle_holds_over_generated_cases(invariant, seed):

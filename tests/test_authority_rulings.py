@@ -171,6 +171,7 @@ def test_an_authority_park_is_named_by_a_park_tag_in_any_term(name, authority):
     assert names_authority(name) is authority
 
 
+@pytest.mark.coding
 @pytest.mark.parametrize(
     "source",
     [
@@ -188,6 +189,7 @@ def test_a_minting_name_read_outside_its_modules_is_found(tmp_path, source):
     assert {v.rule for v in check_ruling_mint_file(forged)} == {"ruling-minted-outside-the-answer"}
 
 
+@pytest.mark.coding
 def test_only_the_park_answer_constructs_a_ruling():
     from effective.lint import _expanded, check_ruling_mint_file
 

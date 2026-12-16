@@ -89,7 +89,7 @@ jobs:
       - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
       # `pgt-up` stands up the digest-pinned Postgres from infra/pg-test/PIN.txt under
-      # rootless podman, applies the vendored absurd.sql and alembic, and takes the
+      # rootless podman, applies the vendored absurd.sql and effective.migrate, and takes the
       # template the parallel lane copies. Podman is preinstalled on ubuntu-latest; if
       # that ever stops being true, the fallback is a `services:` container on the SAME
       # digest — never a floating `postgres:18`.

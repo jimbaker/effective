@@ -23,6 +23,8 @@ from effective.coding.verdicts import (
 )
 from effective.machine.evidence import CommandRun, Commitment
 
+pytestmark = pytest.mark.coding
+
 TARGET = "test_off_by_one"
 """The target as a BARE name, not a full node id — which is both what a caller naturally has and
 what `CommandRun.failed` is built for. A caller knows the test it asked for; the file, class and

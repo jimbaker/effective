@@ -8,7 +8,7 @@ psycopg's.
 **Its own module.** A `psycopg.adapters` registration is process-global, takes effect only once the
 module holding it is imported, and reaches only connections opened after it. So each module that
 opens a connection a `Key` may reach imports this one for its side effect, before it connects: the
-SQLAlchemy ledger (`effective.ledger`) and the Absurd worker. Effective itself hands the Absurd SDK
+ledger writer (`effective.ledger`) and the Absurd worker. Effective itself hands the Absurd SDK
 text on every path, through its ctx adapters, and the durable handler imports neither psycopg nor
 this module.
 

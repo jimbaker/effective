@@ -33,9 +33,13 @@ two seconds, then every backend-gated test skips through its own `pg_ready()`. T
 path and the `test-core` path, and neither may be made to fail here.
 """
 
+import ast
 import os
+import sys
 from collections import Counter
+from collections.abc import Iterator
 from contextlib import ExitStack, closing
+from importlib.util import find_spec
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -77,11 +81,8 @@ def _dbname(dsn: str) -> str:
 def _named(dsn: str, dbname: str) -> str:
     """`dsn` pointed at a different database on the same server.
 
-    URL form only, deliberately. psycopg's `make_conninfo` would be the general answer, but it
-    emits keyword form (`host=… dbname=…`), and `effective.ledger.to_sqlalchemy_url` rewrites the
-    `postgresql://` PREFIX by hand — so a keyword DSN would sail past every psycopg call and fail
-    only where SQLModel gets involved. Every DSN in this repo is a URL, and `_require_url_dsn`
-    below turns that from a wish into a check."""
+    URL form only: every DSN in this repo is a URL, and `_require_url_dsn` below turns that from
+    a wish into a check."""
     return urlunsplit(urlsplit(dsn)._replace(path=f"/{dbname}"))
 
 
@@ -360,20 +361,6 @@ def _cancel_leftover_runs(request):
         )
 
 
-def _alembic_head() -> str:
-    """The migration this tree expects a database to be at."""
-    from alembic.config import Config
-    from alembic.script import ScriptDirectory
-
-    root = Path(__file__).resolve().parent.parent
-    cfg = Config(str(root / "alembic.ini"))
-    cfg.set_main_option("script_location", str(root / "migrations"))
-    head = ScriptDirectory.from_config(cfg).get_current_head()
-    if head is None:  # no revisions at all: an incomplete checkout, not a drifted template
-        raise pytest.UsageError(f"no alembic head under {root / 'migrations'} — checkout intact?")
-    return head
-
-
 def _require_usable_template(admin) -> None:
     """Refuse to fan out onto a template that is missing, precious, or behind the migrations.
 
@@ -397,16 +384,12 @@ def _require_usable_template(admin) -> None:
                 f"{TEMPLATE!r} carries no `_pgtest_disposable` marker, so this is not a throwaway "
                 "fixture and a parallel run would create and DROP databases beside it. Refusing."
             )
-        # `to_regclass` FIRST. A template snapshotted before `alembic upgrade` ran has no
-        # `alembic_version` table at all, and selecting from it raises `UndefinedTable` out of a
-        # configure hook — an INTERNALERROR instead of the refusal this function exists to give.
-        # Found by review: the three refusals were each checked in a way that kept the table.
-        present = conn.execute("SELECT to_regclass('alembic_version')").fetchone()
-        at = None
-        if present is not None and present[0] is not None:
-            row = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-            at = row[0] if row is not None else None
-        head = _alembic_head()
+        # `applied` reads 0 for a template snapshotted before the migrations ran, which has no
+        # `effective_migrations` table at all.
+        from effective.migrate import applied
+        from effective.migrate import head as migrations_head
+
+        at, head = applied(conn), migrations_head()
         if at != head:
             raise pytest.UsageError(
                 f"{TEMPLATE!r} is at migration {at!r}, the tree is at {head!r}. "
@@ -499,6 +482,10 @@ TIERS = ("odoo", "tavily")
 that reaches the live Odoo, and `tavily` for one that spends a credit at Tavily, both of which
 `just test` leaves out."""
 
+NEEDS = ("coding",)
+"""The markers that name an extra a test needs, so it is skipped where the extra is absent:
+`coding`, which has no free-threaded wheel."""
+
 
 START_FIRST = frozenset(
     {
@@ -534,6 +521,84 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
     for."""
     with running(odoo=item.get_closest_marker("odoo") is not None):
         return (yield)
+
+
+CODING_ABSENT = find_spec("ast_grep_py") is None
+"""Whether this interpreter lacks the `coding` extra, as free-threaded CPython does: `ast-grep-py`
+ships no free-threaded wheel, so `just test-free-threaded` runs without it."""
+
+CODING_REASON = "needs effective[coding], which has no free-threaded wheel"
+
+
+def _declares_coding(path: Path) -> bool:
+    """Whether the module at `path` marks itself `coding`, as `pytestmark = pytest.mark.coding`
+    or in a list, read from its syntax tree: a module that needs the extra cannot be imported to
+    read its marks. The last assignment is the one pytest keeps."""
+    declared = False
+    for statement in ast.parse(path.read_text()).body:
+        match statement:
+            case ast.Assign(targets=[ast.Name(id="pytestmark")], value=ast.List(elts=marks)):
+                declared = any(_is_coding(mark) for mark in marks)
+            case ast.Assign(targets=[ast.Name(id="pytestmark")], value=mark):
+                declared = _is_coding(mark)
+            case _:
+                pass
+    return declared
+
+
+def _is_coding(mark: ast.expr) -> bool:
+    match mark:
+        case ast.Attribute(value=ast.Attribute(attr="mark"), attr="coding"):
+            return True
+        case _:
+            return False
+
+
+class _NeedsCoding(pytest.Module):
+    """A module that declares the `coding` extra, collected as a skip, unimported, where the
+    interpreter lacks it."""
+
+    def collect(self) -> list[pytest.Item]:
+        raise pytest.skip.Exception(f"{self.path.name} {CODING_REASON}", allow_module_level=True)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_pycollect_makemodule(module_path: Path, parent: pytest.Collector) -> object:
+    if CODING_ABSENT and _declares_coding(module_path):
+        return _NeedsCoding.from_parent(parent, path=module_path)
+    return None
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """A test marked `coding` is skipped, before it runs, where the interpreter lacks the extra."""
+    if CODING_ABSENT and item.get_closest_marker("coding") is not None:
+        pytest.skip(CODING_REASON)
+
+
+GIL_FREE = os.environ.get("EFFECTIVE_GIL_FREE") == "1"
+"""Set by `just test-free-threaded`: every worker checks, after each test, that the GIL is still
+off. The wrapper's own check sees only the controlling process, and an xdist worker runs the
+tests in another."""
+
+
+@pytest.fixture(autouse=True)
+def _gil_stays_off() -> Iterator[None]:
+    """Torn down after every other autouse fixture of the test, the helpers' cleanup included,
+    since `_close_what_helpers_opened` requests it."""
+    yield
+    if GIL_FREE and sys._is_gil_enabled():
+        pytest.fail("the GIL came on during this test or its teardown: an import enabled it")
+
+
+@pytest.fixture(autouse=True)
+def _close_what_helpers_opened(_gil_stays_off: None) -> Iterator[None]:
+    """Close what the test helpers opened for this test (`_owned`)."""
+    from _owned import close_all
+
+    try:
+        yield
+    finally:
+        close_all()
 
 
 @pytest.hookimpl(trylast=True)
@@ -671,6 +736,7 @@ def _ensure_worker_database() -> None:
 
 
 _LEAKED_FROM_WORKERS: list[str] = []
+_GIL_ON_IN_WORKERS: list[str] = []
 
 
 def pytest_testnodedown(node, error) -> None:
@@ -686,6 +752,8 @@ def pytest_testnodedown(node, error) -> None:
     accumulates here and enforces in `pytest_sessionfinish`.
     """
     _LEAKED_FROM_WORKERS.extend(getattr(node, "workeroutput", {}).get("unclosed_sqlite", []))
+    if getattr(node, "workeroutput", {}).get("gil_enabled"):
+        _GIL_ON_IN_WORKERS.append(node.gateway.id)
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:
@@ -721,9 +789,18 @@ def pytest_sessionfinish(session, exitstatus) -> None:
     _LOCK_CONN = _SWEEP_CONN = None
 
     mine = list(unclosed_connections())
+    # `_gil_stays_off` checks after each test; a session fixture's teardown runs after the last.
+    gil_on = GIL_FREE and sys._is_gil_enabled()
     if (output := getattr(session.config, "workeroutput", None)) is not None:
         output["unclosed_sqlite"] = mine  # a worker: report upward, do not fail here
+        output["gil_enabled"] = gil_on
         return
+
+    if gil_on or _GIL_ON_IN_WORKERS:
+        where = ", ".join(_GIL_ON_IN_WORKERS) or "the controller"
+        print(f"\nGIL GATE: the GIL came on during session teardown in {where}")
+        if exitstatus == 0:
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
     leaked = Counter(mine + _LEAKED_FROM_WORKERS)
     if leaked:

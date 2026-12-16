@@ -53,6 +53,7 @@ def _program(tape: list[str]):
     return fold_cycles(from_keys("cfp-2026", tape), keymap=KeyMap.including("tests/_funnel.py"))
 
 
+@pytest.mark.coding
 def test_scripted_spine_runs_clean():
     """The scripted spine — parked, resumed, and asserted end to end."""
     result = funnel.scripted_run()
@@ -79,6 +80,7 @@ def test_material_flag_parks_in_the_lane():
     assert not any("rank;" in entry.key.stored() for entry in handler.trace)
 
 
+@pytest.mark.coding
 def test_the_tape_folds_back_into_the_program_and_replays():
     """The run writes its own graph, and folding it recovers the funnel: the counts are the
     structure. Nobody declared either — and the resumed tape REPLAYS, re-binding every op
@@ -107,6 +109,7 @@ def test_the_tape_folds_back_into_the_program_and_replays():
     assert ReplayHandler(handler.trace).run(lambda: funnel.triage("cfp-2026")) == result
 
 
+@pytest.mark.coding
 def test_the_route_splits_the_lanes_across_the_rubrics_it_chose():
     """The classifier's label is in the tape (the `rubric:{label}` frame), so replay
     re-dispatches identically: the routed path is data, not control state.

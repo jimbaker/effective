@@ -10,6 +10,8 @@ from effective.interpreters.tool_catalog import UndescribedTool, strict_function
 from effective.react import Tool
 from examples.coder.tools import TOOLS
 
+pytestmark = pytest.mark.coding
+
 
 class Nested(BaseModel):
     """A nested object."""

@@ -22,7 +22,6 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel
-from sqlmodel import Session, col, select
 
 from effective import (
     Effect,
@@ -37,7 +36,7 @@ from effective.domain import AskLLM, CallTool, DomainOp
 from effective.handlers.base import digest_id
 from effective.keys import Key, Subject, compose_key
 from effective.layers import TransientError
-from effective.ledger import LedgerEntry
+from effective.ledgerread import pg_payloads
 from effective.ops import LedgerRow
 
 FETCH = "fetch_request"
@@ -214,15 +213,11 @@ class CannedDomain:
         raise AssertionError(f"unexpected op {op!r}")
 
 
-def rebuild_total(session: Session, workflow_run_id: str) -> Decimal | None:
+def rebuild_total(conn: Any, workflow_run_id: str) -> Decimal | None:
     """Fold a run's canonical `request_processed` rows into a total; None for an empty lineage."""
-    entries = session.exec(
-        select(LedgerEntry).where(
-            col(LedgerEntry.workflow_run_id) == workflow_run_id,
-            col(LedgerEntry.kind) == PROCESSED_KIND,
-            col(LedgerEntry.hypothetical).is_(False),
-        )
-    ).all()
-    if not entries:
-        return None
-    return sum((Decimal(e.payload["amount"]) for e in entries), Decimal(0))
+    amounts = [
+        Decimal(payload["amount"])
+        for payload in pg_payloads(conn, workflow_run_id)
+        if payload["kind"] == PROCESSED_KIND
+    ]
+    return sum(amounts, Decimal(0)) if amounts else None

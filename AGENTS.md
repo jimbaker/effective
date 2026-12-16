@@ -3,8 +3,8 @@
 For people and coding agents alike. Effective is a durable-workflow substrate built on algebraic
 effects: a workflow is a plain Python generator that **yields typed op descriptions**, and a
 swappable handler interprets them (recording and replay in tests; durable execution on Absurd and
-Postgres, or on the embedded SQLite engine). Stack: Python 3.14, `uv`, Pydantic, SQLModel and
-Alembic for the ledger, Postgres for the durable lane.
+Postgres, or on the embedded SQLite engine). Stack: Python 3.14, `uv`, Pydantic, psycopg and
+plain SQL migrations for the ledger, Postgres for the durable lane.
 
 **The theme: weave together determinism and gen AI**, both in what Effective supports and in how
 you build on it. *What it supports:* a model call is non-deterministic and a durable run must be
@@ -76,7 +76,6 @@ examples/             single-file examples: react_toy, hooks_as_layers, first_wo
 tests/                the suite, including cross-engine conformance
 formal/               Lean proofs of the pure facts, Quint models of the interleavings
 infra/                vendored and pinned dependencies, and container recipes
-migrations/           Alembic migrations for the ledger
 scripts/              the gate scripts and database setup
 docs/                 the intro, the first workflow, the concepts, the design note, the ADRs
 wiki/                 one concept a page; wiki/index.md catalogs it and indexes the ADRs
@@ -105,7 +104,7 @@ wiki/                 one concept a page; wiki/index.md catalogs it and indexes 
   tasks. The SDK and `absurd.sql` are **co-versioned**: vendored and pinned at
   `infra/absurd/PIN.txt` (tag 0.5.1, matched to `absurd-sdk` 0.5.1). Checkpoints are JSON, so step
   results round-trip through Pydantic (`to_jsonable_python` and `TypeAdapter`).
-- **Keep the core DB-free.** SQLModel and SQLAlchemy live only in `effective.ledger`, never in
+- **Keep the core DB-free.** psycopg lives only in the ledger, the readers, and the engines, never in
   the recording and replay core (`effective` ops, api, and the handlers' base, recording and
   replay).
 - **Dependencies run one way.** What yields an op is substrate and lives in `effective`; what
@@ -117,8 +116,7 @@ wiki/                 one concept a page; wiki/index.md catalogs it and indexes 
   is a new ledger event.
 - **Green at each commit**, so history bisects. Never commit secrets (`.envrc`, `.env`).
 - **ty-clean.** `just typecheck` runs the pinned `ty`. Sharpen the contract rather than suppress; a
-  `# ty: ignore[rule]` carries a documented reason. Use `sqlmodel.col()` for type-checker-clean
-  ORM queries.
+  `# ty: ignore[rule]` carries a documented reason.
 - **Third-party toolchains: trust, but verify.** A tool from a package ecosystem comes in pinned
   and verified, never floating; npm especially, whose deep dependency graphs make it a richer
   supply-chain target than PyPI. The pattern: an exact version and lockfile integrity
@@ -181,7 +179,7 @@ parameter instead of explaining it**.
 | `just formal` | Lean build and quint typecheck, in seconds |
 | `just formal-verify` | every registered model check, sandboxed under rootless Podman with no network (`formal-image` builds the image once; `formal-verify-host` runs without Podman) |
 | `formal/.timings.tsv` | untracked: each successful run of `formal` or a `formal-verify` recipe appends its steps' times and prints its total against up to five earlier runs of the recipe on the host at the same job count, naming each step much slower than its own median (`formal/quint/README.md`, `scripts/formal_timing.py`) |
-| `just migrate` | Alembic migrations against `DATABASE_URL` |
+| `just migrate` | the ledger and root-scope migrations (`effective.migrate`) against `DATABASE_URL` |
 | `just tui-demo`, `just dashboard` | the terminal run view and the run dashboard, on seeded demo runs |
 | `just lint-mermaid`, `just mermaid-render FILE` | the Mermaid syntax check over `README.md`, `docs/` and `wiki/`; a render to PNG from the digest-pinned image |
 

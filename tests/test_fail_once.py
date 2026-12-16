@@ -28,7 +28,6 @@ from effective.handlers.durable import DurableHandler
 from effective.handlers.recording import RecordingHandler
 from effective.interpreters.tools import make_tool_runner, spawn_tool
 from effective.keys import Index, Run, compose_key
-from effective.lint import _expanded
 from effective.ops import CompositionRefused, leaves
 from effective.spawning import (
     ChildAnswer,
@@ -433,11 +432,14 @@ def called_names(source: str) -> set[str]:
     return names
 
 
+@pytest.mark.coding
 def test_every_process_that_works_an_absurd_queue_builds_its_app_through_absurd_worker():
     """Reddens if a module outside the tests builds an `Absurd(...)` and works a queue with it:
     that worker would retry a programming error and answer no parent. The census must see a
     shipped worker, or it proves nothing, and it names the one file this interpreter cannot
     read."""
+    from effective.lint import _expanded
+
     workers, plain, unread = [], [], []
     for path in _expanded(("src", "scripts", "examples")):
         if path.name == "absurd_worker.py":

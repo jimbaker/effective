@@ -76,6 +76,7 @@ def test_the_record_carries_one_row_per_line_plus_the_order():
     }
 
 
+@pytest.mark.coding
 def test_the_tape_folds_back_into_the_program_and_replays():
     """The run writes its own graph, and folding it recovers the checkout: the counts ARE the
     structure. The resumed tape REPLAYS, re-binding every op including the in-lane event."""

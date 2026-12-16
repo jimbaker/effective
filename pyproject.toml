@@ -20,8 +20,6 @@ dependencies = [
     # The markup t-string seam (`effective.graph.layout.svg`). Exact pin: the 0.1.x API is in
     # flux, and the vendored copy at infra/tdom carries one patch.
     "tdom==0.1.17",
-    "sqlmodel>=0.0.47",
-    "alembic>=1.14",
     # The command line a config stands up (`effective.cli`), and every command and gate's parser.
     # In the core until the package splits further.
     "cyclopts>=5.3",
@@ -89,11 +87,11 @@ race = [
     # The conftest provisions a database per worker, so it reads xdist's options.
     "pytest-xdist>=3.8.0",
 ]
-dev = [
+# Everything the suite needs that installs on free-threaded CPython as well: `just
+# test-free-threaded` runs the suite on it. `dev` adds the two extras that ship no free-threaded
+# wheel.
+free-threaded = [
     { include-group = "race" },
-    # The lint and the coding machine's tools, which `just check` runs.
-    "effective[coding]",
-    "effective[binary]",
     "ruff>=0.16.10",
     "httpx>=0.28",
     "types-pyyaml>=6.0",
@@ -107,8 +105,15 @@ dev = [
     "effective[judge]",
     "effective[cli]",
     "pytest-randomly>=5.0.0",
-    # Co-versioned with the `ast-grep-py` binding above; `scripts/whouses.py` shells to it.
+    # Co-versioned with the `ast-grep-py` binding in the `coding` extra; `scripts/whouses.py`
+    # shells to it.
     "ast-grep-cli>=0.45.3,<0.46",
+]
+dev = [
+    { include-group = "free-threaded" },
+    # The lint and the coding machine's tools, which `just check` runs.
+    "effective[coding]",
+    "effective[binary]",
 ]
 
 [tool.ty.environment]
@@ -205,6 +210,7 @@ addopts = "--strict-markers --cov=effective --cov-report=term-missing"
 # overlap" is a unit-role rule, and wrong for the conformance suites, whose overlap is the product.
 # A test that declares no role is marked `unit` by `tests/conftest.py`.
 markers = [
+    "coding: needs the `coding` extra, which has no free-threaded wheel; skipped where it is absent",
     "unit: one seam in isolation; overlap with another unit test is waste",
     "spine: the pieces compose — overlap with unit tests is the deliverable, not waste",
     "journey: a realistic path end to end; a pass means the path works",

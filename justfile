@@ -359,6 +359,16 @@ evidence:
     just formal-verify
     echo "evidence: the example, every cited suite with no skip, and both formal lanes"
 
+# The whole suite on a free-threaded CPython, against the test Postgres, to exercise the thread
+# interleavings that only a run without the GIL reaches; every worker fails a test during which
+# the GIL comes back on. The venv holds the `free-threaded` group, which is `dev` without the `coding` and
+# `binary` extras (neither ships a free-threaded wheel). A test that needs `coding` is skipped
+# with that reason, and `just test` runs it. Twelve workers keep the run under the test
+# server's 200 connections, which twenty free-threaded workers can exceed.
+test-free-threaded: key-registry
+    UV_PROJECT_ENVIRONMENT=build/venv-ftt uv sync --quiet --frozen --python "cpython-$(cut -d+ -f1 .python-version)+freethreaded" --no-default-groups --group free-threaded
+    EFFECTIVE_PYTHON_BUILD=freethreaded EFFECTIVE_GIL_FREE=1 PYTHON_GIL=0 PSYCOPG_IMPL=python DATABASE_URL="{{PG_URL}}" build/venv-ftt/bin/python scripts/gil_free_pytest.py -q -n 12 --dist loadgroup --no-cov -p no:cacheprovider -m "not odoo and not tavily"
+
 # The race suites on a free-threaded CPython, failing if the GIL comes back on. The venv holds the
 # core, the `judge` extra and the `race` group, whole, so the import census runs against what a
 # consumer installs.
@@ -369,6 +379,6 @@ race-free-threaded runs="3":
 
 # --- database ---
 
-# Apply the ledger migrations to DATABASE_URL
+# Apply the ledger and root-scope migrations to DATABASE_URL
 migrate:
-    DATABASE_URL="{{DATABASE_URL}}" uv run alembic upgrade head
+    DATABASE_URL="{{DATABASE_URL}}" uv run python -m effective.migrate

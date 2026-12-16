@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from effective.engines.sqlite import connect, read_json
+from effective.engines.sqlite import read_json, read_only
 from effective.handlers.base import TraceEntry
 from effective.keys import FramePosition, Key, unframed
 from effective.keys.frame import is_race_record_frame, split_frames
@@ -222,7 +222,7 @@ def read_sqlite_task(
     string), so this reader has parity with Absurd's jsonb reader and with `from_trace` — every
     `Checkpoint.state` is a Python value regardless of source. Envelope decoding stays the driver's
     (see `Checkpoint`)."""
-    conn = connect(f"file:{Path(path)}?mode=ro", uri=True)
+    conn = read_only(path)
     try:
         return read_sqlite_conn(conn, task_id, exclude=exclude)
     finally:

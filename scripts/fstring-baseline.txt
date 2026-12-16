@@ -138,7 +138,6 @@ src/effective/channels.py :: 'skill  discloses itself (via )' :: raise -> struct
 src/effective/channels.py :: 'skill  interpolated but render() got no registry' :: raise -> structured exception
 src/effective/channels.py :: 'unknown role directive  (use system|user|assistant)' :: raise -> structured exception
 src/effective/channels.py :: '{:} marks , which the prompt composes rather than quotes. Drop the : spec.' :: raise -> structured exception
-src/effective/checkpoints.py :: 'file:?mode=ro' :: text
 src/effective/choice.py :: 'branch  ended with a value, and this attempt stopped it before it returned one: its value rests on an op its record does not hold' :: raise -> structured exception
 src/effective/choice.py :: 'not a stored choice: ' :: raise -> structured exception
 src/effective/choice.py :: 'not a stored ending: ' :: raise -> structured exception
@@ -528,7 +527,6 @@ src/effective/ops.py :: 'two placed ops in task  both appended the canonical eve
 src/effective/pareto.py :: 'objective  is  at point ' :: raise -> structured exception
 src/effective/pareto.py :: 'objective  is missing from point ' :: raise -> structured exception
 src/effective/pareto.py :: 'objective : direction  is min or max' :: raise -> structured exception
-src/effective/parked.py :: 'file:?mode=ro' :: text
 src/effective/parked.py :: 'r_' :: text
 src/effective/parked.py :: 't_' :: text
 src/effective/permission.py :: 'a cascade tier must return Allow / Deny / Escalate; got . A `rules(...)`/`allow_table(...)` tier is a GENERATOR — call it with `yield from`, or pass its bare `op -> Verdict` function to `as_policy`.' :: raise -> structured exception
@@ -561,9 +559,6 @@ src/effective/react.py :: '[summary of earlier turns]\nfacts: \ntried: \nopen_qu
 src/effective/react.py :: '[unusable tool name] ' :: text
 src/effective/react.py :: 'the tool name  cannot be composed into an op key, so this action has no durable identity and cannot be checkpointed: ' :: raise -> structured exception
 src/effective/ruling.py :: ' is no authority park, so no ruling answers it' :: raise -> structured exception
-src/effective/runread.py :: 'file:?mode=ro' :: text
-src/effective/runs.py :: 'file:?mode=ro' :: text
-src/effective/runs.py :: 'unmapped engine state  — add it to _SQLITE_STATES deliberately' :: raise -> structured exception
 src/effective/runview.py :: '\n**Actions:** ' :: text
 src/effective/runview.py :: '\n**Cost:**   ·  **Ops:** ' :: text
 src/effective/runview.py :: '\n**Ops:**   ·  cost unmeasured' :: text

@@ -50,7 +50,7 @@ from effective.react import (
     typed_act,
 )
 
-pytestmark = pytest.mark.journey
+pytestmark = [pytest.mark.coding, pytest.mark.journey]
 
 MODULE = "mod.py"
 TARGET = "test_adds_two_numbers"

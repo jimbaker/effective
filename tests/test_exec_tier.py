@@ -33,6 +33,8 @@ from effective.coding.tier import (
 from effective.domain import ToolRefused
 from effective.machine.evidence import CommandRun
 
+pytestmark = pytest.mark.coding
+
 needs_image = pytest.mark.skipif(
     not image_available(),
     reason="the pinned image is absent (`infra/code-agent`): the CONTAINER tier is "

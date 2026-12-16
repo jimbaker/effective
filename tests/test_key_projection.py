@@ -508,6 +508,7 @@ def application(tmp_path) -> str:
     return str(path)
 
 
+@pytest.mark.coding
 @pytest.mark.parametrize("targets", [3, 30])
 def test_an_applications_keys_fold_to_its_rounds_whatever_the_targets(application, targets):
     """An application mints its keys outside the scanned source, so they declare no roles and a
@@ -521,6 +522,7 @@ def test_an_applications_keys_fold_to_its_rounds_whatever_the_targets(applicatio
     assert [node.key for node in folded.nodes] == ["round:*;propose-match:*"]
 
 
+@pytest.mark.coding
 def test_a_shipped_tag_keeps_its_shipped_variants(application, keymap):
     """A shipped tag belongs to the shipped code: a variant an application mints under it is
     dropped, even one `separated` would admit, so the map holds the shipped variants alone."""

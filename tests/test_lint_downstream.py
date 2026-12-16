@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.spine
+pytestmark = [pytest.mark.coding, pytest.mark.spine]
 
 PYPROJECT = """\
 [tool.effective.lint]

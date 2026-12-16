@@ -203,6 +203,7 @@ def test_every_keyword_pattern_is_reachable() -> None:
     assert (FORK, _line_of(FORK, CLEARED_PATTERN)) in seen
 
 
+@pytest.mark.coding
 def test_the_pinned_ast_grep_is_the_one_that_runs() -> None:
     """The script runs the pinned CLI, the interpreter's sibling, at the release of the
     `ast-grep-py` binding the lint runs: a pattern means one thing within one release, and a bare

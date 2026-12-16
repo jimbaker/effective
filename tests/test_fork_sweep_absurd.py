@@ -23,7 +23,7 @@ from functools import partial
 import psycopg
 import pytest
 from _conformance import refusals_of
-from _durable import DSN, IMMEDIATE_RETRY, absurd, pg_ready
+from _durable import DSN, IMMEDIATE_RETRY, absurd, pg_ledger, pg_ready
 from _spawning import absurd_spawner
 from test_fork_sweep import decision_wf, new_message_id
 
@@ -39,7 +39,6 @@ from effective.handlers.base import op_key
 from effective.handlers.durable import DurableHandler
 from effective.interpreters.tools import make_tool_runner, spawn_tool
 from effective.keys import Key, Segment, Subject, compose_key
-from effective.ledger import PostgresLedger
 from effective.ops import AppendLedgerRow, LedgerRow
 from effective.parked import read_absurd_parked
 from effective.spawning import Returned
@@ -80,7 +79,7 @@ def test_a_sweep_returns_one_marginal_per_delta_on_the_deployed_engine(conn):
         # --- the canonical base run: parks at review, decides `reject` ----------------------
         @app.register_task(f"base-{base_rid}")
         def base_task(params, ctx):
-            ledger = PostgresLedger(DSN, workflow_run_id=params["run_id"])
+            ledger = pg_ledger(params["run_id"])
             try:
                 return DurableHandler(ConcurrentAbsurdCtx(ctx), _domain(), ledger=ledger).run(
                     lambda: decision_wf(params["message_id"])
@@ -112,9 +111,7 @@ def test_a_sweep_returns_one_marginal_per_delta_on_the_deployed_engine(conn):
                 # the child inherits the BASE's message id — see `decision_wf`'s naming rule
                 workflow=lambda _child_run_id: decision_wf(message_id),
                 domain=_domain(),
-                hypothetical_ledger=lambda rid: PostgresLedger(
-                    DSN, workflow_run_id=rid, hypothetical=True
-                ),
+                hypothetical_ledger=lambda rid: pg_ledger(rid, hypothetical=True),
                 read_base=lambda tid: read_absurd_task(conn, tid),
                 read_base_params=lambda tid: read_absurd_params(conn, tid, "default"),
             )
@@ -206,7 +203,7 @@ def test_an_answer_is_forever_so_a_fresh_run_needs_a_fresh_message_id(conn):
 
         @app.register_task(name, default_max_attempts=3)
         def base_task(params, ctx):
-            ledger = PostgresLedger(DSN, workflow_run_id=params["run_id"])
+            ledger = pg_ledger(params["run_id"])
             try:
                 return DurableHandler(ConcurrentAbsurdCtx(ctx), _domain(), ledger=ledger).run(
                     lambda: decision_wf(params["message_id"])
@@ -309,7 +306,7 @@ def test_a_refused_child_answers_its_parent_on_the_DEPLOYED_engine(conn):
 
         @app.register_task(f"base-{base_rid}")
         def base_task(params, ctx):
-            ledger = PostgresLedger(DSN, workflow_run_id=params["run_id"])
+            ledger = pg_ledger(params["run_id"])
             try:
                 return DurableHandler(ConcurrentAbsurdCtx(ctx), _domain(), ledger=ledger).run(
                     lambda: decision_wf(params["message_id"])
@@ -332,9 +329,7 @@ def test_a_refused_child_answers_its_parent_on_the_DEPLOYED_engine(conn):
                 run_fork_as_task,
                 workflow=lambda _child_run_id: decision_wf(message_id),
                 domain=_domain(),
-                hypothetical_ledger=lambda rid: PostgresLedger(
-                    DSN, workflow_run_id=rid, hypothetical=True
-                ),
+                hypothetical_ledger=lambda rid: pg_ledger(rid, hypothetical=True),
                 read_base=lambda tid: read_absurd_task(conn, tid),
                 read_base_params=lambda tid: read_absurd_params(conn, tid, "default"),
             )
@@ -422,7 +417,7 @@ def test_a_fork_of_a_base_whose_spawn_was_refused_replays_the_refusal_on_the_dep
 
         @app.register_task(f"base-{rid}")
         def base_task(params, ctx):
-            ledger = PostgresLedger(DSN, workflow_run_id=rid)
+            ledger = pg_ledger(rid)
             try:
                 handler = DurableHandler(ConcurrentAbsurdCtx(ctx), spawning(), ledger=ledger)
                 return handler.run(base_wf)
@@ -441,9 +436,7 @@ def test_a_fork_of_a_base_whose_spawn_was_refused_replays_the_refusal_on_the_dep
                 run_fork_as_task,
                 workflow=lambda _child_run_id: base_wf(),
                 domain=spawning(),
-                hypothetical_ledger=lambda run: PostgresLedger(
-                    DSN, workflow_run_id=run, hypothetical=True
-                ),
+                hypothetical_ledger=lambda run: pg_ledger(run, hypothetical=True),
                 read_base=lambda task: read_absurd_task(conn, task),
                 read_base_params=lambda task: read_absurd_params(conn, task, "default"),
             )

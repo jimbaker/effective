@@ -24,7 +24,7 @@ from effective.keys.registry import KeyMap  # noqa: E402
 from effective.lint import build_key_registry  # noqa: E402
 from scripts.key_view import rows  # noqa: E402
 
-pytestmark = pytest.mark.adversarial
+pytestmark = [pytest.mark.coding, pytest.mark.adversarial]
 
 
 @pytest.fixture(scope="module")

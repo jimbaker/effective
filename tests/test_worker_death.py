@@ -21,7 +21,7 @@ import pytest
 from _clock import HeldClock
 from _conformance import IMMEDIATE_RETRY, private
 from _death import EXITS, ORDER, SCENARIOS, cut, program
-from _durable import DSN, pg_ready
+from _durable import DSN, pg_ledger, pg_ready
 from _schedules import Turnstile, ledger_path
 
 from effective.checkpoints import keys, read_sqlite_conn
@@ -109,7 +109,6 @@ def sqlite_death(tmp_path: Path, scenario: str) -> Death:
 def absurd_death(_tmp_path: Path, scenario: str) -> Death:
     from effective.absurd_worker import absurd_worker
     from effective.engines.absurd import ConcurrentAbsurdCtx
-    from effective.ledger import PostgresLedger
 
     program, handler = SCENARIOS[scenario]
     queue, task, run_id = f"q{uuid.uuid4().hex[:8]}", private("dies"), str(uuid4())
@@ -121,7 +120,7 @@ def absurd_death(_tmp_path: Path, scenario: str) -> Death:
 
         @app.register_task(task)
         def recovers(params: Any, ctx: Any) -> Any:
-            ledger = PostgresLedger(DSN, workflow_run_id=params["run_id"])
+            ledger = pg_ledger(params["run_id"])
             live = handler(ConcurrentAbsurdCtx(ctx), ledger, dying=False)
             return live.run(lambda: program(params["run_id"]))
 

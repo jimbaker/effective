@@ -87,8 +87,8 @@ podman exec "${NAME}" psql -U effective -d effective -v ON_ERROR_STOP=1 -tAc "SE
 podman exec "${NAME}" psql -U effective -d effective -v ON_ERROR_STOP=1 -q \
   -c 'CREATE TABLE IF NOT EXISTS _pgtest_disposable (created_at timestamptz DEFAULT now());' 
 
-echo "==> our schema via alembic (ledger + trigger, projections)"
-( cd "${ROOT}" && DATABASE_URL="${DSN}" uv run alembic upgrade head >/dev/null )
+echo "==> our schema (effective.migrate: the ledger and the root scope)"
+( cd "${ROOT}" && DATABASE_URL="${DSN}" uv run python -m effective.migrate >/dev/null )
 
 # The TEMPLATE the parallel lane copies. Taken here, from `effective` itself the moment it is
 # bootstrapped, so the template is by construction a pristine copy of exactly what a fresh

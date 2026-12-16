@@ -18,6 +18,8 @@ from effective.lint import (
     registry_of,
 )
 
+pytestmark = pytest.mark.coding
+
 ROLES = (Name, Run, Subject)
 
 

@@ -31,6 +31,8 @@ from effective.coding.runners import (
 )
 from effective.machine.trampoline import SUITE_TOOL
 
+pytestmark = pytest.mark.coding
+
 TWO_SCOPES = """def f():
     x = 1
     return x

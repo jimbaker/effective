@@ -25,6 +25,7 @@ from effective.keys import Key, Segment, compose_key
 from effective.layers import layer_run_state, run_scope
 from effective.ops import CHAIN_DEPTH, CHAIN_GENERATION, AwaitEvent, current_generation
 from effective.permission import human
+from effective.refusals import Unretryable
 
 CELL = compose_key(t"probe:{Segment('cell')}")
 
@@ -172,13 +173,14 @@ def test_a_replay_gives_each_branch_its_own_scope_as_the_recording_did():
 
 
 def test_a_replay_gives_each_race_branch_its_own_scope_as_the_recording_did():
-    """The first branch counts and then fails, so the second branch wins, and its counts read
-    its sibling's only if the two share a scope."""
+    """One branch counts and then fails for good, the other wins with its counts, which read its
+    sibling's only if the two share a scope. Neither has to end first: a loser's `Unretryable`
+    ends the same way before the choice or after it."""
 
     def failing_branch():
         _bump()
         yield from step("leaf", CallTool(name="tl", args={}, result_schema=object))
-        raise ValueError("no answer")
+        raise Unretryable("no answer")
 
     def leaf_branch():
         before = _bump()

@@ -52,10 +52,12 @@ OUTSIDE `check`'s closure uses.
     just preflight
 """
 
+import os
 import platform
 import re
 import subprocess
 import sys
+import sysconfig
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -167,9 +169,29 @@ def check_interpreter() -> list[str]:
     """The pinned interpreter is the running one. THE one that drifted."""
     if not PYTHON_VERSION.exists():
         return [".python-version is missing — the interpreter is unpinned and `uv` will float it"]
+    free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
     pinned = PYTHON_VERSION.read_text().strip()
-    running = platform.python_version()
-    if running != pinned:
+    return interpreter_drift(
+        pinned,
+        platform.python_version(),
+        free_threaded=free_threaded,
+        build=os.environ.get("EFFECTIVE_PYTHON_BUILD"),
+    )
+
+
+def interpreter_drift(
+    pinned: str, version: str, *, free_threaded: bool, build: str | None = None
+) -> list[str]:
+    """The drift between the pin and a running interpreter: its version, and its build when the
+    pin names one (`3.14.10+gil`, `3.14.10+freethreaded`), as uv reads the pin. A pin with no
+    build matches either build, and uv may then choose the free-threaded one. `build` replaces the
+    pin's build and keeps its version: `just test-free-threaded` sets `EFFECTIVE_PYTHON_BUILD` to
+    run the free-threaded build of the pinned version."""
+    want, _, pinned_build = pinned.partition("+")
+    build = pinned_build if build is None else build
+    pinned = f"{want}+{build}" if build else want
+    running = f"{version}+{'freethreaded' if free_threaded else 'gil'}"
+    if version != want or build not in ("", running.partition("+")[2]):
         return [
             f"interpreter drift: .python-version pins {pinned}, this process is {running}. "
             f"A gate is green on the interpreter it ran on — re-run after `uv sync`."

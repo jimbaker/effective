@@ -266,6 +266,7 @@ def test_a_scope_the_fold_must_KEEP_does_not_hide_the_ones_it_must_drop():
     ] == [("task:t1;gather:*,*;rec:*;step;tool:work", 2)]
 
 
+@pytest.mark.coding
 def test_the_published_example_folds(capsys):
     """A real-corpus pin over the published showcase — the file where the truncating walk was most
     visible: 19 nodes folded to 19, so a reader of the exemplar saw a fan of identical boxes where
@@ -812,11 +813,11 @@ def test_experiment_legibility_at_three_scales(tmp_path, capsys, sqlite_app):
 
     `uv run pytest tests/test_graphview.py::test_experiment_legibility_at_three_scales -s` prints:
 
-    | run | unrolled nodes | folded nodes | mermaid chars (unrolled -> folded) |
-    |---|---|---|---|
-    | small | 4 | 4 | 169 -> 169 |
-    | loop | 300 | 3 | 13734 -> 160 |
-    | fan | 9 | 6 | 422 -> 302 |
+    | run   | unrolled nodes | folded nodes | mermaid chars (unrolled -> folded) |
+    |-------|----------------|--------------|------------------------------------|
+    | small | 4              | 4            | 169 -> 169                         |
+    | loop  | 300            | 3            | 13734 -> 160                       |
+    | fan   | 9              | 6            | 422 -> 302                         |
 
     The conclusion the experiment was run to reach: **folding is the collapse rule.** A 300-node
     unrolled trace is unreadable as a diagram and a 3-node cycle graph with x100 on the edges is
@@ -963,6 +964,7 @@ def test_folding_twice_is_stable_and_keeps_every_member():
     assert {n.key: n.members for n in twice.nodes} == {n.key: n.members for n in once.nodes}
 
 
+@pytest.mark.coding
 def test_the_folded_graph_is_the_program_and_each_node_points_at_its_source():
     """The folded graph IS the program, so it inherits the key SOURCE MAP, and
     the view becomes a profiler: program structure, execution counts, each box pointing at the

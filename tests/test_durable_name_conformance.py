@@ -244,11 +244,12 @@ def test_absurd_writes_only_names_that_are_in_the_language_THROUGH_A_WRAPPER_STA
     """
     import psycopg
     from _conformance import PG_DSN
+    from _owned import owned
 
     from effective.absurd_worker import absurd_worker
     from effective.handlers.durable import DurableHandler
 
-    app = absurd_worker(PG_DSN)
+    app = owned(absurd_worker(PG_DSN))
 
     @app.register_task("name-conformance")
     def _names(params, ctx):
@@ -381,11 +382,12 @@ def test_absurd_stores_EXACTLY_the_names_the_substrate_handed_down() -> None:
     """The same property on the engine that actually corrupted, through a wrapper stack."""
     import psycopg
     from _conformance import PG_DSN
+    from _owned import owned
 
     from effective.absurd_worker import absurd_worker
     from effective.handlers.durable import DurableHandler
 
-    app = absurd_worker(PG_DSN)
+    app = owned(absurd_worker(PG_DSN))
     captured: dict[str, _CapturingCtx] = {}
 
     @app.register_task("shape-fidelity")

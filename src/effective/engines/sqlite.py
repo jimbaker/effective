@@ -42,8 +42,10 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, assert_never
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid7
 
 from pydantic_core import to_jsonable_python
@@ -150,6 +152,16 @@ def unclosed_connections() -> tuple[str, ...]:
     this returns one entry per leaked connection so a site leaking 40 of them reads as 40.
     """
     return tuple(_unclosed.values())
+
+
+def read_only(path: str | Path) -> sqlite3.Connection:
+    """A connection that reads the SQLite file at `path` and cannot write it, nor create it.
+
+    The path is quoted into a `file:` URI by `Path.as_uri`, so a `?`, `#`, or `%` in a file's
+    name names that file: written into the URI as it is, `runs.db?mode=rw` would open `runs.db`
+    for writing."""
+    quoted = urlsplit(Path(path).absolute().as_uri())
+    return connect(urlunsplit(quoted._replace(query="mode=ro")), uri=True)
 
 
 def connect(path: str = ":memory:", *, uri: bool = False) -> sqlite3.Connection:
@@ -1323,10 +1335,11 @@ class SqliteApp:
                     pass
 
     def _claim(self) -> tuple[UUID, str, str, int, int] | None:
-        # The whole claim under one lock, not three: reap, select and mark-running are a single
-        # decision, and two workers interleaving them would both claim the row the other just
-        # marked. The lock is released before `work_batch` runs the body — see there.
-        with self.write_lock:
+        # The lock serializes threads sharing this connection. The write transaction excludes
+        # other writers, such as a command cancelling the task, while the claim reaps expired
+        # tasks, selects a task, and marks it running. Both end before workflow code runs (see
+        # `work_batch`).
+        with self.write_lock, immediate(self.conn):
             return self._claim_locked()
 
     def _claim_locked(self) -> tuple[UUID, str, str, int, int] | None:

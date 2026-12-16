@@ -94,6 +94,7 @@ def test_a_dependency_that_is_not_a_bijection_survives():
     assert sum(scored.values()) == len(funnel.SUBMISSIONS)
 
 
+@pytest.mark.coding
 def test_the_discovered_projection_agrees_with_the_declared_one_on_the_funnel():
     """The calibration: where `fold_cycles` is told the right answer, `project` finds it. Node and
     edge counts both, since a projection that merged correctly and lost the edges would pass a
@@ -108,6 +109,7 @@ def test_the_discovered_projection_agrees_with_the_declared_one_on_the_funnel():
     assert discovered.cyclic == declared.cyclic
 
 
+@pytest.mark.coding
 def test_the_cart_collapses_its_ledger_axis_and_keeps_the_order_row():
     """The case the declared fold cannot reach even when told about `item:`: the ledger rows carry
     an authored id per line, so they stay one node each. `placed:` is a DIFFERENT position and

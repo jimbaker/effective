@@ -35,7 +35,7 @@ from effective.machine.specs import agent_worker, build_specs
 from effective.machine.trampoline import run_machine
 from effective.react import AssistantTurn, Tool, ToolLog, ToolRequest
 
-pytestmark = pytest.mark.journey
+pytestmark = [pytest.mark.coding, pytest.mark.journey]
 
 MODULE = "mod.py"
 GOOD = "def add(a, b):\n    return a + b\n"

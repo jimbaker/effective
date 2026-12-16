@@ -1,11 +1,40 @@
 # Changelog
 
-What a caller of Effective must change, release by release. Each entry names the change, then what
-to do: a caller's agent reads the section it is upgrading across and adapts its code. Runs
-recorded under an earlier release replay as they were written (the recorded format is additive),
-unless an entry says otherwise.
+What a caller of Effective must change, release by release, each headed by the date it was
+published and the commit it follows. Each entry names the change, then what to do: a caller's
+agent reads the section it is upgrading across and adapts its code. Runs recorded under an earlier
+release replay as they were written (the recorded format is additive), unless an entry says
+otherwise.
 
-## Unreleased (since effective-public `1b03450`)
+## 2026-12-15, since `328e0dd`
+
+Where an entry says to finish runs before upgrading, finish them under `328e0dd`.
+
+### Storage
+
+- **The ledger's and the root scope's tables are migrated by `effective.migrate`, from SQL files the
+  package ships**, in place of Alembic. Effective no longer depends on Alembic, SQLModel, or
+  SQLAlchemy, and `effective.ledger` no longer exports `LedgerEntry` or `to_sqlalchemy_url`. Run
+  `python -m effective.migrate --database <url>` (or with `DATABASE_URL` set), or call
+  `migrate.migrate(dsn)`; each migration is recorded in `effective_migrations`. Read the ledger
+  with psycopg, as `effective.ledgerread` does, in place of `select(LedgerEntry)`.
+
+  A database Alembic migrated holds the same schema, and records its revision in
+  `alembic_version`. Record it as migrated before the first run, keeping the rows through its
+  revision (`0004` holds all four), then run the migrations for the rest:
+
+  ```sql
+  CREATE TABLE effective_migrations (
+      version INTEGER PRIMARY KEY,
+      name VARCHAR NOT NULL,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  INSERT INTO effective_migrations (version, name) VALUES
+      (1, 'ledger'), (2, 'ledger_hypothetical'), (3, 'ledger_writer'), (4, 'root_scope');
+  DROP TABLE alembic_version;
+  ```
+
+## 2026-11-29, since `1b03450`
 
 Most of these were found by holding the proofs and models in `formal/` to the code. Where an entry
 says that an unfinished run fails on replay, finish such a run under `1b03450`. The replacement for a
@@ -90,7 +119,7 @@ reconciled.
   its post is posted, and then refused. An unfinished run that recorded a refused memo asks the new
   step on replay, and can go on to complete.
 
-## Released as effective-public `1b03450` (since `35d3091`)
+## 2026-11-22, since `35d3091`
 
 ### Budget
 

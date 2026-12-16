@@ -264,14 +264,20 @@ class _Statements:
 
 def _emit_before_statement(where: str, sqlite_app: Any, k: int) -> tuple[bool, tuple[Any, ...]]:
     """Park a task whose read missed, emitting from a second connection just before the worker's
-    k-th statement after the miss. Returns whether the emit fired inside the park, and the row."""
+    k-th statement after the miss. Returns whether the emit fired inside the park, and the row.
+
+    A second connection cannot write inside the worker's write transaction: it waits on the busy
+    timeout until the worker commits. An emit due inside one therefore lands before the worker's
+    first statement after it, as another process's would. Emitted from inside the transaction on
+    the worker's thread, it would find the file locked, and SQLite discards what a trace callback
+    raises, so the event would be lost to the test, not to the engine."""
     app, bridge = sqlite_app(where), sqlite_app(where)
     seen = _Statements()
 
     def before(_sql: str) -> None:
         if (n := seen.after_miss) is None or seen.fired:
             return
-        if n == k:
+        if n >= k and not app.conn.in_transaction:
             seen.fired = True
             bridge.emit_event("arrived", {"id": "A"})
         seen.after_miss = n + 1

@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _child_env import for_a_gil_build
 
 ROOT = Path(__file__).resolve().parents[1]
 PODMAN = """#!/usr/bin/env bash
@@ -61,7 +62,7 @@ def test_the_gate_passes_only_when_quint_does_and_every_observation_is_reached(
         "FORMAL_EXPECT_VIOLATION=()\nFORMAL_TEETH=()\n"
     )
     env = {
-        **os.environ,
+        **for_a_gil_build(),
         "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
         "FORMAL_REGISTRY": str(registry),
         "FORMAL_TIMINGS": str(tmp_path / "timings.tsv"),

@@ -195,9 +195,9 @@ reads the same on every machine."""
 IN_OWN_TREE = Path("src/effective/lint.py").resolve() == Path(__file__).resolve()
 """Whether the lint runs from effective's own checkout, the root its own file lists name.
 
-| the lint runs in          | a role set's default          | a check over every minted key   |
-|---------------------------|-------------------------------|---------------------------------|
-| effective's checkout root | effective's, then the tree's  | effective's sources             |
+| the lint runs in          | a role set's default          | a check over every minted key     |
+|---------------------------|-------------------------------|-----------------------------------|
+| effective's checkout root | effective's, then the tree's  | effective's sources               |
 | anywhere else             | the tree's configured entries | `PACKAGE_DIR`, the tree's sources |
 
 Anywhere else, a run that falls back on a role set refuses unless the tree names it in
@@ -873,14 +873,14 @@ def _schema_callables(tree: ast.Module) -> Iterator[tuple[ast.expr, int]]:
 def _schema_violations(source: str, filename: str) -> Iterator[Violation]:
     """Determinism for what a schema runs as it loads a value.
 
-    | the callable                                             | checked as                 |
-    |----------------------------------------------------------|----------------------------|
-    | a lambda or a def named as `default_factory=`             | its body                   |
-    | a def named in `AfterValidator(...)` and its kin          | its body                   |
-    | a method under a validator decorator, v1's included       | its body, a class outside  |
-    | `__post_init__` and `model_post_init`                     | its body                   |
-    | a world-reading callable named as a factory               | itself                     |
-    | a `default=` computed by a world-reading call             | the call                   |
+    | the callable                                        | checked as                |
+    |-----------------------------------------------------|---------------------------|
+    | a lambda or a def named as `default_factory=`       | its body                  |
+    | a def named in `AfterValidator(...)` and its kin    | its body                  |
+    | a method under a validator decorator, v1's included | its body, a class outside |
+    | `__post_init__` and `model_post_init`               | its body                  |
+    | a world-reading callable named as a factory         | itself                    |
+    | a `default=` computed by a world-reading call       | the call                  |
 
     A def is found by name anywhere in the module; a callable defined elsewhere is the gate of
     the module that defines it."""
@@ -1146,6 +1146,10 @@ LAZY_IMPORT_ALLOWED: dict[tuple[str, str], str] = {
         "openai",
     ): "heavy optional SDK; only the model-caller paths need it",
     ("agent/skillsbench.py", "yaml"): "dev-group dep; bench tooling only",
+    (
+        "effective/command.py",
+        "rich",
+    ): "the `tui` extra draws Markdown on a terminal; without it `run` writes the text",
     # 3. The Absurd engine, which a SQLite-only process imports without loading the SDK.
     (
         "effective/engines/absurd.py",
@@ -1171,6 +1175,14 @@ LAZY_IMPORT_ALLOWED: dict[tuple[str, str], str] = {
         "effective/engines/sqlite.py",
         "effective",
     ): "the parked reader imports the SQLite engine, which offers it as a verb",
+    (
+        "effective/runread.py",
+        "psycopg",
+    ): "a reader opens Postgres only for a `postgresql://` store; a SQLite process loads none",
+    (
+        "effective/runread.py",
+        "effective",
+    ): "the Absurd checkpoint reader imports psycopg, so a Postgres read imports it in its arm",
 }
 LAZY_IMPORT_ALLOWED |= {
     (entry["path"], entry["module"]): entry["reason"]
@@ -1325,13 +1337,12 @@ def check_sdk_private_file(path: str | Path) -> list[Violation]:
 # One predicate fences the counterfactual: a hypothetical row is a fork's, so every projection
 # reads `WHERE NOT hypothetical`. A query that omits it lets a fork's row win a last-event-wins
 # fold and reach a downstream projection, and a convention fails exactly where a raw query sits
-# beside an ORM one that carries the predicate. So a SQL string that reads FROM ledger must
+# beside another that carries the predicate. So a SQL string that reads FROM ledger must
 # mention `hypothetical`, or say why not.
 #
 # Deliberately dumb: a substring check over string literals rather than a SQL parse. It cannot be
 # fooled into a false PASS by anything a real query does, and its false FAILs are cheap to
-# silence with the escape hatch below. The SQLModel path is covered by the same rule via
-# `select(LedgerEntry)`, whose `.where(col(LedgerEntry.hypothetical)...)` mentions it too.
+# silence with the escape hatch below.
 _LEDGER_READ_RE = re.compile(r"\bfrom\s+ledger\b", re.IGNORECASE)
 _LEDGER_ESCAPE = "lint: ledger-read-not-canonical"
 """Put this in a comment on the query's line to opt out — for a read that DELIBERATELY sees
@@ -2299,13 +2310,13 @@ def _bound_roles(source: str) -> dict[str, str]:
 
     What the file says about a name, and what the hole then declares:
 
-    | assignments to the name, file-wide | the hole declares |
-    |---|---|
-    | `gate = Name(...)` | `name` |
-    | `gate, run_id = Name(...), Run(...)` | `name`, `run` |
-    | `v = Name(...)` in one function, `v = Run(...)` in another | nothing |
-    | `x = role_for(...)`, a helper returning a role | nothing |
-    | none | nothing |
+    | assignments to the name, file-wide                         | the hole declares |
+    |------------------------------------------------------------|-------------------|
+    | `gate = Name(...)`                                         | `name`            |
+    | `gate, run_id = Name(...), Run(...)`                       | `name`, `run`     |
+    | `v = Name(...)` in one function, `v = Run(...)` in another | nothing           |
+    | `x = role_for(...)`, a helper returning a role             | nothing           |
+    | none                                                       | nothing           |
 
     Row three is the ambiguity: the file offers two readings and the ground to choose between them
     is outside this scan, so it declines, exactly as `_shape_of` declines a tag it cannot settle.

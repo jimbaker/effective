@@ -146,6 +146,37 @@ def test_a_matching_version_verifies():
     assert verified == [("ty", "0.0.73")]
 
 
+@pytest.mark.parametrize(
+    ("pinned", "version", "free_threaded", "drifts"),
+    [
+        ("3.14.10", "3.14.10", False, False),
+        ("3.14.10", "3.14.10", True, False),
+        ("3.14.10+gil", "3.14.10", False, False),
+        ("3.14.10+gil", "3.14.10", True, True),
+        ("3.14.10+freethreaded", "3.14.10", True, False),
+        ("3.14.10+freethreaded", "3.14.10", False, True),
+        ("3.14.10+gil", "3.14.9", False, True),
+    ],
+)
+def test_the_pin_names_a_version_and_may_name_a_build(pinned, version, free_threaded, drifts):
+    assert bool(pf.interpreter_drift(pinned, version, free_threaded=free_threaded)) is drifts
+
+
+@pytest.mark.parametrize(
+    ("version", "free_threaded", "drifts"),
+    [
+        ("3.14.10", True, False),
+        ("3.14.10", False, True),
+        ("3.14.9", True, True),
+    ],
+)
+def test_a_chosen_build_keeps_the_pinned_version(version, free_threaded, drifts):
+    drift = pf.interpreter_drift(
+        "3.14.10+gil", version, free_threaded=free_threaded, build="freethreaded"
+    )
+    assert bool(drift) is drifts
+
+
 # --- the two live probes ------------------------------------------------------------------------
 
 

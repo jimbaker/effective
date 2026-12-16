@@ -22,6 +22,7 @@ from types import MappingProxyType
 from typing import Any, assert_never
 from uuid import UUID, uuid4
 
+from _owned import owned
 from pydantic import BaseModel
 
 from effective.api import (
@@ -1372,6 +1373,10 @@ class Fault:
         self.pending: Fault | None = None
         self.position = position
         self.count = 0
+        # A gather's branches trip the fault from threads of their own. Counting and deciding
+        # are one step under this lock: apart, two threads can each count past `k` before either
+        # compares, and the fault never fires.
+        self.lock = threading.Lock()
         self.fired = 0
         self.armed = k is not None or on_name is not None or named is not None
 
@@ -1422,22 +1427,25 @@ class FaultCtx:
         `repark:`) are instrument labels, not identities, and are strs by nature. Typing
         `AwaitEvent.name` as a `Key` narrows this union."""
         f = self._f
-        f.count += 1
-        if not f.armed:
-            return
-        # A SUBSTRING probe is over the durable spelling — `in` on an opaque `Key` is not a
-        # string test, so the identity is unwrapped once, here, rather than at four call sites.
-        text = name if isinstance(name, str) else name.stored()
-        match f.on_name, f.named:
-            case str(part), _:
-                fire = part in text
-            case None, str(whole):
-                fire = whole == text
-            case _:
-                fire = f.count == f.k
-        if fire:
+        with f.lock:
+            f.count += 1
+            if not f.armed:
+                return
+            # A SUBSTRING probe is over the durable spelling — `in` on an opaque `Key` is not a
+            # string test, so the identity is unwrapped once, here, rather than at four call sites.
+            text = name if isinstance(name, str) else name.stored()
+            match f.on_name, f.named:
+                case str(part), _:
+                    fire = part in text
+                case None, str(whole):
+                    fire = whole == text
+                case _:
+                    fire = f.count == f.k
+            if not fire:
+                return
             f.spend()
-            raise FaultInjected(f"crash at {text!r} (count={f.count})")
+            count = f.count
+        raise FaultInjected(f"crash at {text!r} (count={count})")
 
     def _trip_before(self, name: Key | str) -> None:
         """An await, a peek, a sleep and a repark honor ``BEFORE_OP`` only. None of them runs a
@@ -2001,9 +2009,9 @@ class AbsurdBackend:
         which makes the binding look unreachable on this engine; this method builds the reachable
         case.
 
-        The connection is left open deliberately: the ctx reads and writes through it for as long
-        as the test holds it, so `with psycopg.connect(...)` would close it out from under the
-        caller. The test closes it.
+        The connection stays open for as long as the test holds the ctx, which reads and writes
+        through it, so `with psycopg.connect(...)` would close it out from under the caller. The
+        harness closes it when the test ends (`_owned`).
         """
         import psycopg
         from absurd_sdk import TaskContext
@@ -2014,7 +2022,7 @@ class AbsurdBackend:
         # earlier version of this fixture report that Absurd had refused the write, when what had
         # actually happened is that the fixture threw it away. A viewing fixture that cannot
         # commit understates the hazard it exists to demonstrate.
-        conn = psycopg.connect(PG_DSN, autocommit=True)
+        conn = owned(psycopg.connect(PG_DSN, autocommit=True))
         tasks = f"t_{self.queue}"
         row = conn.execute(
             t"SELECT last_attempt_run, task_name, attempts, params, headers, retry_strategy, "
@@ -2200,7 +2208,7 @@ class AbsurdBackend:
             ).fetchall()
 
     def close(self) -> None:
-        self.app.close()
+        self.engine.close()
 
 
 def pg_ready() -> bool:

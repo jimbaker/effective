@@ -24,6 +24,7 @@ from recorded state, with no captured continuation.
 
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Annotated, Any, Literal, assert_never
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
@@ -768,6 +769,13 @@ class RootScope(BaseModel):
 
     revision: int
     governance: Governance
+
+
+class RootRevision(RootScope):
+    """One revision of a store's root, as its history keeps it: who put it in force, and when."""
+
+    set_by: str
+    set_at: datetime
 
 
 class Unregistered(PermissionError):

@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from effective.engines import wall_clock
-from effective.engines.sqlite import SqliteApp, connect, read_json
+from effective.engines.sqlite import SqliteApp, read_json, read_only
 from effective.govern import revocation_of
 from effective.graph.view import PARKED
 from effective.keys import Key, Segment, compose_key
@@ -181,7 +181,7 @@ def read_sqlite_parked(
     reached for the driver would issue DDL against somebody else's store to answer a GET.
 
     Use `read_sqlite_parked_conn` for an `:memory:` engine, which has no path to reopen."""
-    conn = connect(f"file:{Path(path)}?mode=ro", uri=True)
+    conn = read_only(path)
     try:
         return read_sqlite_parked_conn(conn, clock=clock)
     finally:

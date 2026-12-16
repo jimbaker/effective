@@ -98,11 +98,19 @@ def _recorded(program, responses: Mapping[str, object] | None = None) -> tuple[A
     return handler.run(program), handler
 
 
-def test_a_refusal_loses_and_a_success_wins():
+def test_a_refusal_loses_and_a_success_wins(monkeypatch):
     def program():
         return (yield from race([_refuses("no"), _returns("yes")]))
 
-    answer, handler = _recorded(program)
+    refusal_read = _after_a_read(
+        monkeypatch,
+        lambda _, batch, slots: any(
+            isinstance(slots[i], BranchRaised) and isinstance(slots[i].error, Refused)
+            for i in batch
+        ),
+    )
+    held = _Held("tool:yes", until=refusal_read)
+    answer, handler = _recorded(program, held)
     assert answer == Chosen((Won(1, "yes"),), (Refusal(0, "no"), Won(1, "yes")))
     assert ReplayHandler(handler.trace).run(program) == answer
 

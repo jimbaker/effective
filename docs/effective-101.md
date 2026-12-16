@@ -488,7 +488,7 @@ authoritative change is a new ledger event, never an edit.
 | **Determinism boundary** | no I/O, clock, or random between yields: replay must re-derive the same computation |
 | **No first-class continuations** | durable suspend is *replay*, not capture. `yield from` is the tame, delimited, one-shot sliver of continuations, with none of `call/cc`'s arbitrary-capture hazards |
 | **Two bookkeepers** | checkpoints are disposable execution state; the **ledger** is the canonical append-only record. Never derive one from the other |
-| **Keep the core DB-free** | SQLModel lives only in the ledger, the projections, and the app, never in the recording/replay core |
+| **Keep the core DB-free** | psycopg lives only in the ledger, the readers, and the engines, never in the recording/replay core |
 | **Projections are derived** | append events and rebuild; do not mutate state in a workflow |
 
 ---

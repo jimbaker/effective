@@ -36,7 +36,6 @@ src/effective/interpreters/openai.py :: concat :: 'Write the answer as a JSON ob
 src/effective/interpreters/web.py :: concat :: '.json' :: a file name -> no processor yet
 src/effective/interpreters/web.py :: concat :: '//' :: url -> no processor yet
 src/effective/interpreters/web.py :: concat :: '?' :: url -> no processor yet
-src/effective/ledger.py :: concat :: 'postgresql+psycopg://' :: url -> no processor yet
 src/effective/lint.py :: concat :: '(' :: a prefix matched against source text, never rendered :: 3
 src/effective/lint.py :: concat :: '/' :: a path suffix matched, never rendered
 src/effective/lint.py :: concat :: 'extra_paths_' :: a configuration key

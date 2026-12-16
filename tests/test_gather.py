@@ -120,7 +120,8 @@ def test_gather_records_leaves_by_path_and_replays_by_reexecution():
     handler = RecordingHandler(responses=RESPONSES)
     recorded = handler.run(parent)
     assert recorded == {"branches": [("b0", 100), ("b1", 200)]}
-    assert counter == ["b0", "b1"]  # both branch bodies ran once during recording
+    # Both branch bodies ran once during recording, on threads of their own, in either order.
+    assert sorted(counter) == ["b0", "b1"]
     # 1b: the gather is pure structure — the trace holds the branch LEAVES, each keyed by
     # its full path `gather:{g},{i};leaf`, the same string the durable checkpoint uses. No
     # gather-node entry.
@@ -134,7 +135,8 @@ def test_gather_records_leaves_by_path_and_replays_by_reexecution():
     # model, uniform with how replay already re-runs the top-level workflow.
     replayed = ReplayHandler(handler.trace).run(parent)
     assert replayed == recorded
-    assert counter == ["b0", "b1", "b0", "b1"]  # branches re-ran on replay (leaves fed from trace)
+    # The branches re-ran on replay, in order, each leaf fed from the trace.
+    assert counter[2:] == ["b0", "b1"]
 
 
 def test_gather_ledger_merges_in_branch_order():

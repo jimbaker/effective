@@ -43,6 +43,8 @@ from examples.coder.tools import (
     write,
 )
 
+pytestmark = pytest.mark.coding
+
 needs_image = pytest.mark.skipif(not image_available(), reason=f"{IMAGE} is not built")
 
 

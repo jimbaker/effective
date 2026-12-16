@@ -40,7 +40,7 @@ from effective.runs import RunState
 from effective.runview import to_markdown
 from tui.app import RunViewApp, _summary
 
-pytestmark = pytest.mark.journey
+pytestmark = [pytest.mark.coding, pytest.mark.journey]
 
 TURN = placed_step(react_key("turn"), "llm")
 

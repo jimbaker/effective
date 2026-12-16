@@ -25,7 +25,25 @@ own validation included) or from the parser is a `Refusal`, exit 2; `run` itself
 Building the command refuses two flags of one name with `FlagCollision`, a mistake in the code
 rather than on the command line.
 
-`--help` is the parser's: cyclopts writes it to stdout and the command returns `None`, as
+A command line of several commands is a `group` of them, each an `Entry` of its help and the
+command, and a group is a command, so groups nest:
+
+    firm = group(
+        "firm",
+        case=Entry("settle a case", command(FIRM, Firm, settle, positional=("case",))),
+        run=Entry("work with runs", group("firm run", list=Entry("list runs", listed))),
+    )
+
+A group hands the rest of the line to the command its first word names, returns its listing of
+commands as a `Report` for no word or for `-h` or `--help`, and refuses a word it lacks. A command
+name starts with a lower-case ASCII letter and holds lower-case letters, digits, and single
+hyphens between its parts. Building a group refuses two names a typo apart, with
+`CommandCollision`: one character added, dropped, or changed, two neighboring characters swapped,
+or an `s` or `es` added, so `run` and `runs` cannot both be commands and a slip cannot reach the
+other one.
+
+A command built by `command` or `configured` leaves `--help` to the parser: cyclopts writes it to
+stdout and the command returns `None`, as
 `effective.command` allows for any parser put in front. Each flag's help is its field's
 docstring in `model` (`use_attribute_docstrings`) and its value in `config`, and a field typed as a
 `Literal` lists its choices. A flag is its name with `-` for `_`, so `until_settled` is
@@ -38,16 +56,26 @@ import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from functools import reduce
+from itertools import combinations
 from string.templatelib import Template
 from types import NoneType, UnionType
-from typing import Annotated, Any, Literal, TypeAliasType, Union, get_args, get_origin
+from typing import (
+    Annotated,
+    Any,
+    Literal,
+    NamedTuple,
+    TypeAliasType,
+    Union,
+    get_args,
+    get_origin,
+)
 
 from cyclopts import App, Parameter
 from cyclopts.exceptions import CycloptsError
 from pydantic import BaseModel, ValidationError
 from pydantic.fields import FieldInfo
 
-from effective.command import Refusal, Report, Said
+from effective.command import Command, Refusal, Report, Said
 from effective.config.combinator import (
     Config,
     ListOf,
@@ -126,6 +154,82 @@ class FlagCollision(ValueError):
         return f"more than one flag is named {', '.join(self.flags)}"
 
 
+class Entry(NamedTuple):
+    """A command a group names, with the help its group's listing gives it."""
+
+    help: str
+    command: Command
+
+
+class NotACommandName(ValueError):
+    """A group's command named other than by a lower-case word, such as `--help`: a name starts
+    with a lower-case ASCII letter and holds lower-case letters, digits, and single hyphens."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.name = name
+
+    def __str__(self) -> str:
+        return f"{self.name!r} is not a lower-case word, so it cannot name a command"
+
+
+class CommandCollision(ValueError):
+    """Two commands of one group a typo apart, so a slip of the keyboard would run the other."""
+
+    def __init__(self, pairs: Sequence[tuple[str, str]]) -> None:
+        super().__init__(pairs)
+        self.pairs = tuple(pairs)
+
+    def __str__(self) -> str:
+        said = "; ".join(f"{a} and {b}" for a, b in self.pairs)
+        return f"commands a typo apart, so a slip would run the other: {said}"
+
+
+def group(name: str, /, **entries: Entry) -> Command:
+    """A command that hands the rest of its line to the command its first word names, lists its
+    commands with no word or with `--help`, and refuses any other word. `name` is how its listing
+    and its refusals name it."""
+    if words := [word for word in entries if not _COMMAND_NAME.fullmatch(word)]:
+        raise NotACommandName(words[0])
+    if pairs := [(a, b) for a, b in combinations(sorted(entries), 2) if _typo_apart(a, b)]:
+        raise CommandCollision(pairs)
+
+    def grouped(argv: Sequence[str]) -> Said:
+        match argv:
+            case [word, *rest] if word in entries:
+                return entries[word].command(rest)
+            case [] | ["-h" | "--help", *_]:
+                rows = [[t"{word:code}", entry.help] for word, entry in entries.items()]
+                return Report(t"{name}\n\n{table(['command', 'help'], rows)}")
+            case [word, *_]:
+                return Refusal(t"{name} has no command {word}: one of {', '.join(entries)}")
+
+    return grouped
+
+
+_COMMAND_NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+
+
+def _typo_apart(a: str, b: str) -> bool:
+    """Whether one slip turns `a` into `b`: a character added, dropped, or changed, two neighboring
+    characters swapped, or an `s` or `es` added."""
+    short, long = sorted((a, b), key=len)
+    if short in (long.removesuffix("s"), long.removesuffix("es")):
+        return True
+    if len(long) - len(short) == 1:
+        return any(long[:at] + long[at + 1 :] == short for at in range(len(long)))
+    if len(long) != len(short):
+        return False
+    differ = [at for at, (x, y) in enumerate(zip(a, b, strict=True)) if x != y]
+    match differ:
+        case [_]:
+            return True
+        case [i, j] if j == i + 1:
+            return a[i] == b[j] and a[j] == b[i]
+        case _:
+            return False
+
+
 def command[M: BaseModel](
     config: Config,
     model: type[M],
@@ -135,7 +239,7 @@ def command[M: BaseModel](
     positional: Sequence[str] = (),
     aliases: Mapping[str, Mapping[str, Value]] | None = None,
     usage: str | None = None,
-) -> Callable[[Sequence[str]], Said]:
+) -> Command:
     """A command for `effective.command.run`: its flags over `config`, resolved as `model`, then
     `run` on the result. `positional` names the declared names taken in order, `aliases` maps a
     flag to the bindings it stands for, and `usage`, when given, is the line `--help` opens with
@@ -160,7 +264,7 @@ def configured[M: BaseModel](
     positional: Sequence[str] = (),
     aliases: Mapping[str, Mapping[str, Value]] | None = None,
     usage: str | None = None,
-) -> Callable[[Sequence[str]], Said]:
+) -> Command:
     """`command`, with `run` given the layered config beside the model it resolves to, for a run
     that admits the config's digest or prints its provenance."""
     aliases = dict(aliases or {})

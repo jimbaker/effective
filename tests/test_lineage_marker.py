@@ -7,7 +7,7 @@ on both engines, the genesis event's provenance, and the two properties that mak
 a hypothetical row is itself append-only (a fork cannot be laundered into the record by flipping
 the flag), and a projection rebuilt over a ledger containing hypotheticals is unchanged.
 
-The Postgres tests need the pinned test container (`just pgt-up` + `alembic upgrade head`); they
+The Postgres tests need the pinned test container (`just pgt-up`, which migrates it); they
 skip without it. The genesis-event and SQLite tests are infra-free.
 """
 
@@ -32,7 +32,7 @@ def _pg() -> bool:
         return False
 
 
-pg = pytest.mark.skipif(not _pg(), reason="no migrated test Postgres (pgt-up + alembic)")
+pg = pytest.mark.skipif(not _pg(), reason="no migrated test Postgres (just pgt-up)")
 
 
 # --- the genesis event (infra-free) --------------------------------------------------------
@@ -141,10 +141,10 @@ def test_a_projection_rebuild_ignores_hypothetical_rows():
     from decimal import Decimal
     from uuid import uuid4
 
+    import psycopg
     from _approval_domain import processed_row, rebuild_total
-    from sqlmodel import Session, create_engine
 
-    from effective.ledger import PostgresLedger, to_sqlalchemy_url
+    from effective.ledger import PostgresLedger
 
     canon = f"c-{uuid4().hex[:8]}"
     fork = f"f-{uuid4().hex[:8]}"
@@ -159,10 +159,6 @@ def test_a_projection_rebuild_ignores_hypothetical_rows():
         real.close()
         hyp.close()
 
-    engine = create_engine(to_sqlalchemy_url(DSN))
-    try:
-        with Session(engine) as session:
-            assert rebuild_total(session, canon) == Decimal("4.50")  # canonical run rebuilt
-            assert rebuild_total(session, fork) is None  # fork fenced off: empty lineage
-    finally:
-        engine.dispose()
+    with psycopg.connect(DSN) as conn:
+        assert rebuild_total(conn, canon) == Decimal("4.50")  # canonical run rebuilt
+        assert rebuild_total(conn, fork) is None  # fork fenced off: empty lineage

@@ -1,26 +1,22 @@
-"""Append-only decision ledger — a deliberately light SQLModel table + writer.
+"""Append-only decision ledger: the `ledger` table's writer.
 
-The "two bookkeepers" split: Absurd checkpoints are disposable
-execution state; this is the canonical, append-only semantic record. The table
-is write-mostly (no Read/Create variants); its payload is JSONB, typed in Python
-on read via the consuming domain's event union.
+The "two bookkeepers" split: Absurd checkpoints are disposable execution state; this is the
+canonical, append-only semantic record. Its payload is JSONB, typed in Python on read by the
+consuming domain's event union; `effective.ledgerread` reads it.
 
-Appends are idempotent (``ON CONFLICT (event_id) DO NOTHING``); a trigger blocks
-UPDATE/DELETE (see the Alembic migration). Imports SQLAlchemy/SQLModel, so it is
-pulled only by the production/worker path — never by the recording/replay core.
+Appends are idempotent (``ON CONFLICT (event_id) DO NOTHING``), and a trigger blocks UPDATE and
+DELETE (`effective/migrations/0001_ledger.sql`; `effective.migrate` applies it). Imports psycopg,
+so it is pulled only by the production and worker path, never by the recording and replay core.
 """
 
-from datetime import datetime
+import threading
 from typing import Any, assert_never
 from uuid import UUID
 
+import psycopg
 from absurd_sdk import CancelledTask, FailedTask
+from psycopg.types.json import Jsonb
 from pydantic_core import to_jsonable_python
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, column, select, table, text
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.engine import Connection
-from sqlmodel import Field, SQLModel, create_engine
 
 import effective.pgkeys  # noqa: F401  — registers the `Key` psycopg dumper
 from effective.engines.absurd import queue_table
@@ -36,47 +32,6 @@ from effective.ops import (
 )
 
 
-def to_sqlalchemy_url(dsn: str) -> str:
-    """``postgresql://`` (psql / absurd-sdk) -> ``postgresql+psycopg://`` (SQLAlchemy/psycopg3)."""
-    if dsn.startswith("postgresql://"):
-        return "postgresql+psycopg://" + dsn[len("postgresql://") :]
-    return dsn
-
-
-class LedgerEntry(SQLModel, table=True):
-    __tablename__ = "ledger"
-
-    seq: int | None = Field(
-        default=None, sa_column=Column(BigInteger, primary_key=True, autoincrement=True)
-    )
-    event_id: str = Field(index=True, unique=True)
-    kind: str
-    workflow_run_id: str | None = Field(default=None, index=True)
-    payload: dict[str, Any] = Field(sa_column=Column(JSONB, nullable=False))
-    recorded_at: datetime | None = Field(
-        default=None,
-        sa_column=Column(DateTime(timezone=True), server_default=text("now()"), nullable=False),
-    )
-    # A counterfactual (D) lineage is fenced off, not separated: every row of a hypothetical run
-    # carries this flag (denormalized from the `forked` genesis, `effective.counterfactual`), so
-    # the canonical audit view filters with one predicate — `WHERE NOT hypothetical` — and no join
-    # (fork-note §4 / §10, the column over derive-by-join). The default projection is
-    # canonical-only; a counterfactual view opts *in*. The flag is itself append-only (the
-    # UPDATE/DELETE trigger covers hypothetical rows too), so a fork cannot be laundered into the
-    # record by flipping it.
-    hypothetical: bool = Field(
-        default=False,
-        sa_column=Column(Boolean, nullable=False, server_default=text("false")),
-    )
-    # WHO wrote the row (`effective.ops.Writer`). Both nullable, and the nullability is the
-    # contract rather than a migration convenience: a direct writer append (a fork's genesis or
-    # seal, which bypass `ctx.step`) genuinely has no placement, and every row written before
-    # these columns existed has none either. The collision check reads unknown as ALLOW, so
-    # neither becomes a landmine.
-    writer_task: str | None = Field(default=None)
-    writer_placement: str | None = Field(default=None)
-
-
 class PostgresLedger:
     """Append-only writer over the ``ledger`` table. Satisfies the handler's
     ``LedgerWriter`` protocol (a single ``append(row)`` method).
@@ -84,14 +39,25 @@ class PostgresLedger:
     ``hypothetical`` marks the whole lineage: a counterfactual (D) run constructs its writer with
     ``hypothetical=True`` and every row it appends is fenced off from the canonical view. It is a
     property of the *writer*, not the row, because a fork is a whole sibling lineage — the flag is
-    set once at construction and denormalized to each append (fork-note §4)."""
+    set once at construction and denormalized to each append (fork-note §4).
+
+    The writer holds one connection, opened on first use and again after the server drops it.
+    A gather's branches append from threads of their own, so each append's transaction holds the
+    writer's lock: two transactions cannot interleave on one connection."""
 
     def __init__(
         self, dsn: str, workflow_run_id: str | None = None, *, hypothetical: bool = False
     ) -> None:
-        self._engine = create_engine(to_sqlalchemy_url(dsn))
+        self.dsn = dsn
         self.workflow_run_id = workflow_run_id
         self.hypothetical = hypothetical
+        self._conn: psycopg.Connection[Any] | None = None
+        self._lock = threading.Lock()
+
+    def _connection(self) -> psycopg.Connection[Any]:
+        if self._conn is None or self._conn.closed or self._conn.broken:
+            self._conn = psycopg.connect(self.dsn, autocommit=True)
+        return self._conn
 
     def append(
         self, row: LedgerRow, *, writer: Writer | None = None, fence: LedgerFence | None = None
@@ -106,37 +72,29 @@ class PostgresLedger:
         the task waits, and the claim sweep, which takes expired runs `FOR UPDATE SKIP LOCKED`,
         passes over the run until a later sweep. The row lands before the run fails, or not at
         all."""
-        table = LedgerEntry.__table__  # ty: ignore[unresolved-attribute]
-        stmt = (
-            pg_insert(table)
-            .values(
-                event_id=row.event_id,
-                kind=row.kind,
-                workflow_run_id=self.workflow_run_id,
-                payload=to_jsonable_python(row),
-                hypothetical=self.hypothetical,
-                writer_task=None if writer is None else writer.task,
-                writer_placement=None if writer is None else writer.placement.stored(),
-            )
-            .on_conflict_do_nothing(index_elements=["event_id"])
-            .returning(table.c.event_id)
-        )
+        task = None if writer is None else writer.task
+        placement = None if writer is None else writer.placement.stored()
         # One transaction, so the read-back cannot see a different world than the insert lost to
         # — the same rule `SqliteApp.spawn` states for its lock, spelled in the idiom this engine
         # has. A concurrent inserter blocks on the unique index until it commits, and the SELECT
         # then reads the committed winner.
-        with self._engine.begin() as conn:
-            _hold_the_claim(conn, fence)
-            if conn.execute(stmt).first() is not None:
-                return to_jsonable_python(row)
-            held = conn.execute(
-                select(
-                    table.c.writer_task,
-                    table.c.writer_placement,
-                    table.c.payload,
-                    table.c.hypothetical,
-                ).where(table.c.event_id == str(row.event_id.stored()))
-            ).first()
+        with self._lock:
+            conn = self._connection()
+            with conn.transaction():
+                _hold_the_claim(conn, fence)
+                inserted = conn.execute(
+                    t"INSERT INTO ledger (event_id, kind, workflow_run_id, payload, hypothetical, "
+                    t"writer_task, writer_placement) VALUES ({row.event_id}, {row.kind}, "
+                    t"{self.workflow_run_id}, {Jsonb(to_jsonable_python(row))}, "
+                    t"{self.hypothetical}, {task}, {placement}) "
+                    t"ON CONFLICT (event_id) DO NOTHING RETURNING event_id"
+                ).fetchone()
+                if inserted is not None:
+                    return to_jsonable_python(row)
+                held = conn.execute(
+                    t"SELECT writer_task, writer_placement, payload, hypothetical FROM ledger "
+                    t"WHERE event_id = {row.event_id.stored()}"
+                ).fetchone()
         refuse_placed_writer_collision(
             row.event_id, writer, None if held is None else (held[0], held[1])
         )
@@ -147,18 +105,21 @@ class PostgresLedger:
     def read(self, event_id: Key) -> dict[str, Any] | None:
         """The payload on record under `event_id` in this writer's lineage: a canonical reader
         reads no hypothetical row, and a hypothetical one no canonical row."""
-        table = LedgerEntry.__table__  # ty: ignore[unresolved-attribute]
-        with self._engine.begin() as conn:
-            held = conn.execute(
-                select(table.c.payload).where(
-                    table.c.event_id == str(event_id.stored()),
-                    table.c.hypothetical == self.hypothetical,
+        with self._lock:
+            held = (
+                self._connection()
+                .execute(
+                    t"SELECT payload FROM ledger WHERE event_id = {event_id.stored()} "
+                    t"AND hypothetical = {self.hypothetical}"
                 )
-            ).first()
+                .fetchone()
+            )
         return None if held is None else dict(held[0])
 
     def close(self) -> None:
-        self._engine.dispose()
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
 
 
 class UnfencedRun(LookupError):
@@ -173,30 +134,20 @@ class UnfencedRun(LookupError):
         return f"no run {self.run_id} in queue {self.queue} to fence an append by"
 
 
-def _hold_the_claim(conn: Connection, fence: LedgerFence | None) -> None:
+def _hold_the_claim(conn: psycopg.Connection[Any], fence: LedgerFence | None) -> None:
     """Share-lock the fence's run and task rows in `conn`'s transaction, and raise as Absurd's
     checkpoint write does when the run failed or the task was cancelled."""
     match fence:
         case None:
             return
         case RunFence(queue=queue, run_id=run_id):
-            runs = table(
-                queue_table("r", queue),
-                column("run_id"),
-                column("task_id"),
-                column("state"),
-                schema="absurd",
-            )
-            tasks = table(
-                queue_table("t", queue), column("task_id"), column("state"), schema="absurd"
-            )
+            runs, tasks = queue_table("r", queue), queue_table("t", queue)
             held = conn.execute(
-                select(runs.c.state, tasks.c.state)
-                .join_from(runs, tasks, runs.c.task_id == tasks.c.task_id)
-                .where(runs.c.run_id == run_id)
-                .with_for_update(read=True)
-            ).first()
-            match None if held is None else tuple(held):
+                t"SELECT r.state, t.state FROM absurd.{runs:i} r "
+                t"JOIN absurd.{tasks:i} t ON r.task_id = t.task_id "
+                t"WHERE r.run_id = {run_id} FOR SHARE"
+            ).fetchone()
+            match held:
                 case None:
                     raise UnfencedRun(queue, run_id)
                 case (_, "cancelled"):

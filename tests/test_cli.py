@@ -7,7 +7,15 @@ from typing import Any, Literal, Self
 import pytest
 from pydantic import BaseModel, Field, model_validator
 
-from effective.cli import FlagCollision, command, configured
+from effective.cli import (
+    CommandCollision,
+    Entry,
+    FlagCollision,
+    NotACommandName,
+    command,
+    configured,
+    group,
+)
 from effective.command import Refusal, Report, run
 from effective.config.combinator import (
     FLOAT,
@@ -359,3 +367,108 @@ def test_a_value_or_flag_the_command_refuses_is_named(argv, names):
     assert isinstance(refused.text, Template)
     assert names in markdown(refused.text)
     assert "--:" not in markdown(refused.text)
+
+
+def said(name: str, heard: list[str] | None = None):
+    """A command that returns its name and the arguments it was given, noting each call in
+    `heard`."""
+
+    def reply(argv):
+        if heard is not None:
+            heard.append(name)
+        return Report(t"{name} {' '.join(argv)}")
+
+    return reply
+
+
+HEARD: list[str] = []
+FIRM_CLI = group(
+    "firm",
+    case=Entry("settle a case", said("case", HEARD)),
+    run=Entry(
+        "work with runs",
+        group(
+            "firm run",
+            list=Entry("list runs", said("list", HEARD)),
+            show=Entry("show a run", said("show", HEARD)),
+        ),
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("argv", "reached"),
+    [
+        (["case", "sla-cap"], "case sla-cap"),
+        (["run", "list", "--state", "parked"], "list --state parked"),
+        (["run", "show", "019a"], "show 019a"),
+        (["run", "show", "--help"], "show --help"),
+    ],
+)
+def test_a_group_hands_the_rest_of_the_line_to_the_command_it_names(argv, reached):
+    reply = FIRM_CLI(argv)
+    assert isinstance(reply, Report)
+    assert isinstance(reply.text, Template)
+    assert markdown(reply.text) == reached
+
+
+@pytest.mark.parametrize(
+    ("argv", "listed"),
+    [
+        ([], {"case": "settle a case", "run": "work with runs"}),
+        (["--help"], {"case": "settle a case", "run": "work with runs"}),
+        (["-h"], {"case": "settle a case", "run": "work with runs"}),
+        (["run"], {"list": "list runs", "show": "show a run"}),
+        (["run", "--help"], {"list": "list runs", "show": "show a run"}),
+    ],
+)
+def test_a_group_with_no_command_lists_its_own_commands_and_runs_none(argv, listed):
+    HEARD.clear()
+    reply = FIRM_CLI(argv)
+    assert isinstance(reply, Report)
+    assert isinstance(reply.text, Template)
+    rows = [line.split("|")[1:3] for line in markdown(reply.text).splitlines() if "`" in line]
+    assert {word.strip().strip("`"): help.strip() for word, help in rows} == listed
+    assert HEARD == []
+
+
+@pytest.mark.parametrize("argv", [["runs"], ["run", "lst"], ["--state"]])
+def test_a_group_refuses_a_command_it_lacks(argv):
+    assert isinstance(FIRM_CLI(argv), Refusal)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("run", "runs"),  # an `s` added
+        ("box", "boxes"),  # an `es` added
+        ("list", "lost"),  # one letter changed
+        ("show", "shwo"),  # two letters swapped
+        ("park", "par"),  # one letter dropped
+    ],
+)
+def test_a_group_refuses_two_commands_a_typo_apart(first, second):
+    entries = {first: Entry("one", said(first)), second: Entry("other", said(second))}
+    with pytest.raises(CommandCollision) as refused:
+        group("firm", **entries)
+    assert refused.value.pairs == (tuple(sorted((first, second))),)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [("run", "root"), ("show", "set"), ("tape", "graph")]
+)
+def test_a_group_takes_commands_more_than_a_typo_apart(first, second):
+    group("firm", **{first: Entry("one", said(first)), second: Entry("other", said(second))})
+
+
+@pytest.mark.parametrize("word", ["--help", "-h", "Run", "run_list"])
+def test_a_group_refuses_a_command_name_that_is_not_a_lower_case_word(word):
+    with pytest.raises(NotACommandName):
+        group("firm", **{word: Entry("a command", said(word))})
+
+
+def test_a_group_takes_its_own_parameter_name_as_a_command_name():
+    named = group("firm", name=Entry("name a case", said("name")))(["name", "sla-cap"])
+    assert isinstance(named, Report)
+    assert isinstance(named.text, Template)
+    assert markdown(named.text) == "name sla-cap"

@@ -25,7 +25,7 @@ from effective.skills import SkillRegistry
 from examples.coder.machine import Pins, coder
 from examples.coder.tools import serving
 
-pytestmark = pytest.mark.journey
+pytestmark = [pytest.mark.coding, pytest.mark.journey]
 
 SEED = {"mod.py": "def add(a, b):\n    return a - b\n"}
 SKILLS = ("style",)

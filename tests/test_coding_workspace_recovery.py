@@ -28,6 +28,8 @@ from effective.machine.trampoline import run_machine
 from effective.ops import StoreArtifact
 from effective.react import AssistantTurn, ToolRequest
 
+pytestmark = pytest.mark.coding
+
 SEED = {MODULE: BROKEN}
 HELPER = "helper.py"
 EXTRA = "extra.py"
