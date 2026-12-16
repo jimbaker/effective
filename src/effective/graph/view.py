@@ -70,7 +70,7 @@ arrives through its own parameter, in state `PARKED`, outside the recorded key s
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from itertools import pairwise
 from string.templatelib import Interpolation, Template
@@ -191,6 +191,18 @@ def format_cost(usd: float) -> str:
     One helper because every renderer of a cost spells it, and one spelling keeps them
     agreeing."""
     return f"${usd:.6f}" if 0 < usd < 0.001 else f"${usd:.4f}"
+
+
+def format_duration(ns: int) -> str:
+    """A measured duration in a unit chosen by its size, so a positive one never reads as zero:
+    nanoseconds under a microsecond, whole microseconds under a millisecond, milliseconds to a
+    tenth under ten, and whole milliseconds above. One helper for every renderer, as
+    `format_cost` is."""
+    if ns < 1_000:
+        return f"{ns}ns"
+    if ns < 1_000_000:
+        return f"{ns / 1e3:.0f}µs"
+    return f"{ns / 1e6:.1f}ms" if ns < 10_000_000 else f"{ns / 1e6:.0f}ms"
 
 
 def kind_of(key: str) -> str:
@@ -613,8 +625,8 @@ def regroup(
     | `order`                        | minimum                                               |
     | `occurrence`, `path`, `frames` | recomputed from the folded key                        |
     | `kind`                         | the first node's                                      |
-    | an edge                        | one per folded `(src, dst)` pair, its count the       |
-    |                                | number of input edges that map onto it                |
+    | an edge                        | one per folded `(src, dst)` pair, its count the sum   |
+    |                                | of the counts of the input edges that map onto it     |
     """
     folded = {node.key: position(node.key) for node in graph.nodes}
     executions: Counter[str] = Counter()
@@ -666,11 +678,12 @@ def regroup(
                 duration_ns=duration.get(name),
                 members=tuple(members[name]),
             )
-    edge_counts = Counter(
-        (folded[edge.src], folded[edge.dst])
-        for edge in graph.edges
-        if edge.src in folded and edge.dst in folded
-    )
+    # Summed by `count`, so a graph already folded (several runs' graphs, regrouped by key)
+    # keeps what each of its edges stood for.
+    edge_counts: Counter[tuple[str, str]] = Counter()
+    for edge in graph.edges:
+        if edge.src in folded and edge.dst in folded:
+            edge_counts[folded[edge.src], folded[edge.dst]] += edge.count
     edges = tuple(Edge(src, dst, count) for (src, dst), count in edge_counts.items())
     return RunGraph(
         run_id=graph.run_id,
@@ -678,7 +691,36 @@ def regroup(
         edges=edges,
         cyclic=has_cycle(seen, edges),
         dropped=dropped,
+        hidden=graph.hidden,  # a filter's left-out nodes, whose keys the fold leaves as they were
         unclaimed=unclaimed,
+    )
+
+
+def phased(graph: RunGraph, of: Callable[[str], str]) -> RunGraph:
+    """A run's graph in its phases, the stages a person names: each op under the phase `of` names
+    for its key, the ledger reads hidden and the edges through them contracted.
+
+    | in the result            | is                                                             |
+    |--------------------------|----------------------------------------------------------------|
+    | a node                   | one phase, of kind `phase`, since it holds ops of every kind   |
+    | its `members`            | the steps, waits, and rows it ran, their cost and time summed  |
+    | its `count`              | 1: the run reached the phase, however many ops it ran there    |
+    | an edge                  | the run went from one phase to the other, counted once         |
+
+    `of` is asked about every key left to draw, the engine's own among them: `governed`, which a
+    run under a policy records first, and on Postgres the `$awaitEvent:` record of an await once
+    it is answered.
+
+    An edge between two ops of one phase is left to the order of its members. Drawn over several
+    runs, where counts sum, a phase's count is how many of them reached it."""
+    grouped = regroup(restrict(graph, lambda node: node.kind != "read"), of, dropped=())
+    nodes = tuple(replace(node, kind="phase", count=1) for node in grouped.nodes)
+    edges = tuple(replace(edge, count=1) for edge in grouped.edges if edge.src != edge.dst)
+    return replace(
+        grouped,
+        nodes=nodes,
+        edges=edges,
+        cyclic=has_cycle((node.key for node in nodes), edges),
     )
 
 
@@ -894,7 +936,9 @@ def restrict(graph: RunGraph, where: Callable[[Node], bool]) -> RunGraph:
         edges=edges,
         cyclic=has_cycle(kept, edges),
         dropped=graph.dropped,
-        hidden=tuple(node.key for node in graph.nodes if node.key not in kept),
+        hidden=tuple(
+            dict.fromkeys((*graph.hidden, *(n.key for n in graph.nodes if n.key not in kept)))
+        ),
         unclaimed=graph.unclaimed,  # selection chooses rows; it consults no map of its own
     )
 
@@ -1071,7 +1115,7 @@ def to_mermaid(
         if node.cost is not None:
             badge.append(format_cost(node.cost))
         if node.duration_ns is not None:
-            badge.append(f"{node.duration_ns / 1e6:.0f}ms")
+            badge.append(format_duration(node.duration_ns))
         if badge:
             text = f"{text}<br/>{' · '.join(badge)}"
         drawn[node.key] = f'  {ids[node.key]}{open_}"{text}"{close}'
@@ -1308,7 +1352,7 @@ def _badge(node: Node) -> str:
     if node.cost is not None:
         parts.append(format_cost(node.cost))
     if node.duration_ns is not None:
-        parts.append(f"{node.duration_ns / 1e6:.0f}ms")
+        parts.append(format_duration(node.duration_ns))
     if node.state != COMMITTED:
         parts.append(node.state)
     return f"  ({' · '.join(parts)})" if parts else ""
@@ -1404,6 +1448,7 @@ __all__ = [
     "kind_of",
     "ledger_collisions",
     "levels_of",
+    "phased",
     "project",
     "regroup",
     "restrict",

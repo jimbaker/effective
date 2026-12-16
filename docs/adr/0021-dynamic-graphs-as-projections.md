@@ -124,7 +124,7 @@ Each of these is enforced or pinned.
 | an answer from another run | a child answers on the done event the handler names from the spawn's task and placement (`spawn-done:{task},{occurrence};{placement}`), so a parent is answered only by the child it spawned |
 | orphaned children | a detached spawn (no `join_fork`) is a feature, and nothing reaps it: a child parked on `Ask()` forever is a task nobody waits for, visible only in the ledger. Collecting hypothetical lineages is open |
 | a child that answers and then dies | the parent completes and looks green while the child retries in the background; assert that children reach a terminal state, as well as that they answered |
-| a child that fails | a parent hears how its child ended, in the kind it ended in ([`docs/effective-101.md`](../effective-101.md) §4.11): a value, a refusal, or `Failed`. Uncaught, `ChildFailed` fails the parent once and climbs; a parent that catches it supervises. A worker that dies on a child's last attempt answers nobody, a strict xfail on both engines ([`tests/test_attempts.py`](../../tests/test_attempts.py)) |
+| a child that fails | a parent hears how its child ended, in the kind it ended in ([`docs/effective-101.md`](../effective-101.md) §4.4): a value, a refusal, or `Failed`. Uncaught, `ChildFailed` fails the parent once and climbs; a parent that catches it supervises. A worker that dies on a child's last attempt answers nobody, a strict xfail on both engines ([`tests/test_attempts.py`](../../tests/test_attempts.py)) |
 
 ## 4. Two edge kinds, and the decision rule
 
@@ -293,7 +293,7 @@ end**: a view is a fold over the ledger, never a second place the state lives ([
 | **n8n** | a canvas (JSON) | limited (loops via nodes) | no | show the graph before it runs, and let a non-programmer edit it |
 | **Airflow** | a DAG file evaluated by the scheduler | dynamic task mapping, bounded | re-run tasks | schedule-first ergonomics; a mature operational UI |
 | **LangGraph** | a declared graph object | conditional edges | checkpointer | draw the state machine you declared |
-| **Temporal** | code | full | replay-based | maturity, many languages, an operational estate |
+| **Temporal** | code | full | replay-based | maturity, many languages, a mature operations story |
 | **Effective** | code; the graph is the trace | full | replay-based | ops as data, typed channels, counterfactual forks, keys as a source map |
 
 Effective cannot draw the graph before it runs: there is no static shape, only the shapes a

@@ -1,0 +1,8 @@
+# Deep research in Kestrel, a fictional web: no key, network, or spend. Its runs are kept in
+# `.kestrel`, and the same two people operate it.
+world: kestrel
+dir: .kestrel
+operating:
+  people:
+    - {name: researcher, roles: [operator]}
+    - {name: auditor, roles: [auditor]}

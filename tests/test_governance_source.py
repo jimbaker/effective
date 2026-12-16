@@ -20,15 +20,15 @@ from effective.handlers.durable import DurableHandler
 from effective.interpreters.tools import make_tool_runner, spawn_tool
 from effective.keys import Name, compose_key
 from effective.ops import DONE_EVENT_PARAM, GOVERNANCE_PARAM, LedgerRow
-from effective.permission import Governance, MandateConfig, PositiveConfig
+from effective.permission import ApprovalPolicy, Governance, PositiveConfig
 from effective.spawning import spawn_child
 
-WRITE_OFF = MandateConfig(
+WRITE_OFF = ApprovalPolicy(
     policy="approve-write-off",
     row="write-off",
     prompt="approve this write-off?",
     measure="amount",
-    rulers={"controller": 1000},
+    approvers={"controller": 1000},
     terms=("amount",),
 )
 OFFICE = Governance(gate="office", policies=(WRITE_OFF,))
@@ -149,6 +149,6 @@ def test_a_successor_keeps_what_the_store_holds_of_its_predecessor(
     in_process.register(chain, program, _spawning(in_process), Fault(), (), governance=governance)
     in_process.run_until_result(in_process.spawn(chain, run, params=spawned))
     (_, successor) = in_process.enqueued(chain)[1]
-    pinned = {} if governance is None else {GOVERNANCE_PARAM: governance.model_dump(mode="json")}
+    pinned = {GOVERNANCE_PARAM: None if governance is None else governance.model_dump(mode="json")}
     held = {k: successor[k] for k in (GOVERNANCE_PARAM, DONE_EVENT_PARAM) if k in successor}
     assert held == {**pinned, **spawned}

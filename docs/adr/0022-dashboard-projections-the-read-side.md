@@ -5,8 +5,8 @@
   `project`, `restrict`, `to_mermaid`, `to_text`), the park reader (`effective.parked`), the
   layout seam (`effective.graphlayout`, elkjs sandboxed), the span join
   (`telemetry.measurements`, `telemetry.sidecar_measurements`), and a local page that shows the
-  parked fleet, draws one run and answers its park (`effective.dashboard`, hosted by
-  [`examples/dashboard_demo.py`](../../examples/dashboard_demo.py)). Not built: a live feed, the fleet and counterfactual views, the
+  parked fleet and draws one run (`effective.dashboard`). An await is answered from the operating
+  pages and commands ([operating a workflow](../operating.md)). Not built: a live feed, the fleet and counterfactual views, the
   authority classifier (§12b), and a fold index (§9c).
 - **Relates to:** [ADR-0021](0021-dynamic-graphs-as-projections.md) (the graph is a projection; this is its read side), [ADR-0010](0010-card-ir-view-axis.md) (the
   `CardSpec` IR), [ADR-0011](0011-shiny-native-card-render-target.md) (`render_shiny`), [ADR-0008](0008-dynamic-workflows-as-ops-applicative-parallelism.md) (watching a run is telemetry, with no op),
@@ -208,8 +208,9 @@ The projector reads only substrate records, so it lives in `effective`, beside `
 1. **Run view first.** Fleet and counterfactual are aggregations over it.
 2. **A layout derived from the record.** The projector emits Mermaid text, and the drawn view is an
    SVG laid out by an engine (§11.6).
-3. **The dashboard supports interaction.** The target is concrete: a run parked on an await is
-   answered from the view by an event, the same authority rule every board follows. A promoted fork
+3. **An operator answers where the approval is checked.** A run parked on an await is answered by an
+   event, which the operating pages and commands send: they name the decision's approver and the
+   effect it binds, which a form of free JSON does not. A promoted fork
    parked on `fork.Ask` is the motivating case.
 4. **A live feed for an interactive surface** (§6).
 
@@ -309,9 +310,8 @@ Two facts shape the interaction target.
    checkpoint reader therefore cannot produce the node a user would click; §10a is how the view
    gets it.
 2. **Emitting an answer does not resume the run.** Something has to drain the queue in a process
-   that holds the task registry. The dashboard answers and then drives the task in the same request
-   (`parked.answer`, then `SqliteApp.run_until_result`), off the event-loop thread, because a
-   `DurableHandler` runs a concurrent `gather` through `asyncio.run`.
+   that holds the task registry. A command leaves that to `worker start`, and the operating
+   pages start a worker after each act (`serving.server`).
 
 The checkpoint readers' default `exclude=ENGINE_INTERNAL` suits the seed reader a fork uses
 (nothing replays an await through `ctx.step`, so a seeded one would never be consumed) and is wrong
@@ -334,8 +334,7 @@ delivered `$awaitEvent:` row that SQLite never writes), so it stays out of the c
 
 ### 11.0 The park path
 
-Park reader, pending-node bridge, a minimal local page that draws the run and posts an answer with
-a drain: `effective.parked`, `from_keys(pending=…)`, `effective.dashboard`.
+Park reader, pending-node bridge, and a minimal local page that draws the run: `effective.parked`, `from_keys(pending=…)`, `effective.dashboard`.
 
 ### 11.1 to 11.5
 
@@ -345,8 +344,8 @@ a drain: `effective.parked`, `from_keys(pending=…)`, `effective.dashboard`.
 3. **Node states.** Two of four have producers (§4).
 4. **The telemetry mapping.** Built (§4a). It needed no seam change: once `traced` read
    `layers.current_placement()`, the work was a fold.
-5. **The interaction target**, answering a park from the view. Built on the local page and in the
-   terminal view (`src/tui/`), both through `parked.answer`.
+5. **The interaction target**, answering a park from a page. Built on the operating pages
+   (`effective.operating_api`); the local page and the terminal view (`src/tui/`) only read.
 
 ### 11.6 Layout
 
@@ -388,9 +387,9 @@ exploration can enrich it without relocating it.
 | 1 | the pending node's key | **`event;{wake_event}`** (`parked.pending_key`) | it is `op_key(AwaitEvent)`'s own spelling, so nothing new enters the grammar; `event` is an arm tag, so an author `Step` cannot forge it; engine-neutral. `$awaitEvent:{wake_event}` is one engine's row, written only after delivery, and filtered by `ENGINE_INTERNAL` |
 | 2 | `ParkedTask.state` vocabulary | **normalized** to `graphview.PARKED` | a field whose meaning depends on which engine answered cannot enter conformance |
 | 3 | where the dashboard code lives | **`effective`** | it reads only substrate records (§7) |
-| 4 | the page's shape | **one local FastAPI app, one process, SQLite** | `SqliteApp` holds engine, registry and connection together, so a click drains in-process. An injected-drain seam would be a parameter with one legal argument |
+| 4 | the page's shape | **one local FastAPI app, one process, SQLite** | it reads the engine it is given and registers no task |
 | 5 | fork placement | **`effective.fork`**, with `effective.sandbox`; `SPAWN_TOOL` and `SpawnResult` in `effective.domain` beside the `CallTool` they type | the view and the fork read the same runs |
-| 6 | the answer-to-resume gap | **none: one process emits and drains** | §12a |
+| 6 | the answer-to-resume gap | **a worker the server starts after each act** | §12a |
 | 7 | park-kind classification | **shape decided, not built** | §12b |
 | 8 | `parked_since` on SQLite | **`None`** | the engine records no park timestamp, and a column is engine schema for a field no consumer has asked for |
 | 9 | the `KINDS` vocabulary | **`event;` and `$awaitEvent:` both map to `await`** | one shape, one word, and the word matches the domain; mapping both keeps an `exclude=()` view from drawing a delivered await as a rectangle |
@@ -400,8 +399,7 @@ exploration can enrich it without relocating it.
 
 ### 12a. Latency on the local page
 
-Disposition 4 leaves no answer-to-resume gap: emit-then-drain in one process resumes the run in the
-request that answered it, and with no polling a page load is the refresh. Whatever feels dead on an interactive surface is the live
+With no polling, a page load is the refresh. Whatever feels dead on an interactive surface is the live
 feed's specification. The instrument invariant: the page renders the run's actual current
 position on every load, never a cached one.
 
@@ -409,7 +407,7 @@ position on every load, never a cached one.
 
 The park reader is unfiltered by design. A consumer that filters parks will need one question
 answered: *which authority namespace is this park in?* It is computed from
-`keys.RESERVED_AUTHORITY_TAGS`, the tags an author may not name an await (`approve`, `govern`,
+`keys.RESERVED_AUTHORITY_TAGS`, the tags an author may not name an await (`govern`,
 `budget-grant`, `fork`, `hyp` and the other grants). That reads an existing structural fact rather
 than adding a denylist. It does not answer what a park means, who may answer it, or what payload it
 takes.
@@ -422,8 +420,8 @@ No board narrows the parks it offers. A board narrowed by a prefix match that of
 What yields an op is substrate and lives in `effective`; what answers one is an interpreter in
 `effective.interpreters`; consumers import the substrate and never the reverse. The read side is
 substrate: `graphview`, `parked`, `graphlayout`, `dashboard` and `runview` read records and import
-no workflow. A host that supplies workflows is a consumer, which is why `effective.dashboard` ships
-no entry point and [`examples/dashboard_demo.py`](../../examples/dashboard_demo.py) is the host: the task registry is domain code.
+no workflow. A host that supplies workflows is a consumer, so the task registry is a system's, which it gives the operating
+commands (`operating.commands(register)`).
 `run_agent` yields ops, so it is substrate (`effective.react`), and `agent` is the bench and
 evaluation half.
 

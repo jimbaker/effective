@@ -18,6 +18,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 from pydantic_core import PydanticSerializationError, to_jsonable_python
 
+from effective.digest import _prepared, _refuse_iterators, _refuse_lossy
 from effective.domain import DomainOp
 from effective.keys import RESERVED_AUTHORITY_TAGS, Key, authored_key, frame_path
 from effective.keys.frame import ARM_TAGS, RECORD_TAGS, RecordFrame, leads_with_an_arm
@@ -28,6 +29,7 @@ from effective.keys.grammar import (
     KeySyntaxError,
     parse,
 )
+from effective.markdown import plain
 from effective.refusals import CompositionRefused as CompositionRefused
 from effective.refusals import Unretryable as Unretryable
 
@@ -50,7 +52,11 @@ class Named:
     Every run that names one fact reaches the receiver under one key, so a receiver that remembers
     keys performs the effect once across runs as well as across a crash's re-runs. The key names
     the fact and never a placement: an effect retried as a new attempt names its attempt. A fact
-    is an address, so one carrying an occurrence or opening with an op's arm is refused."""
+    is an address, so one carrying an occurrence or opening with an op's arm is refused.
+
+    The tool receives the key as text, the fact under `idempotency;`: a step named
+    `Named(compose_key(t"email:{Segment(invoice)}"))` hands it `idempotency;email:A1` for invoice
+    `A1`. A receiver stores and compares that text whole."""
 
     fact: Key
 
@@ -125,13 +131,17 @@ def refuse_a_naive_instant(instant: datetime, what: str) -> None:
 def refuse_an_unportable_value(value: Any, what: str) -> None:
     """Every string in `value`, keys included, has UTF-8 bytes and no NUL. Postgres's `jsonb`
     holds no other string where SQLite's JSON text holds both escaped, so a value that has one
-    would be stored by one engine and retried to failure by the other."""
+    would be stored by one engine and retried to failure by the other. An iterator is refused too:
+    this check would empty it, and an empty list would be stored."""
+    _refuse_iterators(value, what, "value")
     try:
-        jsonable = to_jsonable_python(value)
+        jsonable = to_jsonable_python(_prepared(value, _refuse_lossy))
     except UnicodeError as unencodable:
         raise CompositionRefused(f"{what} has a key with no UTF-8 bytes") from unencodable
     except PydanticSerializationError as unserializable:
         raise CompositionRefused(f"{what} is no JSON value: {unserializable}") from unserializable
+    except (ValueError, RecursionError) as refused:
+        raise CompositionRefused(plain(t"{what} holds {refused}")) from refused
     if (text := next(_unportable(jsonable), None)) is not None:
         raise CompositionRefused(
             f"{what} holds the string {text!a}, which has no UTF-8 bytes or holds a NUL, so no "
@@ -504,7 +514,8 @@ FEATURES_PARAM = "__recorded_features__"
 """The features a run records under (`cost.Feature`), fixed at spawn."""
 
 GOVERNANCE_PARAM = "__governed_by__"
-"""The gate a spawned child's ops pass (`permission.Governance`), pinned by its parent."""
+"""The gate a run's ops pass (`permission.Governance`, `None` for none): pinned by the parent that
+spawns it, else at its spawn by its registration (`permission.pinned_at_spawn`)."""
 
 ROOT_PARAM = "__root__"
 """The root scope a task was inserted under (`permission.RootScope`, `None` for none), stamped by
@@ -974,7 +985,7 @@ def awaits_an_absolute_name(op: WorkflowOp) -> bool:
 
 
 def refuse_respawn_in_branch(frame: str) -> Never:
-    """The one refusal both interpreters raise for a `Respawn` inside a gather branch.
+    """The one refusal both interpreters raise for a `Respawn` inside a gather or race branch.
 
     **Raised BEFORE the spawn commits.** A guard downstream of `ctx.step` would let the branch
     enqueue a real durable child and *then* fail, leaving an orphan running detached.
@@ -991,15 +1002,15 @@ def refuse_respawn_in_branch(frame: str) -> Never:
     **As the OUTER** (`respawn ∘ X`) it is unrestricted and contributes no frames: a generation is
     a fresh task with a fresh checkpoint store, so everything composes inside one, leaving every
     key exactly as it was without the generation (measured, `test_composition.py`).
-    **As the INNER** (`X ∘ respawn`) it is refused in a gather branch and legal everywhere else —
-    four of the seven combinator-holes take a `respawn` inside them, `scoped` among them (an
-    ordinary namespacing; the task ends and both interpreters agree via `Ended`)."""
+    **As the INNER** (`X ∘ respawn`) it is refused in a gather or race branch and legal everywhere
+    else, in a `scoped` body among others (an ordinary namespacing; the task ends and both
+    interpreters agree via `Ended`)."""
     raise CompositionRefused(
-        f"respawn cannot run inside the gather branch {frame!r}: a generation boundary ends the "
+        f"respawn cannot run inside the branch {frame!r}: a generation boundary ends the "
         "whole TASK, so a branch that respawns would end its siblings' task too — silently "
         "duplicating or skipping their work depending on branch order, and on the concurrent "
-        "path killing the worker outright. respawn is the OUTER loop: put the gather inside a "
-        "generation, not a generation inside a branch."
+        "path killing the worker outright. respawn is the OUTER loop: put the gather or "
+        "race inside a generation, not a generation inside a branch."
     )
 
 
@@ -1027,9 +1038,9 @@ I/O; this is in-process control state, like a frame's `FramePosition`).
 
 So every walk enters `chain_held` at its run:
 
-| at the run's | the chain state               | so that                                  |
-|--------------|-------------------------------|------------------------------------------|
-| entry        | no chain                      | replay starts from the same zero         |
+| at the run's | the chain state               | so that                                   |
+|--------------|-------------------------------|-------------------------------------------|
+| entry        | no chain                      | replay starts from the same zero          |
 | exit         | the caller's, as it was found | task B reads none of what task A left set |
 """
 
@@ -1061,8 +1072,8 @@ def current_generation() -> int:
     """Which generation of a `respawn` chain is asking — `0` outside a chain.
 
     The read side of `CHAIN_GENERATION`, and it lives here rather than in any one caller because
-    it now has four answerers across three modules: `descend`'s two grant answerers
-    (`combinators`), `govern`'s gate, and `permission`'s human tier. Those are the substrate's
+    it has three answerers across two modules: `descend`'s two grant answerers
+    (`combinators`) and `govern`'s gate. Those are the substrate's
     authority namespaces, and the coordinate only separates generations if every one of them
     applies it — a namespace that reads the ambient in its own way is a namespace that will read
     it differently.
@@ -1127,13 +1138,11 @@ def refuse_nested_respawn(task: str) -> Never:
     there is a second task to own a second lifecycle, and it works today (measured: three
     generations, each its own task, the answer produced in the last).
 
-    **JOINING one does not work, and the message says so.** The handle a spawner holds
-    completes at generation 0 with `{"next_generation": 1, "task_id": …}`; the chain's real
-    answer lands in a later task whose id nobody outside holds. So a parent awaiting that handle
-    wakes EARLY with a boundary marker instead of an answer: a silent wrong answer, where a hang
-    would at least be visible. A chain-done event would repair it; it is unbuilt, so a spawned
-    chain is followed by its `workflow_run_id` in the ledger rather than by the task id you
-    spawned.
+    **A parent joins one with `join_answer`.** The first generation's task completes with
+    `{"next_generation": 1, "task_id": …}`, a marker naming its successor, but a child spawned
+    with `spawn_child` and run through `run_child` passes its done event to each generation, and
+    the generation that returns `Done` answers it, so the parent hears the chain's final value
+    once (`tests/test_spawn_identity.py`).
 
     Transitive by construction: the flag lives on a `ContextVar` set around the step's body, so
     `respawn ∘ scoped ∘ respawn`, `∘ route ∘`, `∘ descend ∘` and `∘ hoisted ∘` all refuse for the
@@ -1142,14 +1151,12 @@ def refuse_nested_respawn(task: str) -> Never:
     raise CompositionRefused(
         f"respawn cannot nest inside another respawn: a generation boundary ends the whole TASK, "
         f"so the inner chain would end the outer chain's task and continue under its own "
-        f"identity — the outer chain's next generation resuming with the inner chain's carry, "
-        f"silently. One task has one lifecycle, so one chain owns it (this one declared "
+        f"identity: the outer chain's next generation would resume with the inner chain's "
+        f"carry, silently. One task has one lifecycle, so one chain owns it (this one declared "
         f"task={task!r}). If you want two loop axes, make ONE chain whose carry is a product and "
         f"let the step decide which axis advanced. If the inner loop needs a task boundary of "
-        f"its OWN, it needs its own TASK: spawn a child that runs its own chain. Note you "
-        f"cannot JOIN one yet: the spawned handle completes at generation 0 with a boundary "
-        f"marker, so follow the child by its `workflow_run_id` in the ledger (a chain-done "
-        f"event is unbuilt)."
+        f"its OWN, it needs its own TASK: spawn a child that runs its own chain with "
+        f"`spawn_child`, and `join_answer` it for the chain's final value."
     )
 
 
@@ -1168,9 +1175,10 @@ def refuse_respawn_under_a_rename(rename: str, task: str) -> Never:
     base's answers — the defect the rename exists to prevent) and mutates the world for real.
 
     A second, independent reason: a fork's contract is a **marginal** — a terminating answer the
-    parent joins on, with `sealed => valid marginal` as the invariant. A chain has no answer until
-    its last generation, and the chain-done event is unbuilt, so a forked chain
-    structurally cannot produce the one thing a fork exists to produce.
+    parent joins on, with `sealed => valid marginal` as the invariant. A chain answers only at
+    its last generation, and every generation after the first runs outside the fences, so a
+    forked chain's answer would not be a counterfactual's: it cannot produce the one thing a fork
+    exists to produce.
 
     **The asymmetry is the tell**, and it matches the other terminals: `respawn ∘ fork` is fine —
     a generation runs a counterfactual inside itself, every fence intact, the marginal computed
@@ -1319,8 +1327,8 @@ def event_name(name: str | Key, addressing: Addressing = Addressing.RELATIVE) ->
     ==========================================  ================================
 
     An await name has no arm of its own: it is delivered as written, by name, first-emit-wins
-    across the queue. So an author's await in the `approve` namespace would park beside the human
-    tier's parks and could consume an approval meant for that gate; the reserved namespaces are
+    across the queue. So an author's await in the `govern` namespace would park beside a
+    gate's parks and could consume an approval meant for that gate; the reserved namespaces are
     refused by name for that reason. The substrate's own parks pass a composed `Key`, which
     carries the `Scope` its `AuthorityTag` gave it, and `Key.parse` attaches none.
 
@@ -1337,7 +1345,7 @@ def event_name(name: str | Key, addressing: Addressing = Addressing.RELATIVE) ->
         case Key(scope=None) if set(name.structure().tags) & set(RESERVED_AUTHORITY_TAGS):
             raise ReservedEventName(name.stored(), parsed=True)
         # A substrate park leads with its authority tag, which no author key can carry, and
-        # may frame what it settles (`approve;step;tool:x`, `fork:r2;review:m1`).
+        # may frame what it settles (`govern:g,r1;step;tool:x`, `fork:r2;review:m1`).
         case Key() if addressing is Addressing.RELATIVE and _framed(name):
             raise FramedEventName(name.stored())
         # The walk counts the asks of an unnumbered name and places a numbered one as written,

@@ -9,9 +9,11 @@ from uuid import uuid4, uuid7
 import pytest
 from _durable import DSN
 from _jsonb import AS_JSONB, AWKWARD
+from _office import office_store
 from pydantic import BaseModel
 
-from effective.api import await_event, call_tool, sleep_until
+from effective import operating
+from effective.api import append_ledger, await_event, call_tool, sleep_until
 from effective.cancel import OpCancelled
 from effective.cost import MeteredInterpreter, Usage
 from effective.domain import SPAWN_TOOL
@@ -21,6 +23,7 @@ from effective.engines import (
     NoDriver,
     TaskState,
     failure_record,
+    ledger,
     open,
     read_failure,
 )
@@ -30,7 +33,7 @@ from effective.engines.sqlite import SqliteApp
 from effective.handlers.durable import DurableHandler
 from effective.interpreters.tools import make_tool_runner, spawn_tool
 from effective.keys import Key, Name, Run, Subject, compose_key
-from effective.ops import DONE_EVENT_PARAM, Unretryable
+from effective.ops import DONE_EVENT_PARAM, LedgerRow, Unretryable
 from effective.spawning import join_answer, spawn_child
 
 
@@ -471,7 +474,8 @@ def test_a_store_holding_a_task_per_name_under_one_key_returns_each_its_own():
     assert store.spawn("a", {}, idempotency_key="k") == first
     assert store.spawn("b", {}, idempotency_key="k") == second
     [plan] = store.conn.execute(
-        "EXPLAIN QUERY PLAN SELECT task_id FROM tasks WHERE idempotency_key = 'k'"
+        "EXPLAIN QUERY PLAN SELECT task_id FROM tasks "
+        "WHERE queue = 'default' AND idempotency_key = 'k'"
     ).fetchall()
     assert "USING INDEX" in plan[3]
     store.close()
@@ -592,3 +596,34 @@ def test_a_claim_holds_its_task_for_120_seconds_on_either_engine(engine):
 
     assert snapshot is not None
     assert all(110 < left <= 120 for left in snapshot.result), snapshot
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def office(request, tmp_path):
+    with office_store(request.param, tmp_path) as opened:
+        yield opened
+
+
+def test_a_task_writes_its_run_s_ledger_through_the_writer_its_engine_opens(office):
+    engine, url, queue = office
+    run_id = f"r-{uuid4().hex[:8]}"
+    opened = []
+
+    @engine.register_task("noted")
+    def noted(params, ctx):
+        with ledger(engine, run_id) as writer:
+            opened.append(writer)
+            return DurableHandler(ctx, NoDomain(), ledger=writer).run(
+                lambda: append_ledger(LedgerRow(event_id=compose_key(t"note:{Subject(run_id)}")))
+            )
+
+    engine.spawn("noted", {})
+    while engine.work_batch():
+        pass
+    (row,) = operating.ledger_rows(url, run_id, queue=queue)
+    assert row.row["event_id"] == f"note:{run_id}"
+    match engine:
+        case AbsurdEngine():
+            assert all(writer._conn is None or writer._conn.closed for writer in opened)
+        case _:
+            assert {writer.conn for writer in opened} == {engine.conn}

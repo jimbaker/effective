@@ -1,6 +1,6 @@
-"""Mandates: who may approve a credit or a refund, up to how much, and which refunds a delegation
-lets through unasked. The policies are read on rows and rulings built here, on rulers other than
-the paper's; the spine test parks a credit behind the gate and approves it."""
+"""Approval policies: who may approve a credit or a refund, up to how much, and which refunds a
+delegation lets through unasked. The policies are read on rows and decisions built here, on
+approvers other than the paper's; the spine test parks a credit behind the gate and approves it."""
 
 import json
 from collections.abc import Callable
@@ -12,7 +12,7 @@ from _paper import ENTITLED, OUTAGE, PAPER
 
 from effective.api import Effect, claim_ledger
 from effective.engines.sqlite import SqliteApp, SqliteLedger
-from effective.govern import Ask, GateState, Park, Proceed, Refuse, govern
+from effective.govern import ApprovalRequest, GateState, Park, Proceed, Refuse, govern
 from effective.handlers.base import effect_digest
 from effective.handlers.durable import DurableHandler
 from effective.keys import Segment, Subject, compose_key
@@ -20,27 +20,27 @@ from effective.ledgerread import sqlite_payloads
 from effective.ops import AppendLedgerRow, LedgerRow, ReadLedgerRow
 from effective.parked import answer
 from effective.permission import (
-    BEYOND_EVERY_MANDATE,
-    BEYOND_THE_RULERS,
+    BEYOND_EVERY_LIMIT,
+    BEYOND_THE_APPROVERS,
     NOT_APPROVED,
-    PROPOSERS_RULING,
-    UNNAMED_RULING,
+    PROPOSERS_DECISION,
+    UNNAMED_DECISION,
     announced,
     bindings,
-    ruled,
+    decided,
 )
 from examples.agentfirm.sla.authority import (
     APPROVE_CREDIT,
     APPROVE_REFUND,
-    credit_mandate,
+    credit_policy,
     positive,
-    refund_mandate,
+    refund_policy,
 )
 from examples.agentfirm.sla.claim import CREDIT, Claim, Credit, admitted, credit_of
 from examples.agentfirm.sla.delegation import DELEGATION, Delegation, drawn, issued
 
 AGENT, ALICE, CONTROLLER = "claims-agent", "alice", "controller"
-RULERS = {CONTROLLER: 250_000, ALICE: 2_500_000}
+APPROVERS = {CONTROLLER: 250_000, ALICE: 2_500_000}
 """A firm where the controller approves up to $2,500 and the owner up to $25,000."""
 REFUND, SALE, CARD = "refund", "PAY-ERIN-20", "card:erin"
 ON = date(2026, 9, 1)
@@ -62,15 +62,19 @@ def credit(amount: int) -> AppendLedgerRow:
     )
 
 
-def answered(policy: str, decision: str | None, ruler: str | None) -> GateState:
+def answered(policy: str, decision: str | None, approver: str | None) -> GateState:
     answers = {} if decision is None else {policy: ({"decision": decision},)}
-    rulers = {} if decision is None else {policy: (None if ruler is None else Segment(ruler),)}
-    return GateState(run_id="r", gate="firm", op_key="credit", answers=answers, rulers=rulers)
+    approvers = (
+        {} if decision is None else {policy: (None if approver is None else Segment(approver),)}
+    )
+    return GateState(
+        run_id="r", gate="firm", op_key="credit", answers=answers, approvers=approvers
+    )
 
 
 def because(verdict: Any) -> str | None:
     match verdict:
-        case Park(asks=(Ask(detail=detail),)):
+        case Park(requests=(ApprovalRequest(detail=detail),)):
             return detail.get("because")
         case Refuse(refusals=(refusal,)):
             return refusal.reason
@@ -78,57 +82,67 @@ def because(verdict: Any) -> str | None:
             return None
 
 
-CREDIT_RULINGS = {
+CREDIT_DECISIONS = {
     "unanswered": (1_200_000, None, None, Park, None),
     "a-cent-unanswered": (1, None, None, Park, None),
     "the-owner-approves": (1_200_000, "approve", ALICE, Proceed, None),
-    "the-owner-denies": (1_200_000, "deny", ALICE, Refuse, NOT_APPROVED),
+    "the-owner-rejects": (1_200_000, "reject", ALICE, Refuse, NOT_APPROVED),
     "the-controller-within-their-limit": (200_000, "approve", CONTROLLER, Proceed, None),
     "the-controller-at-their-limit": (250_000, "approve", CONTROLLER, Proceed, None),
-    "the-controller-a-cent-above": (250_001, "approve", CONTROLLER, Park, BEYOND_THE_RULERS),
-    "a-ruler-with-no-mandate": (200_000, "approve", "mallory", Park, BEYOND_THE_RULERS),
-    "the-proposer-approves": (200_000, "approve", AGENT, Park, PROPOSERS_RULING),
-    "nobody-named-approves": (200_000, "approve", None, Park, UNNAMED_RULING),
-    "the-owner-at-the-top-mandate": (2_500_000, "approve", ALICE, Proceed, None),
-    "above-every-mandate": (2_500_001, None, None, Refuse, BEYOND_EVERY_MANDATE),
+    "the-controller-a-cent-above": (250_001, "approve", CONTROLLER, Park, BEYOND_THE_APPROVERS),
+    "an-approver-with-no-limit": (
+        200_000,
+        "approve",
+        "mallory",
+        Park,
+        BEYOND_THE_APPROVERS,
+    ),
+    "the-proposer-approves": (200_000, "approve", AGENT, Park, PROPOSERS_DECISION),
+    "nobody-named-approves": (200_000, "approve", None, Park, UNNAMED_DECISION),
+    "the-owner-at-the-top-limit": (2_500_000, "approve", ALICE, Proceed, None),
+    "above-every-limit": (2_500_001, None, None, Refuse, BEYOND_EVERY_LIMIT),
 }
-"""A credit's amount, the latest ruling on it and its ruler, and the verdict and why."""
+"""A credit's amount, the latest decision on it and its approver, and the verdict and why."""
 
 
-@pytest.mark.parametrize("ruling", CREDIT_RULINGS)
-def test_a_credit_proceeds_on_the_approval_of_a_ruler_whose_mandate_covers_it(ruling):
-    amount, decision, ruler, verdict, reason = CREDIT_RULINGS[ruling]
-    found = credit_mandate(RULERS)(credit(amount), answered(APPROVE_CREDIT, decision, ruler))
+@pytest.mark.parametrize("case", CREDIT_DECISIONS)
+def test_a_credit_proceeds_on_the_approval_of_an_approver_whose_limit_covers_it(case):
+    amount, decision, approver, verdict, reason = CREDIT_DECISIONS[case]
+    found = credit_policy(APPROVERS)(credit(amount), answered(APPROVE_CREDIT, decision, approver))
     assert (type(found), because(found)) == (verdict, reason)
 
 
-def test_a_refusal_names_who_ruled():
-    denied = credit_mandate(RULERS)(credit(1_200_000), answered(APPROVE_CREDIT, "deny", ALICE))
+def test_a_refusal_names_who_decided():
+    denied = credit_policy(APPROVERS)(credit(1_200_000), answered(APPROVE_CREDIT, "reject", ALICE))
     assert isinstance(denied, Refuse)
     assert [refusal.by for refusal in denied.refusals] == [ALICE]
 
 
-def test_the_proposers_approval_does_not_count_within_its_own_mandate():
-    policy = credit_mandate(RULERS | {AGENT: 5_000_000})
+def test_the_proposers_approval_does_not_count_within_its_own_limit():
+    policy = credit_policy(APPROVERS | {AGENT: 5_000_000})
     found = policy(credit(200_000), answered(APPROVE_CREDIT, "approve", AGENT))
-    assert because(found) == PROPOSERS_RULING
+    assert because(found) == PROPOSERS_DECISION
 
 
-def test_the_ask_binds_the_credit_it_shows():
-    op = credit(1_200_000)
-    match credit_mandate(RULERS)(op, answered(APPROVE_CREDIT, None, None)):
-        case Park(asks=(Ask(binds=binds, detail=detail),)):
-            assert binds == effect_digest(op)
-            assert (detail["amount"], detail["proposer"]) == ("1200000", AGENT)
-        case other:
-            pytest.fail(repr(other))
+def test_the_request_shows_the_credit_and_binds_it():
+    op, asked = credit(1_200_000), []
+
+    def announce(parked, state, effect):
+        asked.append((parked.requests, effect))
+        return op
+
+    gated = govern(credit_policy(APPROVERS), gate="credit", run_id="r", announce=announce)
+    gated(op).send(None)
+    (((request,), effect),) = asked
+    assert (request.detail["amount"], request.detail["proposer"]) == ("1200000", AGENT)
+    assert effect == effect_digest(op)
 
 
-def test_a_park_beyond_the_rulers_mandate_names_their_limit():
-    ruling = answered(APPROVE_CREDIT, "approve", CONTROLLER)
-    match credit_mandate(RULERS)(credit(1_200_000), ruling):
-        case Park(asks=(Ask(detail=detail),)):
-            assert (detail["ruler"], detail["limit"]) == (CONTROLLER, "250000")
+def test_a_park_beyond_the_approvers_limit_names_their_limit():
+    decision = answered(APPROVE_CREDIT, "approve", CONTROLLER)
+    match credit_policy(APPROVERS)(credit(1_200_000), decision):
+        case Park(requests=(ApprovalRequest(detail=detail),)):
+            assert (detail["approver"], detail["limit"]) == (CONTROLLER, "250000")
         case other:
             pytest.fail(repr(other))
 
@@ -143,8 +157,8 @@ def test_a_park_beyond_the_rulers_mandate_names_their_limit():
     ],
     ids=["a-row-of-another-kind", "a-read"],
 )
-def test_a_mandate_lets_through_what_it_does_not_gate(op):
-    assert isinstance(credit_mandate(RULERS)(op, answered(APPROVE_CREDIT, None, None)), Proceed)
+def test_a_policy_lets_through_what_it_does_not_gate(op):
+    assert isinstance(credit_policy(APPROVERS)(op, answered(APPROVE_CREDIT, None, None)), Proceed)
 
 
 GRANT = Delegation(
@@ -195,25 +209,25 @@ def chain(*revisions: Delegation) -> Callable[[str, int], Delegation | None]:
 
 def refunding(
     committed: Callable[[str, int], Delegation | None],
-    unasked: int,
-    rulers: dict[str, int] | None = None,
+    threshold: int,
+    approvers: dict[str, int] | None = None,
 ) -> Callable[..., Any]:
-    held = {ALICE: 5_000_000} if rulers is None else rulers
-    return refund_mandate(REFUND, held, committed, unasked=unasked)
+    held = {ALICE: 5_000_000} if approvers is None else approvers
+    return refund_policy(REFUND, held, committed, threshold=threshold)
 
 
 UNANSWERED = answered(APPROVE_REFUND, None, None)
 
 
 def test_a_refund_citing_its_committed_use_proceeds_unasked():
-    policy = refunding(chain(GRANT, used()), unasked=2000)
+    policy = refunding(chain(GRANT, used()), threshold=2001)
     assert isinstance(policy(refund(2000, used()), UNANSWERED), Proceed)
 
 
 def test_a_use_committed_before_the_revocation_still_covers_its_refund():
     revoked = used().revoked(ALICE, "revoked")
     assert isinstance(revoked, Delegation)
-    policy = refunding(chain(GRANT, used(), revoked), unasked=2000)
+    policy = refunding(chain(GRANT, used(), revoked), threshold=2001)
     assert isinstance(policy(refund(2000, used()), UNANSWERED), Proceed)
 
 
@@ -276,39 +290,39 @@ FORGED = {
 @pytest.mark.parametrize("forged", FORGED)
 def test_a_refund_citing_no_committed_covering_use_is_asked(forged):
     committed, row = FORGED[forged]
-    assert isinstance(refunding(committed, unasked=5000)(row(), UNANSWERED), Park)
+    assert isinstance(refunding(committed, threshold=5000)(row(), UNANSWERED), Park)
 
 
 @pytest.mark.parametrize(
-    ("unasked", "amount", "verdict"),
-    [(2000, 2500, Park), (50_000, 2500, Proceed), (50_000, 50_000, Proceed)],
-    ids=["above-the-firms-ceiling", "within-a-wider-ceiling", "at-a-wider-ceiling"],
+    ("threshold", "amount", "verdict"),
+    [(2000, 2500, Park), (50_000, 49_999, Proceed), (50_000, 50_000, Park)],
+    ids=["above-the-firms-threshold", "under-a-wider-threshold", "at-a-wider-threshold"],
 )
-def test_the_firms_unasked_ceiling_bounds_a_delegation_of_more(unasked, amount, verdict):
-    """A delegation of $500: a refund within it proceeds unasked only up to the firm's ceiling."""
+def test_the_firms_threshold_bounds_a_delegation_of_more(threshold, amount, verdict):
+    """A delegation of $500: a refund within it proceeds only under the firm's threshold."""
     wide = GRANT.model_copy(update={"limit": 50_000})
     use = used(wide, amount)
-    found = refunding(chain(wide, use), unasked=unasked)(refund(amount, use), UNANSWERED)
+    found = refunding(chain(wide, use), threshold=threshold)(refund(amount, use), UNANSWERED)
     assert type(found) is verdict
 
 
-def test_a_refund_above_every_mandate_is_refused_unasked():
+def test_a_refund_above_every_limit_is_refused_unasked():
     found = refunding(chain(GRANT), 2000)(refund(5_000_001, None), UNANSWERED)
-    assert because(found) == BEYOND_EVERY_MANDATE
+    assert because(found) == BEYOND_EVERY_LIMIT
 
 
-def test_a_firm_with_no_refund_rulers_refuses_what_it_would_ask_and_keeps_its_delegation():
-    policy = refunding(chain(GRANT, used()), unasked=2000, rulers={})
-    assert because(policy(refund(500, None), UNANSWERED)) == BEYOND_EVERY_MANDATE
+def test_a_firm_with_no_refund_approvers_refuses_what_it_would_ask_and_keeps_its_delegation():
+    policy = refunding(chain(GRANT, used()), threshold=2001, approvers={})
+    assert because(policy(refund(500, None), UNANSWERED)) == BEYOND_EVERY_LIMIT
     assert isinstance(policy(refund(2000, used()), UNANSWERED), Proceed)
 
 
-def test_a_ruler_with_no_mandate_approves_nothing_whatever_the_measure():
-    """A refund of -1 that cites nothing, approved by someone the firm gave no mandate: the
-    mandate parks it again, and `positive-amount` refuses it besides."""
-    policy = refunding(chain(GRANT), unasked=-2)
+def test_an_approver_with_no_policy_approves_nothing_whatever_the_measure():
+    """A refund of -1 that cites nothing, approved by someone the firm gave no limit: the
+    policy parks it again, and `positive-amount` refuses it besides."""
+    policy = refunding(chain(GRANT), threshold=-1)
     found = policy(refund(-1, None), answered(APPROVE_REFUND, "approve", "mallory"))
-    assert because(found) == BEYOND_THE_RULERS
+    assert because(found) == BEYOND_THE_APPROVERS
 
 
 class Untouched:
@@ -319,15 +333,15 @@ class Untouched:
 
 
 def test_a_credit_waits_for_the_owner_and_lands_on_her_approval(sqlite_app):
-    """The paper's $12,000 credit behind the paper's mandate: the claims agent's own approval
-    parks it again, and Alice's lands it."""
+    """The paper's $12,000 credit behind the paper's policy: the claims agent's own
+    approval parks it again, and Alice's lands it."""
     app: SqliteApp = sqlite_app(":memory:")
     gate = govern(
-        credit_mandate({ALICE: 5_000_000}),
+        credit_policy({ALICE: 5_000_000}),
         gate="firm",
         run_id="run-1",
         announce=announced,
-        ruled=ruled,
+        decided=decided,
     )
     filed = Claim(
         customer=PAPER.customer,
@@ -348,12 +362,12 @@ def test_a_credit_waits_for_the_owner_and_lands_on_her_approval(sqlite_app):
 
     app.register_task("admit")(task)
     spawned = app.spawn("admit", {})
-    for ruler in (AGENT, ALICE):
+    for approver in (AGENT, ALICE):
         app.run_until_result(spawned)
         (park,) = app.parked()
         effect = bindings(sqlite_payloads(app.conn, str(spawned)), park.wake_event)
         approval = {"decision": "approve", "effect": effect[APPROVE_CREDIT]}
-        answer(app, park, {"answers": {APPROVE_CREDIT: approval}}, by=Segment(ruler))
+        answer(app, park, {"answers": {APPROVE_CREDIT: approval}}, by=Segment(approver))
     done = app.run_until_result(spawned)
     assert done is not None
     assert done.state == "completed", done
@@ -383,12 +397,12 @@ def test_a_refund_lands_unasked_only_on_a_use_the_chain_holds(draws, sqlite_app)
     behind the gate: the drawn use lands it unasked, the fabricated one is asked."""
     app: SqliteApp = sqlite_app(":memory:")
     gate = govern(
-        refund_mandate(REFUND, {ALICE: 5_000_000}, ledger_chain(app), unasked=2000),
+        refund_policy(REFUND, {ALICE: 5_000_000}, ledger_chain(app), threshold=2001),
         positive(frozenset({REFUND})),
         gate="firm",
         run_id="run-1",
         announce=announced,
-        ruled=ruled,
+        decided=decided,
     )
 
     def program() -> Effect[Any]:

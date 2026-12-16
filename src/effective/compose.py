@@ -3,8 +3,8 @@
 The loop (`effective.react`) is a durable driver, and what an action does is the `act` seam. This
 module builds `act`s from effects. Human-in-the-loop is a tool that suspends: `make_act` routes a
 designated "ask" tool to an `await_event` in place of a `call_tool`, so the loop parks durably
-until a person answers and threads the answer back as the next observation. It is the mechanism
-the permission `human` tier uses, lifted to the agent boundary: one tool name yields another op.
+until a person answers and threads the answer back as the next observation. It is the mechanism a
+gate uses, lifted to the agent boundary: one tool name yields another op.
 
 The handler side (a subagent as an opaque tool) is in `effective.interpreters.tools`; the two
 sides meet at the `CallTool` and `AwaitEvent` ops.

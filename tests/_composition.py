@@ -63,7 +63,7 @@ so the grid tests *composition* and not name collision — collision has its own
 (`test_op_key_injectivity.py`).
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from functools import partial
@@ -78,9 +78,11 @@ from effective.api import (
     await_event,
     gather,
     qualified_event_name,
+    race,
     scoped,
     step,
 )
+from effective.choice import Chosen
 from effective.combinators import (
     Again,
     Answered,
@@ -101,7 +103,7 @@ from effective.fork import join_fork, spawn_fork
 from effective.handlers.base import step_key
 from effective.handlers.durable import spawn_done_name
 from effective.handlers.recording import RecordingHandler, Respawned, Suspended
-from effective.keys import Index, Key, Name, compose_key
+from effective.keys import Index, Key, Name, compose_key, race_choice, race_endings
 from effective.ops import Writer
 from effective.skills import Pin, activation_key
 from effective.spawning import ChildAnswer, Returned, spawn_key
@@ -182,6 +184,11 @@ class Built:
     overhead: tuple[Prologue, ...]
     responses: Mapping[str, Any]
     hole: Callable[[Body], Effect[str]]
+    around: tuple[Key, Key] | None = None
+    """The records the combinator itself writes before its body's ops and after them, as a race
+    writes its choice and then its endings."""
+    may_park: bool = True
+    """May the body await? A race refuses a branch that does, whatever the awaited name."""
 
 
 def observable(name: str, **args: Any) -> Effect[str]:
@@ -391,6 +398,26 @@ def _build_hoisted(slot: int) -> Built:
     )
 
 
+def _build_race(slot: int) -> Built:
+    def hole(body: Body) -> Effect[str]:
+        match (yield from race([body])):
+            case Chosen(winners=(winner,)):
+                return winner.value
+            case other:
+                raise AssertionError(f"one branch that succeeds wins its race: {other!r}")
+
+    return Built(
+        name="race",
+        is_branch=True,
+        frames=(compose_key(t"race:{Index(0)},{Index(0)}"),),
+        overhead=(),
+        responses={},
+        hole=hole,
+        around=(race_choice(0), race_endings(0)),
+        may_park=False,
+    )
+
+
 BUILDERS: Mapping[str, Callable[[int], Built]] = {
     "gather": _build_gather,
     "scoped": _build_scoped,
@@ -400,10 +427,12 @@ BUILDERS: Mapping[str, Callable[[int], Built]] = {
     "descend": _build_descend,
     "mutual": _build_mutual,
     "hoisted": _build_hoisted,
+    "race": _build_race,
 }
 """The workflow-axis combinators that take a body and can be built from one uniformly.
 
-Deliberately NOT here, each for a stated reason rather than an oversight:
+Deliberately NOT here, each for a stated reason rather than an oversight: `quorum`, whose
+branches see a `race`'s frames, since `race` is a quorum of one;
 `run_agent` / `improve` / `run_code` (they need a domain or a sandbox, so they belong in the
 promoted durable subset rather than the infra-free grid); and the task-addressing members
 (`spawn_fork`, `marginal_sweep`, `spawn_subagent_task`), which have no Effect-hole at all
@@ -456,8 +485,7 @@ def terminal_disposition(outer: Built) -> Disposition:
 def compose(*chain: Built, body: Body | None = None) -> Body:
     """`A ∘ B ∘ …` — each member substituted into the previous one's hole, `body` innermost.
 
-    Variadic because depth buys frame SHAPES a pair cannot make: pairs reach 12 distinct shapes
-    (max 4 frames), triples reach 33 (max 6), 21 of them only at depth three. A pair is just the
+    Variadic because depth buys frame SHAPES a pair cannot make (`shapes`). A pair is just the
     two-member case; nothing about the laws is about arity."""
     composed: Body = body if body is not None else leaf()
     for built in reversed(chain):
@@ -489,15 +517,20 @@ def expected_keys(*chain: Built, leaf_name: str = LEAF) -> list[str]:
     responses by AUTHOR text, not by op key (recording.py), so arming that one would break tests
     that pass correctly."""
     keys: list[str] = []
+    after: list[str] = []
     enclosing: tuple[Frame, ...] = ()
     for built in chain:
+        if built.around is not None:
+            first, last = (qualified_event_name(*enclosing, name=k).stored() for k in built.around)
+            keys.append(first)
+            after.insert(0, last)
         keys += [
             qualified_event_name(*enclosing, *pro.frames, name=pro.step()).stored()
             for pro in built.overhead
         ]
         enclosing += built.frames
     keys.append(qualified_event_name(*enclosing, name=step_key(leaf_name, "tool")).stored())
-    return keys
+    return keys + after
 
 
 def _prologue_responses(built: Built) -> list[tuple[Prologue, Any]]:
@@ -584,8 +617,7 @@ def pairs() -> list[tuple[Built, Built]]:
 def triples() -> list[tuple[Built, Built, Built]]:
     """Every ordered triple — the frame shapes a pair cannot make.
 
-    Measured rather than argued: pairs reach 12 distinct frame shapes (max depth 4), triples
-    reach 33 (max depth 6), and the 21 shapes only depth three reaches are the justification.
+    The shapes only depth three reaches (`shapes`) are the justification.
     `gather(scoped(gather(await)))` is not among them: `recurse ∘ gather` reaches it as a pair.
     Three distinct slots for the same reason pairs use two."""
     return [
@@ -594,6 +626,21 @@ def triples() -> list[tuple[Built, Built, Built]]:
         for b in BUILDERS.values()
         for c in BUILDERS.values()
     ]
+
+
+def shapes(chains: Iterable[Sequence[Built]]) -> set[tuple[str, ...]]:
+    """The distinct frame paths `chains` put a body under, each frame by its kind: a gather's
+    branch, a race's, or a scope. A branch's position is left out, since the law does not depend
+    on it."""
+    return {tuple(map(_kind, enclosing_frames(*chain))) for chain in chains}
+
+
+def _kind(frame: Frame) -> str:
+    match frame:
+        case GatherBranch():
+            return "gather"
+        case Key():
+            return "race" if frame.terms()[0].tag == "race" else "scope"
 
 
 # --- the TERMINALS: members with no Effect-hole ------------------------------------------------
@@ -673,7 +720,7 @@ TERMINALS: Mapping[str, Terminal] = {
         body=respawning_body,
         responses={},
         outcome=Respawned,
-        refusal_names=("respawn cannot run inside the gather branch", "OUTER loop"),
+        refusal_names=("respawn cannot run inside the branch", "OUTER loop"),
     ),
 }
 """The task-addressing members, registered so they get a COLUMN the way a hole gets a row.
@@ -682,6 +729,17 @@ Still deliberately absent, each for a stated reason: `marginal_sweep` and `spawn
 are compositions OF `fork` (a loop of spawns and a packaged spawn+await), so they inherit its
 column rather than adding one; `run_agent`/`improve`/`run_code` need a domain or a
 sandbox."""
+
+
+PARK_REFUSED = ("cannot run inside the race branch", "before the race")
+"""What the refusal of an await in a race branch names: the branch, and the fix."""
+
+
+def refusal_of(outer: Built, terminal: Terminal) -> tuple[str, ...]:
+    """What `outer ∘ terminal`'s refusal must name. A race refuses any await, so it refuses a
+    fork's join before its absolute name is looked at."""
+    parks = terminal.outcome is Suspended
+    return PARK_REFUSED if parks and not outer.may_park else terminal.refusal_names
 
 
 def compose_terminal(outer: Built, terminal: Terminal) -> Body:

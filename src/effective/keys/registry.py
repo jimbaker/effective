@@ -458,6 +458,11 @@ class UnknownTag(KeyError):
     outside `compose_key`, the sole producer of a durable identity."""
 
 
+class MapUnbuilt(FileNotFoundError):
+    """No key source map where `KeyMap.load` looks: a checkout that has not built it, or an
+    installed copy, which ships none."""
+
+
 @dataclass(frozen=True)
 class KeyMap:
     """The registry, keyed by namespace tag."""
@@ -482,7 +487,7 @@ class KeyMap:
         for candidate in [Path(path)] if path is not None else [DEFAULT_PATH, MAP_NAME]:
             if candidate.exists():
                 return cls._from_json(json.loads(candidate.read_text()))
-        raise FileNotFoundError(
+        raise MapUnbuilt(
             f"no key source map at {path or DEFAULT_PATH}: it is DERIVED from the tree rather "
             f"than committed, so a checkout builds it and an INSTALLED copy has none yet "
             f"(packaging it is open work). In a checkout run `just key-registry`; anywhere "
@@ -590,7 +595,7 @@ class KeyMap:
         tested. The rendered text is never re-read: `*` is outside the key language, so reading it
         back would be reading a grammar nothing writes.
 
-        A key no variant claims comes back whole, which is the answer an unruled scope already
+        A key no variant claims comes back whole, which is the answer an undecided scope already
         gets. A coordinate's meaning is settled where it is minted, so a key this map has never
         been told about keeps every coordinate it carries."""
         match key:
@@ -644,7 +649,7 @@ class KeyMap:
         out: list[str] = []
         # The LAST segment decides, because frames are a prefix and the identity is the question.
         # `task:t7;step;llm;myown:3` has a claimed frame in front of a namespace nobody
-        # registered, and reporting the frame's answer would say the map ruled on a key it could
+        # registered, and reporting the frame's answer would say the map judged a key it could
         # not read.
         claimed = False
         for index, term in enumerate(terms):
@@ -781,8 +786,8 @@ class KeyMap:
         (`Key.occurrence`, the coordinate that keeps one settlement from settling the next), so
         no registered variant knows about it, and a trailing hole would swallow it in silence:
 
-            approve:r1:tool:charge_card    ->  placed_key(op)='r1:tool:charge_card'
-            approve:r1:tool:charge_card#2  ->  placed_key(op)='r1:tool:charge_card#2'
+            step;tool:charge_card    ->  tool='charge_card'
+            step;tool:charge_card#2  ->  tool='charge_card#2'
 
         That raises nothing: the source map is the first rung of the operator's diagnosis ladder,
         and it would report the *wrong op* for exactly the keys the coordinate exists to
@@ -949,6 +954,7 @@ __all__ = [
     "DEFAULT_PATH",
     "Explanation",
     "KeyMap",
+    "MapUnbuilt",
     "Shape",
     "UnknownTag",
     "explain",

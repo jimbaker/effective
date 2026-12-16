@@ -22,38 +22,41 @@ makes, before the call or after the server committed it.
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
 from functools import partial
+from threading import Barrier
 from typing import Any
 from uuid import uuid4
 
 import pytest
-from _odoo import ERPS, another_customer, another_invoice, faulted, opened
+from _odoo import ERPS, another_customer, another_invoice, connected, faulted, opened, unseeded
 from _turns import Turns, schedules
 from _witness import WatchedLock
 
-from examples.agentfirm.cases import CLEAN, SLA_CAP
+from examples.agentfirm.cases import CLEAN, SLA_CAP, Untermed
 from examples.agentfirm.erp.odoo import (
     DOCUMENTS,
     FENCE,
     FENCE_NAME,
     FIELDS,
+    CaseRefused,
     Claim,
+    CustomerUnread,
     OdooErp,
     Row,
     Transport,
-    XmlRpc,
     document_name,
     name_of,
 )
 from examples.agentfirm.erp.port import (
     Applied,
     Apply,
+    Entry,
     ErpOp,
     ErpResult,
     Found,
@@ -72,7 +75,7 @@ from examples.agentfirm.erp.port import (
     Unapply,
     Unknown,
 )
-from examples.agentfirm.erp.scripted import ScriptedOdoo
+from examples.agentfirm.erp.scripted import Partner, ScriptedOdoo
 
 INVOICE, PAYMENT = SLA_CAP.invoice.id, SLA_CAP.payment.id
 BILLED, PAID, GAP = SLA_CAP.invoice.amount, SLA_CAP.payment.amount, SLA_CAP.gap
@@ -253,6 +256,82 @@ def test_an_op_lands_once_whatever_a_fault_interrupts(arm, op):
     for position in Position:
         for at in faulted(arm, methods):
             run(at, position)
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("arm", ERPS)
+def test_a_case_is_opened_once_whatever_a_fault_interrupts(arm):
+    """Books holding nothing open a case: its customer, its invoice, and its payment, each held
+    once when the opening fails at any call and runs again."""
+
+    def run(at: int | None, position: Position) -> list[str]:
+        transport = unseeded(arm)
+        books = f"b-{uuid4().hex[:8]}"
+        faulting, erp = Faulting(transport, at, position), OdooErp(transport, {}, books)
+        with suppress(Unknown):
+            OdooErp(faulting, {}, books).open(SLA_CAP)
+        erp.open(SLA_CAP)
+        held = [(entry.kind, entry.amount) for entry in erp.entries(INVOICE)]
+        assert held == [(Kind.INVOICE, BILLED), (Kind.PAYMENT, PAID)], (at, position)
+        erp.perform(Apply(entry=PAYMENT, invoice=INVOICE), fresh("the apply"))
+        assert (erp.residual(PAYMENT), erp.residual(INVOICE)) == (0, GAP), (at, position)
+        return faulting.methods
+
+    methods = run(None, Position.BEFORE_CALL)
+    for position in Position:
+        for at in faulted(arm, methods):
+            run(at, position)
+
+
+@pytest.mark.conformance
+@pytest.mark.parametrize("arm", ERPS)
+def test_books_named_apart_in_one_database_each_hold_their_own_case(arm):
+    transport = unseeded(arm)
+    first, second = (OdooErp(transport, {}, f"b-{uuid4().hex[:8]}") for _ in range(2))
+    first.open(SLA_CAP)
+    assert second.perform(Read(invoice=INVOICE), fresh("the read")) == Refused(
+        reason="no document the books hold", about={"invoice": INVOICE}
+    )
+    second.open(SLA_CAP)
+    first.perform(Apply(entry=PAYMENT, invoice=INVOICE), fresh("the apply"))
+    assert (first.residual(INVOICE), second.residual(INVOICE)) == (GAP, BILLED)
+
+
+@pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("arm", ERPS)
+def test_a_key_names_an_entry_of_its_own_books(arm):
+    """The firm's keys name a customer, a service, and a month, which two sets of books share: an
+    op under one key lands in each, is found again in each, and is undone in one alone."""
+    transport = unseeded(arm)
+    books = [OdooErp(transport, {}, f"b-{uuid4().hex[:8]}") for _ in range(2)]
+    memo, apply, undo = fresh("the memo"), fresh("the apply"), fresh("the undo")
+    for erp in books:
+        erp.open(SLA_CAP)
+        for found in (Found.CREATED, Found.EXISTING):
+            assert _found(erp.perform(MEMO, memo)) is found
+            assert _found(erp.perform(Apply(entry=PAYMENT, invoice=INVOICE), apply)) is found
+    first, second = books
+    applied = Unapply(entry=PAYMENT, invoice=INVOICE, undoes=apply)
+    assert _found(first.perform(applied, undo)) is Found.CREATED
+    assert (first.residual(INVOICE), second.residual(INVOICE)) == (BILLED, GAP)
+    assert (_memos(first), _memos(second)) == ([Decimal(1000)], [Decimal(1000)])
+
+
+def test_a_case_with_no_terms_is_not_opened():
+    with pytest.raises(Untermed, match="sla-cap"):
+        OdooErp(ScriptedOdoo(), {}, "main").open(SLA_CAP.model_copy(update={"terms": None}))
+
+
+@pytest.mark.adversarial
+def test_a_case_whose_customer_shares_a_name_in_the_books_is_refused_by_name():
+    odoo = ScriptedOdoo()
+    erp = OdooErp(odoo, {}, "main")
+    for _ in range(2):
+        odoo.partners[next(odoo.ids)] = Partner(SLA_CAP.invoice.customer, "main")
+    with pytest.raises(CaseRefused, match="two customers the books hold share the name"):
+        erp.open(SLA_CAP)
 
 
 REFUSED = {
@@ -599,6 +678,26 @@ def test_an_issued_invoice_falls_due_when_its_terms_say(arm):
 
 
 @pytest.mark.conformance
+@pytest.mark.adversarial
+@pytest.mark.parametrize("arm", ERPS)
+def test_a_memo_is_posted_for_an_invoice_and_for_no_other_entry(arm):
+    """A memo holds its reason where an invoice holds its document id, so a memo for one whose
+    reason names an invoice would be counted as that invoice's."""
+    erp = OdooErp(*opened(arm, [SLA_CAP])())
+    erp.perform(ISSUE, fresh("the issue"))
+    beside = MEMO.model_copy(update={"invoice": ISSUE.document, "reason": INVOICE})
+    match erp.perform(beside, fresh("the memo")):
+        case Posted(entry=memo):
+            misnamed = MEMO.model_copy(update={"invoice": memo})
+        case unexpected:
+            raise AssertionError(unexpected)
+    assert isinstance(erp.perform(misnamed, fresh("the second memo")), Refused)
+    assert [e.invoice for e in erp.entries(INVOICE) if e.kind is Kind.CREDIT_MEMO] == [
+        ISSUE.document
+    ]
+
+
+@pytest.mark.conformance
 @pytest.mark.parametrize("arm", ERPS)
 def test_a_reversal_whose_reason_is_a_document_id_is_no_invoice_of_it(arm):
     erp = OdooErp(*opened(arm, [SLA_CAP])())
@@ -841,7 +940,7 @@ def test_an_undo_removes_the_apply_that_lands_before_its_fence_runs(arm):
     transport, documents, books = opened(arm, [SLA_CAP])()
     erp, key = OdooErp(transport, documents, books), fresh("the apply")
     apply = Apply(entry=PAYMENT, invoice=INVOICE)
-    earlier = OdooErp(BeforeRun(transport, lambda: erp.perform(apply, key)), documents)
+    earlier = OdooErp(BeforeRun(transport, lambda: erp.perform(apply, key)), documents, books)
     undo = Unapply(entry=PAYMENT, invoice=INVOICE, undoes=key)
     assert _found(earlier.perform(undo, fresh("the unapply"))) is Found.CREATED
     assert isinstance(erp.perform(apply, key), Refused)
@@ -871,7 +970,7 @@ def test_an_apply_that_finds_another_keys_match_claims_its_own_key(arm):
     erp, key = OdooErp(transport, documents, books), fresh("the apply")
     _applied_under(erp, fresh("another apply"))
     erp.perform(Apply(entry=PAYMENT, invoice=INVOICE), key)
-    domain = [("module", "=", Claim.APPLIED.value), ("name", "=", name_of(key))]
+    domain = [("module", "=", Claim.APPLIED.value), ("name", "=", name_of(key, books))]
     assert transport.call("ir.model.data", "search_count", domain) == 1
 
 
@@ -912,17 +1011,18 @@ def _inside_its_pause(transport: Transport) -> None:
         transport.call("ir.actions.server", "unlink", [probe])
 
 
-def _fenced_by(action: int, op: str, key: str, documents: Mapping[str, int], line: int) -> Any:
+def _fenced_by(action: int, op: str, key: str, erp: OdooErp, line: int) -> Any:
     """`action` run on a connection of its own, as the adapter runs the fence."""
-    context = {"op": op, "name": name_of(key), "invoice": documents[INVOICE], "line": line}
-    return XmlRpc.from_env().call("ir.actions.server", "run", [action], context=context)
+    name, invoice = name_of(key, erp.books), erp.documents[INVOICE]
+    context = {"op": op, "name": name, "invoice": invoice, "line": line}
+    return connected().call("ir.actions.server", "run", [action], context=context)
 
 
-def _live() -> tuple[Transport, OdooErp, dict[str, int], int]:
+def _live() -> tuple[Transport, OdooErp, int]:
     transport, documents, books = opened("odoo", [SLA_CAP])()
     erp = OdooErp(transport, documents, books)
     (line,) = erp._receivables(documents[PAYMENT])
-    return transport, erp, documents, line
+    return transport, erp, line
 
 
 @pytest.mark.adversarial
@@ -930,14 +1030,14 @@ def _live() -> tuple[Transport, OdooErp, dict[str, int], int]:
 def test_two_releases_of_one_match_at_once_remove_it():
     """Each release, held open after it counts the other's hold, would leave the match to the
     other; serialized, the later one is the last and removes it."""
-    transport, erp, documents, line = _live()
+    transport, erp, line = _live()
     keys = [fresh("an apply") for _ in range(2)]
     for key in keys:
         erp.perform(Apply(entry=PAYMENT, invoice=INVOICE), key)
     slow = _paused(transport, "kept = holds(")
     try:
         with ThreadPoolExecutor(2) as pool:
-            runs = [pool.submit(_fenced_by, slow, "unapply", key, documents, line) for key in keys]
+            runs = [pool.submit(_fenced_by, slow, "unapply", key, erp, line) for key in keys]
             claims = sorted(run.result()["claim"] for run in runs)
     finally:
         transport.call("ir.actions.server", "unlink", [slow])
@@ -950,11 +1050,11 @@ def test_two_releases_of_one_match_at_once_remove_it():
 def test_an_apply_and_its_undo_at_once_land_as_one_order_would():
     """The apply, held open after it read no claim, and its undo run at once: in either order the
     undo leaves the books unmatched, and the key asked again lands nothing."""
-    transport, erp, documents, line = _live()
+    transport, erp, line = _live()
     key, slow = fresh("the apply"), _paused(transport, "joins = joined()")
     try:
         with ThreadPoolExecutor(1) as pool:
-            apply = pool.submit(_fenced_by, slow, "apply", key, documents, line)
+            apply = pool.submit(_fenced_by, slow, "apply", key, erp, line)
             _inside_its_pause(transport)
             erp.perform(Unapply(entry=PAYMENT, invoice=INVOICE, undoes=key), fresh("the undo"))
             apply.result()
@@ -969,20 +1069,23 @@ def test_an_apply_and_its_undo_at_once_land_as_one_order_would():
 def test_an_adoption_beside_the_last_release_holds_a_match_that_stands():
     """An adoption, held open after it read the match, and the release of the match's only other
     claim run at once: the adopting key ends up holding a match that stands."""
-    transport, erp, documents, line = _live()
+    transport, erp, line = _live()
     first, second = fresh("the first apply"), fresh("the adopting apply")
     erp.perform(Apply(entry=PAYMENT, invoice=INVOICE), first)
     slow = _paused(transport, "joins = joined()")
     try:
         with ThreadPoolExecutor(1) as pool:
-            adoption = pool.submit(_fenced_by, slow, "apply", second, documents, line)
+            adoption = pool.submit(_fenced_by, slow, "apply", second, erp, line)
             _inside_its_pause(transport)
             undo = Unapply(entry=PAYMENT, invoice=INVOICE, undoes=first)
             erp.perform(undo, fresh("the undo"))
             adoption.result()
     finally:
         transport.call("ir.actions.server", "unlink", [slow])
-    domain = [("module", "=", Claim.HELD.value), ("name", "=like", f"{name_of(second)}.%")]
+    domain = [
+        ("module", "=", Claim.HELD.value),
+        ("name", "=like", f"{name_of(second, erp.books)}.%"),
+    ]
     held = [
         row["res_id"] for row in transport.call("ir.model.data", "search_read", domain, ["res_id"])
     ]
@@ -1091,8 +1194,26 @@ def test_of_two_equal_memos_applying_the_second_is_not_the_first(arm):
     assert erp.residual(INVOICE) == 98000
 
 
+def _issued_beside(erp: OdooErp) -> str:
+    """Another invoice to the customer of `INVOICE`, by its document."""
+    issue = Issue(
+        document="INV-BESIDE",
+        customer=SLA_CAP.invoice.customer,
+        amount=Decimal(9000),
+        date="2026-09-01",
+        due="2026-10-01",
+        reason="services",
+    )
+    assert _found(erp.perform(issue, fresh("the issue"))) is Found.CREATED
+    return issue.document
+
+
 DIVERGING: dict[str, Callable[[OdooErp], tuple[ErpOp, ErpOp]]] = {
     "another amount": lambda erp: (MEMO, MEMO.model_copy(update={"amount": Decimal(2000)})),
+    "another invoice of the customer's": lambda erp: (
+        MEMO,
+        MEMO.model_copy(update={"invoice": _issued_beside(erp)}),
+    ),
     "another customer": lambda erp: (MEMO, MEMO.model_copy(update={"invoice": CLEAN_INVOICE})),
     "another kind": lambda erp: (MEMO, _reversal(erp)),
     "another original": lambda erp: (_reversal(erp), _reversal(erp)),
@@ -1104,7 +1225,7 @@ DIVERGING: dict[str, Callable[[OdooErp], tuple[ErpOp, ErpOp]]] = {
 @pytest.mark.adversarial
 @pytest.mark.parametrize("arm", ERPS)
 @pytest.mark.parametrize("pair", DIVERGING)
-def test_a_key_names_one_move_and_refuses_to_nameanother_invoice(arm, pair):
+def test_a_key_names_one_move_and_refuses_to_name_another(arm, pair):
     erp, key = OdooErp(*opened(arm, [SLA_CAP, CLEAN])()), fresh("the op")
     first, second = DIVERGING[pair](erp)
     landed = erp.perform(first, key)
@@ -1115,7 +1236,9 @@ def test_a_key_names_one_move_and_refuses_to_nameanother_invoice(arm, pair):
         case unexpected:
             raise AssertionError(unexpected)
     assert erp.perform(first, key) == landed.model_copy(update={"found": Found.EXISTING})
-    assert erp.keyed(INVOICE) == len(_memos(erp)) + (pair == "another original")
+    assert erp.keyed(INVOICE) == len(_memos(erp)) + (
+        pair in {"another original", "another invoice of the customer's"}
+    )
 
 
 @pytest.mark.conformance
@@ -1251,7 +1374,7 @@ def test_two_attempts_at_once_land_one_entry_on_odoo(op):
 
         def attempt() -> None:
             try:
-                answers.append(_found(OdooErp(XmlRpc.from_env(), documents).perform(asked, key)))
+                answers.append(_found(OdooErp(connected(), documents, books).perform(asked, key)))
             except Unknown as unknown:
                 answers.append(unknown)
 
@@ -1434,17 +1557,17 @@ def test_a_load_the_database_aborted_is_unknown_and_lands_on_replay(arm):
     _posted(erp, MEMO)
 
 
-def _drafts(transport: Transport, key: str) -> list[int]:
-    domain = [("narration", "ilike", name_of(key)), ("state", "=", "draft")]
-    return transport.call("account.move", "search", domain, order="id")
+def _drafts(erp: OdooErp, key: str) -> list[int]:
+    domain = [("narration", "ilike", name_of(key, erp.books)), ("state", "=", "draft")]
+    return erp.transport.call("account.move", "search", domain, order="id")
 
 
-def _left(transport: Transport, documents: Any, key: str) -> None:
+def _left(erp: OdooErp, key: str) -> None:
     """A draft of `MEMO` loaded under the key's name and never claimed, as a crash or a loser
     whose delete faulted leaves it."""
-    (held,) = transport.call("account.move", "read", [documents[INVOICE]], ["partner_id"])
+    (held,) = erp.transport.call("account.move", "read", [erp.documents[INVOICE]], ["partner_id"])
     row = Row("out_refund", held["partner_id"][0], MEMO.date, MEMO.reason, MEMO.amount)
-    transport.call("account.move", "load", FIELDS, [row.values(name_of(key))])
+    erp.transport.call("account.move", "load", FIELDS, [row.values(name_of(key, erp.books))])
 
 
 @pytest.mark.conformance
@@ -1453,15 +1576,15 @@ def _left(transport: Transport, documents: Any, key: str) -> None:
 def test_a_replay_adopts_the_draft_a_crash_left_unclaimed(arm):
     transport, documents, books = opened(arm, [SLA_CAP])()
     erp, key = OdooErp(transport, documents, books), fresh("the memo")
-    _left(transport, documents, key)
-    (draft,) = _drafts(transport, key)
+    _left(erp, key)
+    (draft,) = _drafts(erp, key)
     match erp.perform(MEMO, key):
         case Posted(entry=entry, found=Found.EXISTING):
             assert entry == str(draft)
         case unexpected:
             raise AssertionError(unexpected)
     _posted(erp, MEMO)
-    assert _drafts(transport, key) == []
+    assert _drafts(erp, key) == []
 
 
 @pytest.mark.conformance
@@ -1471,10 +1594,10 @@ def test_a_replay_deletes_a_draft_its_key_does_not_name(arm):
     transport, documents, books = opened(arm, [SLA_CAP])()
     erp, key = OdooErp(transport, documents, books), fresh("the memo")
     erp.perform(MEMO, key)
-    _left(transport, documents, key)
+    _left(erp, key)
     assert _found(erp.perform(MEMO, key)) is Found.EXISTING
     _posted(erp, MEMO)
-    assert _drafts(transport, key) == []
+    assert _drafts(erp, key) == []
 
 
 @pytest.mark.conformance
@@ -1622,3 +1745,86 @@ def test_a_post_and_the_retire_of_its_key_agree_in_every_schedule(op):
         assert not transport.call("account.payment", "search", [("state", "=", "draft")])
         explored += 1
     assert explored > 1
+
+
+@pytest.mark.adversarial
+def test_two_openings_at_once_leave_no_draft_behind():
+    """Each finds no draft of the invoice before either loads one, so both load: the one that
+    loses the document deletes its own."""
+    transport, books = unseeded("scripted"), f"b-{uuid4().hex[:8]}"
+    both = Barrier(2)
+
+    class Together:
+        """Holds its first search for a draft until the other opening has made its own."""
+
+        def __init__(self) -> None:
+            self.searched = False
+
+        def call(self, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
+            answer = transport.call(model, method, *args, **kwargs)
+            drafts = (model, method) == ("account.move", "search") and "narration" in str(args)
+            if drafts and not self.searched:
+                self.searched = True
+                both.wait(timeout=10)
+            return answer
+
+    with ThreadPoolExecutor(2) as pool:
+        opening = [pool.submit(OdooErp(Together(), {}, books).open, SLA_CAP) for _ in range(2)]
+        for one in opening:
+            one.result(timeout=20)
+    drafts = [("move_type", "=", "out_invoice"), ("state", "=", "draft")]
+    assert transport.call("account.move", "search", drafts, order="id") == []
+    held = [entry.kind for entry in OdooErp(transport, {}, books).entries(INVOICE)]
+    assert held == [Kind.INVOICE, Kind.PAYMENT]
+
+
+@pytest.mark.adversarial
+def test_a_customer_another_opening_loaded_meanwhile_is_the_customer():
+    """Odoo refuses the load that lost to it, and the customer is there to read."""
+    transport, books = unseeded("scripted"), f"b-{uuid4().hex[:8]}"
+
+    class Lost:
+        def call(self, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
+            answer = transport.call(model, method, *args, **kwargs)
+            if (model, method) == ("res.partner", "load"):
+                return {"ids": False, "messages": [{"message": "duplicate key"}]}
+            return answer
+
+    OdooErp(Lost(), {}, books).open(SLA_CAP)
+    held = [entry.kind for entry in OdooErp(transport, {}, books).entries(INVOICE)]
+    assert held == [Kind.INVOICE, Kind.PAYMENT]
+
+
+def test_a_customer_odoo_did_not_load_is_named_without_odoos_answer():
+    """What a server answers is not ours to repeat: it may hold what the call carried."""
+
+    class Refusing:
+        def call(self, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
+            return {"ids": False, "messages": [{"message": "hunter2"}]} if method == "load" else []
+
+    with pytest.raises(CustomerUnread) as raised:
+        OdooErp(Refusing(), {}, "b").open(SLA_CAP)
+    assert "hunter2" not in f"{raised.value} {raised.value.args} {vars(raised.value)}"
+
+
+@pytest.mark.conformance
+@pytest.mark.parametrize("arm", ERPS)
+def test_a_memo_names_its_invoice_s_document_whichever_id_it_was_posted_by(arm):
+    erp = OdooErp(*opened(arm, [SLA_CAP])())
+    (invoice,) = [e for e in erp.entries(INVOICE) if e.kind is Kind.INVOICE]
+    by_entry = MEMO.model_copy(update={"invoice": invoice.id})
+    assert _found(erp.perform(by_entry, fresh("the memo"))) is Found.CREATED
+    memos = [e for e in erp.entries(INVOICE) if e.kind is Kind.CREDIT_MEMO]
+    assert [memo.invoice for memo in memos] == [INVOICE]
+
+
+def test_an_entry_with_no_invoice_reads_and_digests_as_one_recorded_before_it_had_the_field():
+    recorded = {
+        "id": "7",
+        "kind": "payment",
+        "amount": "68000",
+        "period": "2026-10",
+        "reason": "",
+        "reverses": None,
+    }
+    assert Entry.model_validate(recorded).model_dump(mode="json") == recorded

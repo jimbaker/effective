@@ -37,7 +37,8 @@ FORMAL_CHECKS=(
     # and the run's last call is gated by every dollar the round spent, refused or not.
     "verify budget_confluence.qnt --search-observations --backend=tlc"
     # A govern gate's park, absorbed by replay: each grant counted at most once, an approval settling its
-    # own op, a denial standing, no ruling stranded, and under fairness the gate settles.
+    # own op, a rejection standing, no decision stranded, an op run only on decisions on its effect,
+    # and under fairness the gate settles.
     "verify govern_park.qnt --temporal=liveness --search-observations --backend=tlc"
     # A bounded wait in a gather branch answers as the reference does, on both engines, and the
     # clock ends every wait. A branch decides a deadline already past itself, so the barrier never
@@ -78,6 +79,10 @@ FORMAL_CHECKS=(
     # deaths; here TLC checks `safe`, the Lean invariants' clauses, and liveness with one death, and
     # the safety of the instance with none, whose bound is its own. With two, each observation is
     # looked for on its own, since a search would first explore that large graph whole.
+    # `approval list | approval approve -` with two approvers and a cancel on one approval: one
+    # decision takes effect, each record says truly whether its own did, and a refused stream
+    # decides nothing.
+    "verify operating_pipe.qnt --search-observations --backend=tlc"
     "verify write_off.qnt --main=write_off_one --invariant=safeAndInv --temporal=liveness --backend=tlc"
     "verify write_off.qnt --main=write_off_none --invariant=safeAndInv --backend=tlc"
     "verify write_off.qnt --main=write_off_all --observation=reachedWrittenOff --backend=tlc"
@@ -137,6 +142,13 @@ FORMAL_TEETH=(
     "revocation.qnt|settleOverwrites: false|settleOverwrites: true|--main=revocation_branch --invariant=firstAnswerKept --max-steps=30 --backend=tlc|a check that decides again on a replay and overwrites its record answers it differently"
     "revocation.qnt|deadlineFirst: false|deadlineFirst: true|--main=revocation_seq --invariant=revokedFirstNeverRuns --max-steps=30 --backend=tlc|a first call that settles Expired from its past deadline before reading the store runs an op revoked before its check"
     "revocation.qnt|recorded: true|recorded: false|--main=revocation_branch --invariant=noLateRefusal --max-steps=30 --backend=tlc|a branch check left unrecorded lets a revocation emitted after its answer refuse the op"
+    # `approval approve`'s rejected designs (formal/quint/operating_pipe.qnt's `design`): a record
+    # that reports every decision delivered, a check of the park after delivery, and an engine whose
+    # later delivery overwrites the name.
+    "operating_pipe.qnt|readBack: true,|readBack: false,|--invariant=oneStands --backend=tlc|two approvers at once must not both report a decision that took effect"
+    "operating_pipe.qnt|readBack: true,|readBack: false,|--invariant=recordsTrue --backend=tlc|a record that reports every decision delivered says a discarded decision took effect"
+    "operating_pipe.qnt|checkFirst: true,|checkFirst: false,|--invariant=refusedDecidesNothing --backend=tlc|an approver that checks the park after it delivers decides an approval no run waits on"
+    "operating_pipe.qnt|firstWriteWins: true|firstWriteWins: false|--invariant=runFollowsTheDecisionThatStood --backend=tlc|a later decision that overwrites the name leaves a run ended by a decision the name no longer holds"
     # Without the claim on a credit's revision, two claims post above the entitlement.
     # `just formal-traces` writes Apalache's counterexample to
     # formal/quint/traces/sla_cap_unguarded.itf.json; tests/test_agentfirm_cap_schedules.py
@@ -151,8 +163,9 @@ FORMAL_TEETH=(
     # A govern gate's rejected designs (formal/quint/govern_park.qnt's `design`).
     "govern_park.qnt|nameHasPass: true|nameHasPass: false|--invariant=grantsCountedOnce --backend=tlc|a park name without the pass must count one grant twice"
     "govern_park.qnt|nameHasOp: true|nameHasOp: false|--invariant=approvalSettlesItsOwnOp --backend=tlc|a run-wide park name must let one approval settle a later op"
-    "govern_park.qnt|routedAnswers: true, refuseDominates: true|routedAnswers: false, refuseDominates: false|--invariant=denialStands --backend=tlc|unrouted answers under a park-first combine must run a denied op"
-    "govern_park.qnt|passFromRecord: true|passFromRecord: false|--invariant=noRulingStranded --backend=tlc|a pass counted in process must strand a ruling under its first name"
+    "govern_park.qnt|routedAnswers: true, refuseDominates: true|routedAnswers: false, refuseDominates: false|--invariant=rejectionStands --backend=tlc|unrouted answers under a park-first combine must run a rejected op"
+    "govern_park.qnt|effectChecked: true|effectChecked: false|--invariant=decidedOnItsEffect --backend=tlc|a gate that checks no effect must run an op on a decision made for another"
+    "govern_park.qnt|passFromRecord: true|passFromRecord: false|--invariant=noDecisionStranded --backend=tlc|a pass counted in process must strand a decision under its first name"
     # The gather barrier's rejected designs (formal/quint/gather.qnt's toggles).
     "gather.qnt|commitEach: true|commitEach: false|--invariant=effectsOnce --backend=tlc|branch checkpoints held until the join must rerun an effect after a park"
     "gather.qnt|parkEndsBranch: true|parkEndsBranch: false|--invariant=awaitHonored --backend=tlc|a park answered as the await's value must run the step after it early"
@@ -221,12 +234,12 @@ FORMAL_TEETH=(
     "erp_claim.qnt|waits: true|waits: false|--invariant=oneRoundKept --max-steps=30 --backend=tlc|a round that does not wait must credit a completed case again"
     "erp_claim.qnt|continues: true|continues: false|--invariant=oneRoundKept --max-steps=30 --backend=tlc|a new round after an unlanded one must credit the case again"
     # The rejected designs for plan-licensed dispatch, each sending a leg its approval did not name.
-    "plan_license.qnt|bindRuling: true|bindRuling: false|--invariant=licensed --max-steps=40 --backend=tlc|a gate ignoring the plan a ruling names must send another plan"
+    "plan_license.qnt|bindDecision: true|bindDecision: false|--invariant=licensed --max-steps=40 --backend=tlc|a gate ignoring the plan a decision names must send another plan"
     "plan_license.qnt|checkContinuation: true|checkContinuation: false|--invariant=licensed --max-steps=40 --backend=tlc|a continuation that compares no plan must send a changed reminder"
     "plan_license.qnt|executorFromPlan: true|executorFromPlan: false|--invariant=licensed --max-steps=40 --backend=tlc|an executor mapping arguments outside the plan must send what was not approved"
     "plan_license.qnt|checkClaimedPlan: true|checkClaimedPlan: false|--invariant=licensed --max-steps=40 --backend=tlc|a claim that compares no plan must let a clean plan run under an approved round"
-    "plan_license.qnt|anotherRules: true|anotherRules: false|--invariant=approvedByAnother --max-steps=40 --backend=tlc|a gate that takes the proposer's own approval must claim a round no other ruler approved"
-    "plan_license.qnt|val approves = v.verdict == \"approve\"|val approves = v.verdict != \"none\"|--invariant=approvedByAnother --max-steps=40 --backend=tlc|a gate that reads a ruling's plan and not its verdict must claim a denied round"
+    "plan_license.qnt|anotherDecides: true|anotherDecides: false|--invariant=approvedByAnother --max-steps=40 --backend=tlc|a gate that takes the proposer's own approval must claim a round no other approver approved"
+    "plan_license.qnt|val approves = v.answer == \"approve\"|val approves = v.answer != \"none\"|--invariant=approvedByAnother --max-steps=40 --backend=tlc|a gate that reads a decision's plan and not its answer must claim a rejected round"
     # A claim's holder named by the executor rather than the invocation's token.
     "cash_ownership.qnt|attemptByToken: true|attemptByToken: false|--invariant=ownedWork --max-steps=24 --backend=tlc|an executor comparison must admit a non-holder to the attempt's work"
     "cash_ownership.qnt|generationByToken: true|generationByToken: false|--invariant=ownedWork --max-steps=24 --backend=tlc|an executor comparison must admit a non-holder to the generation's posting"
@@ -237,8 +250,8 @@ FORMAL_TEETH=(
     "erp_claim.qnt|keyedByContinuation: true|keyedByContinuation: false|--invariant=endingsAreTheDecision --max-steps=30 --backend=tlc|a continuation's ending keyed as the round's first must leave a kept round reading as unlanded"
     # The clearing's rejected designs. `endingStands` needs two fields off at once, since the
     # examination and the fence keep the writers from disagreeing.
-    "clearing_books.qnt|reads: true|reads: false|--main=clearing_one --invariant=compensatedIsOff --backend=tlc|a clearing on the ruler's word must record a standing credit as compensated"
-    "clearing_books.qnt|reads: true|reads: false|--main=clearing_two --invariant=creditedOnce --backend=tlc|a clearing on the ruler's word must credit twice"
+    "clearing_books.qnt|reads: true|reads: false|--main=clearing_one --invariant=compensatedIsOff --backend=tlc|a clearing on the approver's word must record a standing credit as compensated"
+    "clearing_books.qnt|reads: true|reads: false|--main=clearing_two --invariant=creditedOnce --backend=tlc|a clearing on the approver's word must credit twice"
     "clearing_books.qnt|voids: true|voids: false|--main=clearing_one --invariant=compensatedIsOff --backend=tlc|an examination that leaves an unused key open must let a late memo land"
     "clearing_books.qnt|fences: true|fences: false|--main=clearing_one --invariant=completedIsOn --backend=tlc|a late reversal with no fence must undo a completed posting"
     "clearing_books.qnt|nets: true|nets: false|--main=clearing_one --invariant=compensatedIsOff --backend=tlc|a reversal read as a cancellation must record a credit standing again as compensated"

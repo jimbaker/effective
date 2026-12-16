@@ -102,7 +102,7 @@ wiki/                 one concept a page; wiki/index.md catalogs it and indexes 
   the join column, the placed key. `wiki/concepts/tapes.md`.
 - **Absurd facts.** Pull-only: no push, webhook or cron trigger; something external `spawn`s
   tasks. The SDK and `absurd.sql` are **co-versioned**: vendored and pinned at
-  `infra/absurd/PIN.txt` (tag 0.5.1, matched to `absurd-sdk` 0.5.1). Checkpoints are JSON, so step
+  `src/effective/engines/absurd_schema/PIN.txt` (tag 0.5.1, matched to `absurd-sdk` 0.5.1). Checkpoints are JSON, so step
   results round-trip through Pydantic (`to_jsonable_python` and `TypeAdapter`).
 - **Keep the core DB-free.** psycopg lives only in the ledger, the readers, and the engines, never in
   the recording and replay core (`effective` ops, api, and the handlers' base, recording and
@@ -124,7 +124,7 @@ wiki/                 one concept a page; wiki/index.md catalogs it and indexes 
   `infra/<tool>/PIN.txt` and corroborated from two independent machines before being trusted; and,
   when the dependency graph is deep enough to hide in, sandboxed execution (rootless Podman,
   `--network=none`, read-only mounts, fetch-and-verify at image build so a runnable image implies a
-  verified artifact). Precedents, weakest to fullest: `infra/absurd` (vendored and co-versioned),
+  verified artifact). Precedents, weakest to fullest: `src/effective/engines/absurd_schema` (vendored and co-versioned),
   `infra/pg-test` (a digest-pinned image), `infra/formal` (lockfile, cross-machine jar hash,
   hash-gated image build, offline execution).
 
@@ -159,6 +159,26 @@ parameter instead of explaining it**.
   omitted when it spans many. Let the subject carry the result; the diff carries the rest.
 - Prose that is genuinely interesting goes to `docs/` or the wiki, where a reader can find it and
   a gate can check its citations.
+
+## Requirements
+
+| need | for |
+|---|---|
+| [uv](https://docs.astral.sh/uv/) and git | everything; uv installs the pinned Python 3.14 (`.python-version`) |
+| [just](https://github.com/casey/just) | the recipes; `just` alone lists them |
+| rootless [Podman](https://podman.io/) | the durable lane (a digest-pinned Postgres), Odoo Community for the AR firm, the coder's sandbox, rendering diagrams, the sandboxed formal checks |
+| [elan](https://github.com/leanprover/elan) (Lean), node and npm, a Java runtime 21+ | the formal gates only (`just formal-setup`, `just formal`) |
+
+| extra | for |
+|---|---|
+| `tui` | the terminal viewer (textual, rich) |
+| `judge` | the Jev judge interpreter |
+| `bridge` | the arrivals bridge (redis) |
+| `coding` | the lint and the coding machine's tools (ast-grep) |
+| `binary` | psycopg with its own libpq, for a machine without one |
+| `gcp` | the Google Cloud secret store, and spans exported to Cloud Trace |
+| `aws` | the AWS secret store |
+| `research` | deep research's lead scoring (Jev) and its count of a source's owners (the public suffix list) |
 
 ## Run
 

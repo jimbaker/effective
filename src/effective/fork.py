@@ -52,6 +52,7 @@ from effective.counterfactual import (
     genesis_row,
     sealed_row,
 )
+from effective.decision import HYPOTHETICAL, decided_answer
 from effective.domain import SPAWN_TOOL, CallTool, DomainOp, Spawned
 from effective.engines.absurd import _adapt_ctx
 from effective.govern import BudgetRefused, Refused
@@ -95,7 +96,6 @@ from effective.ops import (
     Step,
     WorkflowOp,
 )
-from effective.ruling import HYPOTHETICAL, ruled_answer
 from effective.sandbox import (
     DryRun,
     ForkedSleep,
@@ -977,6 +977,7 @@ def run_fork(
         ledger=fork_ledger,
         op_layers=op_layers,
         budget=budget,
+        governance=None,
     )
     if delta is not None:
         # A crash after the delivery re-emits it on replay; the first write wins, so the child
@@ -985,7 +986,7 @@ def run_fork(
         ctx.step(
             compose_key(t"emit;{answer_at:domain=address}"),
             lambda: (
-                deliver(ctx, answer_at, ruled_answer(answer_at, delta, by=HYPOTHETICAL))
+                deliver(ctx, answer_at, decided_answer(answer_at, delta, by=HYPOTHETICAL))
                 or {"emitted": True}
             ),
         )
@@ -1120,7 +1121,7 @@ Everything else (a `FaultInjected`, a bug, an engine error) is a CRASH: it propa
 retries, and replay converges.
 
 `govern.Refused` belongs by that criterion: a `rules`-tier verdict must not read the clock, random
-or live state, and a `human`-tier denial rests on a delivered event, which is durable.
+or live state, and a gate's denial rests on a delivered event, which is durable.
 
 A measured trip's `BudgetRefused` is a `Refused` raised above `ctx.step` against the handler's
 replay-derived meter, so it belongs too.

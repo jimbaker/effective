@@ -11,7 +11,7 @@ drift. The two eras are asserted differently and deliberately:
 
 | era     | asserted                                                                         |
 |---------|----------------------------------------------------------------------------------|
-| current | readable by today's reader, and replayable with a model and sandbox that raise  |
+| current | readable by today's reader, and replayable with a model and sandbox that raise   |
 | legacy  | unreadable, for the GRAMMAR's reason: `Key.parse` validates on the read boundary |
 
 Replay re-derives keys by RE-EXECUTING the workflow, so it binds to whatever the writer's revision
@@ -140,7 +140,7 @@ def test_every_current_store_is_readable_by_todays_reader():
 
 @needs_current
 @needs_legacy
-def test_a_legacy_store_is_unreadable_and_that_is_the_ruling():
+def test_a_legacy_store_is_unreadable_and_that_is_the_decision():
     """A legacy store fails to read, and fails for the GRAMMAR's reason.
 
     `Key` holds terms, so `Key.parse` validates, so a key written under an older grammar raises

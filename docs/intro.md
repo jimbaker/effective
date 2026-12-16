@@ -23,6 +23,20 @@ def react(goal: str) -> Generator[Request, str]:
 I/O to mock and nothing to make deterministic: it is deterministic already. Its state is its
 frame: `goal`, `observation`, `action`, and the line it is paused on.
 
+Agent frameworks keep the same machine's state in fields they declare, and let you customize it
+with hooks on its edges. The two forms differ in where each thing lives:
+
+| | a state machine with hooks | a generator |
+|---|---|---|
+| where the state lives | fields you declare and keep current | the frame's locals and the line it is paused on |
+| a check before a call | a hook function on an event the framework offers | an expression at the `yield`, or a layer |
+| a nested workflow | the framework's subagent, if it has one; else a nested machine, forwarded by hand | `yield from` another workflow, or spawn it as a child task |
+| a new check | a new hook function, or a new phase with its arm and fields | a new line, which in-flight runs meet on replay |
+| what a type checker proves | a total transition table over a closed set of phases | a total match over the closed set of ops; control flow only as far as the tests reach |
+| durability | checkpoint the state object | replay the tape through the same code |
+| changing code while runs are in flight | load the stored state into the new code, migrating its shape if it changed | the new code yields the recorded ops under their recorded names; an op it renames runs again |
+| inspecting a paused run | read the state object | read the tape; the frame's locals are never stored |
+
 ## 2. A handler is the only code that calls `send`
 
 Something has to answer the requests. In [`examples/react_toy.py`](../examples/react_toy.py) that is a loop over a script:
@@ -66,6 +80,31 @@ it over this repository's workflow modules. The two engines that hold the tape, 
 and an embedded SQLite file, pass one conformance suite.
 
 ## 4. Hooks are layers
+
+An agent framework's hooks sit on the edges of its loop: before a call, after a call, on a prompt,
+before stopping. Claude Code calls them `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, and
+`Stop`. The orange tags name them below: a call's two hooks flank the edge to the world, and
+"before stopping" sits by the workflow, whose return ends the run. The tape is step 3's.
+
+```mermaid
+block-beta
+    columns 5
+    space:2 world["<b>World</b><br/>the model, tools, people"] prompt(["on a prompt"]) space
+    space before(["before a call"]) space after(["after a call"]) space
+    workflow["<b>Workflow</b><br/>a generator: its frames<br/>hold the state"] space handler["<b>Handler</b><br/>drives the loop,<br/>interprets ops"] space:2
+    stopping(["before stopping"]) space:4
+    space:5
+    tape["<b>Tape</b><br/>one row per result; on replay it serves results first"]:5
+    workflow -- "yield op ⇄ send" --- handler
+    handler -- "call ⇄ result" --- world
+    handler -- "append ⇄ replay" --- tape
+    classDef hook fill:#fdebd9,stroke:#c2410c,color:#9a3412
+    classDef hub stroke:#1d6fd6,stroke-width:2px
+    classDef dashed stroke-dasharray:5 4
+    class before,after,prompt,stopping hook
+    class handler hub
+    class tape dashed
+```
 
 Agent frameworks expose hooks at the edges of their loop: before a call, after a call, on a
 prompt, before stopping. Each hook is a separate function, and the loop keeps the state between
@@ -144,4 +183,5 @@ recorded, replayed, interruptible and durable like the rest.
 |---|---|
 | [`docs/first-workflow.md`](first-workflow.md) | a real workflow with a t-string prompt and a guardrail, run durably and resumed after an outage |
 | [`docs/effective-101.md`](effective-101.md) | the op set, the combinator algebra, the temporal shapes |
+| [`docs/operating.md`](operating.md) | a system people operate: its verbs, deployment, pages, and hosting |
 | `wiki/index.md` | one concept a page, and the index of architecture decisions |

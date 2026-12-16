@@ -25,7 +25,7 @@ from effective import cost
 from effective.api import ask_llm, gather, step
 from effective.domain import CallTool
 from effective.engines.sqlite import SqliteApp
-from effective.govern import Ask, Proceed, govern, park
+from effective.govern import ApprovalRequest, Proceed, govern, park
 from effective.handlers.durable import DurableHandler
 from effective.ops import Step
 
@@ -89,7 +89,7 @@ class Calls:
 def _approval(op: Any, state: Any) -> Any:
     match op:
         case Step(name=name) if name in GATED and not state.answers.get("approve"):
-            return park(Ask("approve", "Approve?"))
+            return park(ApprovalRequest("approve", "Approve?"))
         case _:
             return Proceed()
 

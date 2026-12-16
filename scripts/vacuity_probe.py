@@ -8,11 +8,11 @@ it. It acted in a **logging capacity**, and replay is not about logging.
 
 **Three seams carry a key, and only one of them can let it select a value:**
 
-| seam | what it sees | wrong key changes a VALUE? |
-|---|---|---|
-| **store** — `SqliteTaskContext` | a checkpoint write/hit/miss | **yes** — the key IS the index |
-| **replay** — `ReplayHandler` | the key, compared to a recorded one | no — it can only abort |
-| **domain** — a `DomainLayer` | the tool's name and arguments | no — it never sees a key |
+| seam                           | what it sees                     | a wrong key picks a value? |
+|--------------------------------|----------------------------------|----------------------------|
+| **store**: `SqliteTaskContext` | a checkpoint write, hit, or miss | **yes**: it is the index   |
+| **replay**: `ReplayHandler`    | the key, against a recorded one  | no: it can only abort      |
+| **domain**: a `DomainLayer`    | the tool's name and arguments    | no: it sees no key         |
 
 `engines/sqlite.py:414` is `SELECT state FROM checkpoints WHERE task_id={task_id} AND name={name}`:
 two keys colliding means the second step reads the first's state. `replay.py:98` is `expected =
@@ -245,12 +245,12 @@ class StoreProbe:
             probe._record(name, 1, "emit")
             return original_app_emit(self, text_shift(name), payload)
 
-        def spawn(self, name, params, max_attempts=3, *, idempotency_key=None):
+        def spawn(self, name, params, max_attempts=3, *, idempotency_key=None, queue=None):
             if idempotency_key is not None:
                 probe._record(idempotency_key, 1, "idempotency")
                 idempotency_key = text_shift(idempotency_key)
             return original_spawn(
-                self, name, params, max_attempts, idempotency_key=idempotency_key
+                self, name, params, max_attempts, idempotency_key=idempotency_key, queue=queue
             )
 
         SqliteTaskContext.step = step

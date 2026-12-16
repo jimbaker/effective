@@ -10,7 +10,7 @@ the exception to a person.
 
 `SHIP_AT` is the policy: the judgment answers a probability, and the threshold in code turns it
 into a decision, so moving the bar is a one-line diff the tape can be replayed against. The
-owner's ruling is named for the build and the blocker, so it settles that build's exception only.
+owner's decision is named for the build and the blocker, so it settles that build's exception only.
 """
 
 from collections.abc import Mapping
@@ -47,7 +47,7 @@ class Readiness(BaseModel):
     blocker: ChoiceAnswer
 
 
-class Ruling(BaseModel):
+class Decision(BaseModel):
     ship: bool
     note: str
 
@@ -56,7 +56,7 @@ class Launch(BaseModel):
     release: str
     shipped: bool
     blocker: str | None
-    ruling: Ruling | None
+    decision: Decision | None
 
 
 def launch(candidate: Candidate) -> Effect[Launch]:
@@ -65,13 +65,15 @@ def launch(candidate: Candidate) -> Effect[Launch]:
     readiness = yield from assess(candidate, dict(zip(CHECKS, reports, strict=True)))
     if readiness.ready.p >= SHIP_AT:
         yield from call_tool("release", asking, str)
-        return Launch(release=candidate.release, shipped=True, blocker=None, ruling=None)
+        return Launch(release=candidate.release, shipped=True, blocker=None, decision=None)
     blocker = readiness.blocker.choice
     owner = compose_key(t"owner:{Subject(candidate.build)},{Name(blocker)}")
-    ruling = yield from await_event(owner, Ruling)
-    if ruling.ship:
+    decision = yield from await_event(owner, Decision)
+    if decision.ship:
         yield from call_tool("release", asking, str)
-    return Launch(release=candidate.release, shipped=ruling.ship, blocker=blocker, ruling=ruling)
+    return Launch(
+        release=candidate.release, shipped=decision.ship, blocker=blocker, decision=decision
+    )
 
 
 def assess(candidate: Candidate, reports: Mapping[str, str]) -> Effect[Readiness]:

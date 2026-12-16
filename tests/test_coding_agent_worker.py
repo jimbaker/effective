@@ -176,7 +176,7 @@ def test_build_specs_refuses_a_map_that_is_not_total() -> None:
 
 
 def test_a_worker_whose_loop_escapes_raises_the_cancel_and_reads_nothing():
-    """An escape is a cancel to the machine, never evidence a judge could rule on."""
+    """An escape is a cancel to the machine, never evidence a judge could judge."""
     read: list[Trajectory] = []
 
     def recording_read(trajectory: Trajectory, _log: ToolLog) -> Evidence:

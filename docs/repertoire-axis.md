@@ -226,7 +226,7 @@ marker**, which §7's residue check supersedes in shape.
 |---|---|
 | **Lean** | $\le$ a preorder, alphabets a lattice; Confinement (§4c) and not-refused (§5) by induction. Beside `Scopes.lean`'s `flatten_injective_on`. |
 | **Quint** | what induction cannot reach: is $\mathsf{Refused}$ reachable under crash-resume with a changed declaration? Is the unguarded-prefix / guarded-tail split sound under interleaving? |
-| **Parameterized tests** | the correspondence boundary: does Python's matcher decide $\ell \in A$ the way Lean's $\le$ does? A **third** serialization boundary, after the two the formal estate already names, and precisely where a `startswith` matcher would pass Lean and fail reality. |
+| **Parameterized tests** | the correspondence boundary: does Python's matcher decide $\ell \in A$ the way Lean's $\le$ does? A **third** serialization boundary, after the two the formal models and proofs already name, and precisely where a `startswith` matcher would pass Lean and fail reality. |
 
 **Do not assign the Lean obligation until §4b and §4c are repaired in whatever document carries them**:
 a proof effort spent on a false statement is worse than none.

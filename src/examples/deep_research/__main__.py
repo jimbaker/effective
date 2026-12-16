@@ -1,169 +1,133 @@
 """The `deep-research` command: research a question on the open web, or in Kestrel, offline.
 
-    deep-research run "Kestrel probe" launch="the year it launched" \\
-        operator="the agency that operates it" [--steps N] [--dir DIR] [--held] [--model M] \\
-        [--search tavily|brave] [--reconcile gpt-6-luna] [--format json]
-    deep-research config show|check run ...   # its settings, or whether they validate
-    deep-research demo [--reconcile gpt-6-luna] [--format json]
-    deep-research track [NAME ...] [--steps N] [--search ...] [--searches N] [--held]
-    deep-research crawl|replay QUESTION CELL ... --dir DIR [...]
-    deep-research reconcile QUESTION CELL ... --report REPORT.json [...]
+    deep-research research "Kestrel probe" launch="the year it launched" \\
+        operator="the agency that operates it" [--steps N] [--budget DOLLARS] [--format json]
+    deep-research question request "LangGraph" "Temporal" --fact license="..." | \\
+        deep-research run start - --store .deep_research/runs.db
 
 From a checkout, `uv run deep-research ...`; installed, `uvx --from 'effective[research]'
 deep-research ...`.
 
-`run` is a research's config (`settings.RESEARCH`) on the command line: each flag sets one setting,
-as the layer `cli` over its defaults. `config show` before the line prints each setting with the
-layers that set it, and `config check` validates them; neither runs the research (`effective.cli`).
-Each cell is `name="what it asks"`. The run lives in a durable SQLite store at `DIR/runs.db`.
-Search is Tavily's API with `TAVILY_API_KEY`, or with `--search brave` Brave's with
-`BRAVE_SEARCH_API_KEY`. Every response is kept in `DIR/search`, so `--held` replays a run's
-searches, from the provider `--search` names, with no key and no spend. Pages are read by
-`claude -p` on the subscription, and leads are judged by Jev, with `JEV_API_KEY`. Each of the three
-spends against its own cap in `DIR`, checked before every call. Reads, judgments, and pages are
-kept in `DIR/ops` by their content, so a run that asks nothing new spends nothing. With
-`--reconcile`, OpenAI's model judges each claim whose quote is on its page, with `OPENAI_API_KEY`,
-and a claim is cited only when it judges the quote to state the value for the question's own
-subject (`reconciler.py`). It prints the settled cells, why the run stopped, and what it spent, or
-with `--format json` the whole report: the cells and every claim proposed, with its judgment. Each
-run keeps its record in `DIR/records` (`report.record`).
+`question request` writes a request for each subject, all asking the same facts, for `run start -`
+to start; a worker, or `serve`, then works the runs. `research` is the whole of that for one
+question: it starts a run in the deployment's store, works the store's ready runs, and prints the
+settled cells, why the run stopped, and what its spans say it spent, or with `--format json` the
+whole report. Each `name="what it asks"` is a cell, a fact the answer must state, and each flag
+sets one of a run's settings (`settings.SETTINGS`), as the layer `cli` over its default. `config
+show` before the line prints each setting with the layers that set it, and `config check`
+validates them; neither runs the research (`effective.cli`).
 
-`demo` researches the fictional Kestrel probe (`kestrel.py`), with no key, network or spend.
-`track` is `frameworks.py`'s, `crawl` and `replay` are `compare.py`'s, and `reconcile` is
-`reconcile.py`'s.
-"""
+What answers a run, the search API, the models, and their keys, is the deployment
+`RESEARCH_CONFIG` names (`deployment.py`). In a deployment whose `world` is `kestrel`, a fictional
+web answers, with no key, network, or spend, as `kestrel.sh` runs it. The operating commands (`run
+list`, `run graph`, `worker start`, and the rest) and `serve` are effective's, over the
+deployment's runs. """
 
 import sys
-import tempfile
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any, Literal
-from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, RootModel
+from pydantic import RootModel
 
 from effective import config as cfg
-from effective.cli import Entry, command, configurable, group
+from effective.cli import Entry, configurable, group
 from effective.command import Command, Refusal, Report, Said, run
-from effective.markdown import Markdown, markdown
-from examples.deep_research import compare, frameworks, kestrel, reconcile
-from examples.deep_research.report import STOPS, answers, recorded
-from examples.deep_research.runner import investigate, live, unset
-from examples.deep_research.settings import (
-    BUDGET,
-    RESEARCH,
-    Budget,
-    Reconciler,
-    Research,
-    asking,
-    chosen,
-    questioned,
+from effective.config.stores import Unread, Unresolved
+from effective.markdown import markdown
+from effective.operating_api import System
+from effective.serving import Operators, serving
+from effective.telemetry import SpanSource
+from examples.deep_research.answers import described
+from examples.deep_research.deployment import (
+    OtherWorld,
+    deployment,
+    production,
+    registration,
+    spans_of,
 )
+from examples.deep_research.pages import PAGES
+from examples.deep_research.phases import VIEWS
+from examples.deep_research.questions import Requests, question
+from examples.deep_research.report import STOPS, answers, summary
+from examples.deep_research.runner import Incomplete, investigate
+from examples.deep_research.settings import RESEARCH, Research, questioned
 
-type Format = Literal["table", "json"]
-
-FORMAT = cfg.given("format", "table")
-"""How a run prints its report: its settled cells as a table, or the whole report as JSON."""
-
-RUNNING = cfg.union(RESEARCH, cfg.given("dir", ".deep_research"), FORMAT)
-"""A research's settings and the process's: the directory its store, caps and kept answers live
-in, and how it prints its report."""
+RUNNING = cfg.union(RESEARCH, cfg.given("format", "table"))
+"""A run's settings, and how its report is printed."""
 
 
 class Running(Research):
-    """A research run from the command line: the run, and where and how it is kept and printed."""
+    """A research run from the command line, and how it is printed."""
 
-    dir: str
-    """The directory that keeps the run's store, caps, kept answers, spans and records."""
-    format: Format
+    format: Literal["table", "json"]
     """Print the settled cells as a table, or the whole report as JSON."""
-
-    def asked(self) -> Research:
-        """The run alone, as its task keeps it."""
-        return Research.model_validate(self.model_dump(exclude={"dir", "format"}))
-
-
-DEMO = cfg.union(
-    cfg.given("reconcile", None, cfg.optional(cfg.STR)), cfg.given("budget", BUDGET), FORMAT
-)
-"""The demo's settings: whether to reconcile, its budget in dollars at `kestrel.PRICE` an answer,
-and how to print its report."""
-
-
-class Demo(BaseModel):
-    """The fictional Kestrel probe researched offline: no key, network or spend."""
-
-    model_config = ConfigDict(use_attribute_docstrings=True)
-    reconcile: Reconciler | None
-    """The model the fictional reconciler stands in for."""
-    budget: Budget
-    """The demo's budget, at `kestrel.PRICE` an answer."""
-    format: Format
-    """Print the settled cells as a table, or the whole report as JSON."""
-
-
-def printed(report: dict[str, Any], format: Format, after: Markdown | None = None) -> Said:
-    """A run's settled cells and why it stopped, then `after`; or the whole report as JSON."""
-    if format == "json":
-        return RootModel[dict[str, Any]](report)
-    cells = markdown(t"{answers(report['cells'])}\n\n{STOPS[report['stopped']]}")
-    return Report(cells if after is None else markdown(t"{cells}\n\n{after}"))
 
 
 def researched(running: Running) -> Said:
-    asked = running.asked()
-    if missing := unset(asked):
-        return Refusal(t"{missing[0]:code} is not set")
-    root = Path(running.dir)
-    root.mkdir(parents=True, exist_ok=True)
-    run_id = str(uuid4())
-    report = investigate(
-        root / "runs.db", asked, lambda given, run: live(root, given, session=run), run_id
-    )
-    return printed(report, running.format, recorded(root, run_id))
+    """Start the run in the deployment's store, work it, and print what it found and spent."""
+    asked = Research.model_validate(running.model_dump(exclude={"format"}))
+    deployed = deployment()
+    deployed.check_keys()
+    deployed.root.mkdir(parents=True, exist_ok=True)
+    try:
+        ended = investigate(deployed.store, registration(deployed), deployed.requested(asked))
+    except Incomplete as failed:
+        return Refusal(t"{failed}")
+    report = ended.report
+    if running.format == "json":
+        return RootModel[dict[str, Any]](report)
+    spent = summary(spans_of(deployed.root, str(ended.task)), asked.budget)
+    cells, stopped = answers(report["cells"]), STOPS[report["stopped"]]
+    return Report(markdown(t"{cells}\n\n{stopped}\n\n{spent}"))
 
 
-def demonstrated(demo: Demo) -> Said:
-    config = chosen(
-        asking(kestrel.QUESTION, kestrel.CELLS),
-        held=True,
-        reconcile=demo.reconcile,
-        budget=demo.budget,
-    )
-    asked = cfg.resolve(config, Research)
-    with tempfile.TemporaryDirectory() as directory:
-        report = investigate(
-            Path(directory) / "runs.db",
-            asked,
-            lambda *_: kestrel.interpreter(kestrel.Reconciling(), kestrel.PRICE),
+DEEP_RESEARCH = System(
+    nouns=(question,),
+    provides={Requests: deployment},
+    describe=described,
+    views=VIEWS,
+    pages=PAGES,
+)
+"""Deep research, as each surface mounts it: its questions, its runs in its terms, its views of a
+run, and its pages."""
+
+
+def _operators() -> Operators:
+    """Who operates the deployment. `serve` works the runs its pages start, so it is refused here,
+    before it serves one, when a key they need does not resolve."""
+    deployed = deployment()
+    deployed.check_keys()
+    return deployed.operating
+
+
+def _spans() -> SpanSource:
+    """The deployment's spans, which `run graph` and the served pages measure a run by."""
+    return deployment().telemetry.source()
+
+
+def program() -> Command:
+    """The `deep-research` command line: its own commands, and effective's operating commands
+    (`effective.nouns`) and server (`effective.serving`) over the deployment's runs."""
+    return configurable(
+        group(
+            "deep-research",
+            research=Entry(
+                'research one question and print its answer, its cells name="what it asks"',
+                questioned(RUNNING, Running, researched, name="deep-research research"),
+            ),
+            **DEEP_RESEARCH.commands(production, spans=_spans),
+            serve=serving(production, _operators, spans=_spans, system=DEEP_RESEARCH),
         )
-    return printed(report, demo.format)
-
-
-DOES = {
-    "run": 'research a question on the open web, its cells name="what it asks"',
-    "demo": "research the fictional Kestrel probe, offline: no key, network, or spend",
-    "track": "research each framework Effective is compared with, as one table",
-    "crawl": "crawl a question breadth first into a corpus a replay reads",
-    "replay": "compare research policies against a crawled corpus, spending nothing",
-    "reconcile": "judge a report's claims with a second model and settle each cell",
-}
-"""What each subcommand does, as `deep-research` with no subcommand lists them."""
-
-SUBCOMMANDS: dict[str, Command] = {
-    "run": questioned(RUNNING, Running, researched, name="deep-research run"),
-    "demo": command(DEMO, Demo, demonstrated, name="deep-research demo"),
-    "track": frameworks.tracked,
-    "crawl": compare.crawl,
-    "replay": compare.replaying,
-    "reconcile": reconcile.command,
-}
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    subcommands = {name: Entry(DOES[name], subcommand) for name, subcommand in SUBCOMMANDS.items()}
-    program = configurable(group("deep-research", **subcommands))
-    return run(program, sys.argv[1:] if argv is None else argv)
+    """The `deep-research` command line."""
+    try:
+        return run(program(), sys.argv[1:] if argv is None else argv)
+    except (OtherWorld, Unresolved, Unread) as refused:
+        said = Refusal(t"{refused:code}")
+    return run(lambda _argv: said, [])
 
 
 if __name__ == "__main__":

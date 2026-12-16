@@ -46,7 +46,7 @@ READ = (
     "$awaitEvent",
     "$awaitTaskResult:0197f3aa-1c2d-7e88-9a0b-2f3c4d5e6f70",
     "gather:0,1;$awaitEvent:review:m1#2",
-    "event;approve;step;tool:charge-card",
+    "event;govern:spend,r1;step;tool:charge-card",
     "step;tool:a#3",
     "gather:0,0;gather:1,2;event;review:m1#2",
     "rec:1;govern:r1",

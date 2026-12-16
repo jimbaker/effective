@@ -477,10 +477,15 @@ def _require_pg() -> None:
 ROLES = ("unit", "spine", "journey", "adversarial", "conformance", "property")
 """The test roles. A marker outside them, a future `slow` say, says nothing about a pass."""
 
-TIERS = ("odoo", "tavily")
+TIERS = ("odoo", "tavily", "claude")
 """The markers that say where a test runs rather than what its pass proves: `odoo` for a test
-that reaches the live Odoo, and `tavily` for one that spends a credit at Tavily, both of which
-`just test` leaves out."""
+that reaches the live Odoo, `tavily` for one that spends a credit at Tavily, and `claude` for one
+that asks `claude -p`, all of which `just test` leaves out."""
+
+SPENDING = ("tavily", "claude")
+"""The tiers that spend money or a subscription's tokens. Their tests are skipped unless the run
+asks for the tier alone (`-m claude`, as `just claude-test` does), so a run of a file by name
+spends nothing."""
 
 NEEDS = ("coding",)
 """The markers that name an extra a test needs, so it is skipped where the extra is absent:
@@ -490,8 +495,6 @@ NEEDS = ("coding",)
 START_FIRST = frozenset(
     {
         "tests/test_shape_conformance.py::test_two_crashes_in_a_tree_search_converge",
-        "tests/test_agentfirm_resolve.py::test_two_resolutions_of_one_case_gathered_settle_once_in_every_schedule",
-        "tests/test_agentfirm_resolve.py::test_the_firms_effects_do_not_read_the_notes_and_tickets",
         "tests/test_agentfirm_rounds.py::test_two_settlements_of_one_round_gathered_hold_in_every_schedule_a_crash_interrupts",
         "tests/test_agentfirm_erp_port.py::test_two_attempts_at_once_land_one_entry_on_odoo",
         "tests/test_agentfirm_erp_port.py::test_two_keys_recovering_one_stale_claim_land_the_document_once_in_every_schedule",
@@ -602,14 +605,18 @@ def _close_what_helpers_opened(_gil_stays_off: None) -> Iterator[None]:
 
 
 @pytest.hookimpl(trylast=True)
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """A test that declares no role is a `unit` test, and the tests in `START_FIRST` run first.
 
     A test that proves more than one seam in isolation declares which of `ROLES`, and every other
     test is marked `unit` here, so `-m unit` selects exactly the population whose overlap is
     waste. The order is the seed's shuffle with `START_FIRST` moved to the front, so it runs after
-    the shuffle."""
+    the shuffle. A test of a tier in `SPENDING` the run does not name is skipped."""
+    unnamed = [tier for tier in SPENDING if tier != config.option.markexpr.strip()]
     for item in items:
+        for tier in unnamed:
+            if item.get_closest_marker(tier) is not None:
+                item.add_marker(pytest.mark.skip(reason=f"spends money: run `just {tier}-test`"))
         if not any(item.get_closest_marker(role) for role in ROLES):
             item.add_marker(pytest.mark.unit)
     items.sort(key=lambda item: item.nodeid.split("[", 1)[0] not in START_FIRST)

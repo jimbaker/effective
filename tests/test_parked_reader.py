@@ -6,10 +6,10 @@ verbatim, and drops it on resume) is pinned CROSS-ENGINE in `test_conformance.py
 here is per-engine, because the record genuinely differs on two fields and forcing them into
 conformance would assert a parity that does not exist:
 
-| | SQLite | Absurd |
-|---|---|---|
-| `parked_since` | `None`: the `tasks` table has no such column | the run's `started_at` |
-| `task_id` natively | a `str` | a `uuid`, normalized to `str` by the reader |
+|                    | SQLite                     | Absurd                             |
+|--------------------|----------------------------|------------------------------------|
+| `parked_since`     | `None`: `tasks` holds none | the run's `started_at`             |
+| `task_id` natively | a `str`                    | a `uuid`, read as `str`            |
 
 `state` is normalized to `effective.graph.view.PARKED` by both readers, so it is pinned in
 conformance: a field that cannot be compared cross-engine is a field the record should not carry.
@@ -26,7 +26,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from _authority import AUTHORITY_PARKS, approve_park, ruled
+from _authority import AUTHORITY_PARKS, approval_park, decided
 from _durable import DSN, absurd, pg_ready
 
 from effective.api import (
@@ -71,7 +71,7 @@ class _Tools:
 
 def _await_wf(event: str | Key):
     """`Key.parse` at the call sites below, not a bare string: these parks are the SUBSTRATE's
-    (`approve;`, `budget-grant:`, `govern:`), stood up here to exercise the reader across every
+    (`budget-grant:`, `govern:`), stood up here to exercise the reader across every
     authorization namespace. Author text may not name them — that is `event_name`'s refusal, and
     this reader's whole job is to see the parks that refusal exists to protect."""
 
@@ -136,14 +136,14 @@ def _sqlite_run(app: SqliteApp, name: str, factory, run_id: str) -> UUID:
 def test_sqlite_reader_finds_the_park_and_reports_the_registration_verbatim():
     """The whole record, on the engine that has the fewest columns to give it."""
     app = SqliteApp(":memory:")
-    park = approve_park(Key.parse("ledger;processed:m1"))
-    task_id = _sqlite_run(app, "gated", _await_wf(park), "r1")
+    asked = approval_park("r1")
+    task_id = _sqlite_run(app, "gated", _await_wf(asked), "r1")
 
     (park,) = read_sqlite_parked_conn(app.conn, clock=app.clock)
     assert park == ParkedTask(
         task_id=task_id,
         task_name="gated",
-        wake_event="approve;ledger;processed:m1",
+        wake_event=asked.stored(),
         params=admitted({"run_id": "r1"}, root=None),
         state=PARKED,  # normalized; this engine's own word is 'waiting'
         parked_since=None,  # ...and this engine records none at all
@@ -153,10 +153,10 @@ def test_sqlite_reader_finds_the_park_and_reports_the_registration_verbatim():
     app.close()
 
 
-def test_sqlite_reader_lists_every_namespace_not_just_approve():
+def test_sqlite_reader_lists_every_namespace_not_just_govern():
     """PARAMETERIZED over the minters, so the coverage is the table rather than three literals.
 
-    A sign-off reader that filters `LIKE 'approve;%'` misses most parks; this reader must not.
+    A reader that filters on one tag misses most parks; this reader must not.
     Both the park and the expectation come from `AUTHORITY_PARKS`, so a new namespace is one row
     and no hand-spelled park can agree with itself while the real minter moves on.
     """
@@ -298,16 +298,14 @@ def test_absurd_reader_reports_a_park_timestamp_and_a_uuid_task_id(conn):
     run_id = f"pk{uuid.uuid4().hex[:8]}"
     app = absurd()
     before = datetime.now(UTC) - timedelta(minutes=5)
-    task_id = _absurd_run(
-        app, conn, f"parked-{run_id}", _await_wf(approve_park(Key.parse(run_id))), run_id
-    )
+    task_id = _absurd_run(app, conn, f"parked-{run_id}", _await_wf(approval_park(run_id)), run_id)
 
     parked = [p for p in read_absurd_parked(conn) if p.task_id == task_id]
     assert len(parked) == 1, parked  # one row per parked TASK, not per sleeping attempt
     (park,) = parked
     assert isinstance(park.task_id, UUID)  # the column is a uuid, and the record keeps it one
     assert park.task_name == f"parked-{run_id}"
-    assert park.wake_event == f"approve;{run_id}"
+    assert park.wake_event == approval_park(run_id).stored()
     assert park.params == admitted({"run_id": run_id}, root=None)
     assert park.state == PARKED  # normalized; the row below still says 'sleeping'
     assert conn.execute(
@@ -322,19 +320,17 @@ def test_absurd_reader_reports_a_park_timestamp_and_a_uuid_task_id(conn):
 
 @pg_only
 def test_absurd_reader_is_unfiltered_across_authorization_namespaces(conn):
-    """A reader filtering `LIKE 'approve;%'` would see only the first of these."""
+    """A reader that filters on one tag would see only the first of these."""
     run_id = f"pk{uuid.uuid4().hex[:8]}"
     app = absurd()
-    approve = _absurd_run(
-        app, conn, f"a-{run_id}", _await_wf(approve_park(Key.parse(run_id))), f"{run_id}a"
-    )
+    approve = _absurd_run(app, conn, f"a-{run_id}", _await_wf(approval_park(run_id)), f"{run_id}a")
     grant_event = f"budget-grant:{run_id},0"
     granted = _absurd_run(
         app, conn, f"g-{run_id}", _await_wf(budget_grant_name(run_id, 0)), f"{run_id}g"
     )
 
     found = {p.task_id: p.wake_event for p in read_absurd_parked(conn)}
-    assert found.get(approve) == f"approve;{run_id}"
+    assert found.get(approve) == approval_park(run_id).stored()
     assert found.get(granted) == grant_event
     app.close()
 
@@ -359,7 +355,7 @@ def test_the_pending_node_on_a_real_absurd_park_and_what_resume_does(conn):
     node disappears and no committed counterpart replaces it** — and the evidence the answer
     landed is the ops that ran after it."""
     run_id = f"pk{uuid.uuid4().hex[:8]}"
-    event = approve_park(Key.parse(run_id))
+    event = approval_park(run_id)
     name = event.stored()  # the text form, for the projection assertions below
     app = absurd()
     task_id = _absurd_run(app, conn, f"pending-{run_id}", _await_wf(event), run_id)
@@ -388,7 +384,7 @@ def test_the_pending_node_on_a_real_absurd_park_and_what_resume_does(conn):
     assert fold_cycles(graph, drop=(Index,)).nodes[-1].state == PARKED
 
     # --- the resume transition ---------------------------------------------------------------
-    app.emit_event(event, ruled({"ok": True}))  # Absurd events are by name
+    app.emit_event(event, decided({"ok": True}))  # Absurd events are by name
     snap = app.run_until_result(task_id)
     assert snap is not None
     assert snap.state == "completed", snap
@@ -445,31 +441,6 @@ def test_the_authority_park_table_covers_every_reserved_namespace_or_says_why():
         set(RESERVED_AUTHORITY_TAGS) - covered - set(NOT_A_PARK),
     )
     assert not (covered & set(NOT_A_PARK)), "a namespace cannot be both parked-on and excluded"
-
-
-def test_the_census_approve_minter_agrees_with_production():
-    """`_authority.approve_park` holds a COPY of `permission.approval_name`'s template — so pin it.
-
-    The copy exists because production derives its op key from an op's PLACEMENT while six callers
-    here hold an arbitrary `Key`. Duplication that cannot be removed can still be stopped from
-    drifting, and this is the cheap form: compose both ways and assert equality. Over several
-    generations, not just 0 — the coordinate is omitted at its default, so a copy that had never
-    heard of `generation` would agree at 0 and disagree everywhere else. Checking only the default
-    is how a pin like this passes while being worthless.
-    """
-    from effective.handlers.base import placed_key
-    from effective.ops import CHAIN_GENERATION
-    from effective.permission import approval_name
-
-    op = next(call_tool("x", {}, str))
-    for generation in (0, 1, 7):
-        token = CHAIN_GENERATION.set(generation)
-        try:
-            assert approve_park(placed_key(op), generation=generation) == approval_name(op), (
-                generation
-            )
-        finally:
-            CHAIN_GENERATION.reset(token)
 
 
 @pytest.mark.parametrize(

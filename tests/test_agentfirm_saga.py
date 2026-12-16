@@ -17,6 +17,7 @@ collection once, however a crash lands. Each control is a row of the table in
 from collections import Counter
 from collections.abc import Callable, Mapping
 from decimal import Decimal
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
@@ -32,7 +33,17 @@ from effective.govern import BudgetRefused, Exceeded
 from effective.handlers.durable import DurableHandler
 from effective.keys import Index, Key, Name, Subject, compose_key
 from effective.ops import LedgerRow
-from examples.agentfirm.ar import APPLY, REMIND, TERMS, Round, legs_of, resume, settle, settlement
+from examples.agentfirm.ar import (
+    APPLY,
+    REMIND,
+    TERMS,
+    Round,
+    about,
+    legs_of,
+    resume,
+    settle,
+    settlement,
+)
 from examples.agentfirm.cases import SLA_CAP
 from examples.agentfirm.erp.port import Apply, Erp, Kind
 from examples.agentfirm.erp.scripted import ScriptedOdoo
@@ -310,7 +321,9 @@ def test_a_grant_extends_a_retriable_leg_past_its_attempts(backend, granted):
     answers = iter([{"ok": False, "reason": "AP is closed today"}] * RETRIES + [OK])
     world = _world(ScriptedOdoo.seeded([SLA_CAP]).erp(), remind=lambda args: next(answers))
     round = fresh_round()
-    legs = legs_of(settlement(SLA_CAP, CREDIT, "r", round), SLA_CAP, round, grantor=grantor)
+    legs = legs_of(
+        settlement(SLA_CAP, CREDIT, "r", round), partial(about, SLA_CAP, round), grantor=grantor
+    )
     run_id = f"r-{uuid4().hex[:8]}"
     backend.register(run_id, lambda _run_id: saga(legs)(), world.domain(), Fault(None), ())
     snapshot = backend.run_until_result(backend.spawn(run_id, run_id))

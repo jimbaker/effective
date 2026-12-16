@@ -1,22 +1,36 @@
-"""The framework tracker's config, composed and resolved, with no research run and no service.
+"""One question asked of several subjects, as a config composed and resolved, with no research run
+and no service: the facts are shared, and each framework fills the question as a layer of its own.
 
     uv run python examples/configured_research.py
 
-It prints three sections, which the README copies between
-`<!-- output: examples/configured_research.py#NAME -->` markers:
+It prints three sections:
 
-| section    | what it shows                                                             |
-|------------|---------------------------------------------------------------------------|
-| `resolved` | one framework's run as the tracker reads it, and the layer that set it    |
+| section    | what it shows                                                              |
+|------------|----------------------------------------------------------------------------|
+| `resolved` | one framework's run, and the layer that set its question                   |
 | `digest`   | a digest follows the values: another layer setting the same value keeps it |
-| `refused`  | the shared config with no framework, and a layer naming a cell not there  |
+| `refused`  | the shared config with no framework, and a layer naming a cell not there   |
 """
 
 import json
 
 from effective import config as cfg
-from examples.deep_research.settings import Research
-from examples.deep_research.tracked import TRACKED, framework
+from examples.deep_research.settings import RESEARCH, Research
+
+TRACKED = cfg.union(
+    RESEARCH,
+    cfg.given("cells.developer", "the company or organization that develops it"),
+    cfg.given("cells.language", "the programming language it is written in"),
+    cfg.given("cells.license", "the license its source code is released under"),
+    cfg.given("cells.durable", "whether a run resumes from its last completed step after a crash"),
+)
+"""What is asked of every framework: a run's settings, and each fact as a setting of its own. The
+question is declared, and each framework fills it."""
+
+
+def framework(name: str) -> cfg.Config:
+    """`TRACKED` asking about `name`, which is the layer that sets the question."""
+    return cfg.over(TRACKED, cfg.given("question", name), layer=name)
 
 
 def section(name: str) -> None:

@@ -10,9 +10,11 @@
 |----------------|------------------------------------------------------------------------------|
 | bind, declare  | `given(name, value, schema=None)`, `declare(name, schema)`                   |
 | compose        | `union(*parts)`, `over(base, change, layer=L)`, `within(prefix, c)`, `empty` |
-| give a schema  | `STR`, `INT`, `FLOAT`, `BOOL`, `SECRET`, `optional`, `list_of`, `record`     |
+| give a schema  | `STR`, `INT`, `FLOAT`, `BOOL`, `SECRET`, `optional`, `list_of`, `record`,    |
+|                | `one_of(tag, cases)`, and `map_of`, a family of names when it is declared    |
 | name a secret  | `SecretRef(scope=..., name=..., purpose=...)`, which never holds the value   |
 | read           | `resolve(config, Model)`, `digest`, `history`, `Config`                      |
+| from a model   | `of(Model)`: its fields' defaults bound, the rest declared, at their types   |
 | refused, built | `Conflict`, `Mistyped`, `Undeclared`, `NameCollision`, `Malformed`           |
 | refused, read  | `UnboundName`, `Undeclared`, `Reshaped`, and the model's `ValidationError`   |
 
@@ -45,6 +47,9 @@ from effective.config.combinator import (
     given,
     history,
     list_of,
+    map_of,
+    of,
+    one_of,
     optional,
     over,
     record,
@@ -77,6 +82,9 @@ __all__ = [
     "given",
     "history",
     "list_of",
+    "map_of",
+    "of",
+    "one_of",
     "optional",
     "over",
     "record",

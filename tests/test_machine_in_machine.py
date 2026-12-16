@@ -213,7 +213,7 @@ def test_an_inner_run_THAT_SAYS_NOTHING_is_REFUSED_rather_than_silently_dropped(
     """THE OBLIGATION, and the reason it can be an obligation rather than a hazard.
 
     Both machines compose their address from a `run_id`, so an inner run that adds no coordinates
-    composes the same `event_id` twice. The store's ruling is total over (writer known?) x
+    composes the same `event_id` twice. The store's decision is total over (writer known?) x
     (holder known?) x (same task?) x (same placement?), and nesting lands on the one row that
     REFUSES: the inner machine
     runs inline, so it is the SAME task, while its ledger append sits under the outer's frames, so
@@ -268,7 +268,7 @@ def test_a_finished_run_NAMES_the_rows_it_appended(app):
 
 
 def test_the_state_that_RAN_the_inner_machine_reaches_the_canonical_record(app):
-    """The audit's reading of a nesting, and the ruling it forces.
+    """The audit's reading of a nesting, and the decision it forces.
 
     The inner postamble appends inside the outer state's scope, so the tape says REVIEW reached
     the append-only ledger. It did: the machine REVIEW ran wrote those rows, and a nesting that

@@ -2,7 +2,7 @@
 
 The cases are generated: every race of up to four branches, every `k`, every way its branches
 split into earlier successes, this batch's successes and failures, and branches still running,
-and both answers to whether the deadline has arrived. Each property is one the race's rulings
+and both answers to whether the deadline has arrived. Each property is one the race's decisions
 state, and a pin collects every case that breaks it.
 
 Eligibility is settled before `decide` sees a batch: a success that landed at or after the

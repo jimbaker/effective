@@ -1,0 +1,17 @@
+# The firm's books on an Odoo server, over `local.yaml`:
+#
+#   FIRM_CONFIG=deploy/local.yaml:deploy/odoo.yaml
+#
+# The server is the one `just odoo-up` starts. `name` sets these books apart from any others in the
+# database, so a store begun afresh takes a name of its own. The password is read from the
+# environment at each call, and is never in the config, the run, or its records.
+books:
+  kind: odoo
+  url: http://127.0.0.1:18069
+  db: spike
+  user: admin
+  password: {scope: firm, name: odoo, purpose: erp}
+  name: main
+operating:
+  stores:
+    firm: {kind: environ, variables: {odoo: EFFECTIVE_ODOO_PASSWORD}}

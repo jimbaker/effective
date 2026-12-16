@@ -1,21 +1,22 @@
 """The root scope: the governance a store holds over every run it admits.
 
-| what holds                                                  | where           | run on      |
-|-------------------------------------------------------------|-----------------|-------------|
-| a task carries the root in force at its insert, a duplicate | the engine      | both        |
-| spawn its first stamp                                       |                 |             |
-| no revision lands between an admission's read and insert    | the engine      | SQLite file |
-| an admission commits apart from a worker's transaction      | the engine      | Postgres    |
-| the root's history cannot be rewritten                      | the store       | both        |
-| a parked run reads its record before its registration       | the handler     | SQLite      |
-| the root gates a run beside its own governance              | the handler     | SQLite      |
-| the root and a run each approve a policy of one name        | the handler     | SQLite      |
-| a root's policy meets a kind that requires it               | the handler     | SQLite      |
-| a ruling is taken only from a ruler the root in force names | the engine      | both        |
-| a child is pinned to its parent's own governance alone      | the handler     | SQLite      |
-| a run marked for a root that its params lack is refused     | the handler     | SQLite      |
+| what holds                                                        | where       | run on      |
+|-------------------------------------------------------------------|-------------|-------------|
+| a task carries the root in force at its insert, a duplicate       | the engine  | both        |
+| spawn its first stamp                                             |             |             |
+| no revision lands between an admission's read and insert          | the engine  | SQLite file |
+| an admission commits apart from a worker's transaction            | the engine  | Postgres    |
+| the root's history cannot be rewritten                            | the store   | both        |
+| a parked run reads its record before its registration             | the handler | SQLite      |
+| the root gates a run beside its own governance                    | the handler | SQLite      |
+| the root and a run each approve a policy of one name              | the handler | SQLite      |
+| a root's policy meets a kind that requires it                     | the handler | SQLite      |
+| a decision is taken only from an approver the root in force names | the engine  | both        |
+| a child is pinned to its parent's own governance alone            | the handler | SQLite      |
+| a run marked for a root that its params lack is refused           | the handler | SQLite      |
 """
 
+import json
 import sqlite3
 from contextlib import closing
 from uuid import uuid4
@@ -35,8 +36,8 @@ from effective.keys import Name, Segment, compose_key
 from effective.ops import FEATURES_PARAM, GOVERNANCE_PARAM, ROOT_PARAM, LedgerRow
 from effective.parked import answer
 from effective.permission import (
+    ApprovalPolicy,
     Governance,
-    MandateConfig,
     PositiveConfig,
     RootScope,
     Unregistered,
@@ -44,12 +45,12 @@ from effective.permission import (
 )
 from effective.spawning import spawn_child
 
-WRITE_OFF = MandateConfig(
+WRITE_OFF = ApprovalPolicy(
     policy="approve-write-off",
     row="write-off",
     prompt="approve this write-off?",
     measure="amount",
-    rulers={"controller": 1000},
+    approvers={"controller": 1000},
     terms=("amount",),
 )
 OFFICE = Governance(gate="office", policies=(WRITE_OFF,))
@@ -150,8 +151,8 @@ def test_no_revision_lands_between_an_admissions_read_and_its_insert(tmp_path, m
         read = spawner._root
         refused: list[str] = []
 
-        def then_set() -> RootScope | None:
-            held = read()
+        def then_set(queue: str | None = None) -> RootScope | None:
+            held = read(queue)
             try:
                 operator.set_root(POSITIVE, by="operator")
             except sqlite3.OperationalError as locked:
@@ -210,9 +211,22 @@ def test_a_forked_process_admits_on_a_connection_of_its_own(rooted, monkeypatch)
     childs[0].close()
 
 
-def test_a_task_spawned_onto_another_queue_carries_that_queues_root(rooted):
+def test_a_task_spawned_onto_another_queue_carries_that_queues_root(rooted, tmp_path):
     if isinstance(rooted, SqliteBackend):
-        pytest.skip("SQLite has one queue")
+        here = SqliteApp(str(tmp_path / "runs.db"))
+        there = SqliteApp(str(tmp_path / "runs.db"), queue="held")
+        try:
+            held = there.set_root(POSITIVE, by="operator")
+            here.set_root(OFFICE, by="operator")
+            task = here.spawn(f"noop-{uuid4().hex[:8]}", {}, queue="held")
+            (params,) = here.conn.execute(
+                "SELECT params FROM tasks WHERE task_id = ? AND queue = 'held'", (task,)
+            ).fetchone()
+            assert json.loads(params)[ROOT_PARAM] == held.model_dump(mode="json")
+        finally:
+            here.close()
+            there.close()
+        return
     import psycopg
 
     from effective.engines.absurd import AbsurdEngine
@@ -248,8 +262,8 @@ def test_a_parked_run_its_root_governs_reads_its_record_before_its_registration(
     in_process.register(
         name, lambda _rid: _writes_off(500), _spawning(in_process), Fault(), (), governance=OFFICE
     )
-    ruling = {"answers": {"root:approve-write-off": {"decision": "approve", "effect": effect}}}
-    answer(in_process.engine, asked, ruling, by=Segment("controller"))
+    decision = {"answers": {"root:approve-write-off": {"decision": "approve", "effect": effect}}}
+    answer(in_process.engine, asked, decision, by=Segment("controller"))
     assert in_process.run_until_result(task).result == "written off"
 
 
@@ -353,22 +367,25 @@ def test_a_governance_holds_a_policy_named_apart_from_the_roots(policies, refuse
         Governance.model_validate({"gate": "office", "policies": policies})
 
 
-def test_the_root_and_a_run_each_approve_a_policy_they_both_name_by_their_own_ruler(in_process):
-    """One ruler answers the run's ask; the root's waits for the root's ruler."""
-    cfo = WRITE_OFF.model_copy(update={"rulers": {"cfo": 1000, "controller": 0}})
+def test_the_root_and_a_run_each_approve_a_policy_they_both_name_by_their_own_approver(in_process):
+    """One approver answers the run's ask; the root's waits for the root's approver."""
+    cfo = WRITE_OFF.model_copy(update={"approvers": {"cfo": 1000, "controller": 0}})
     in_process.engine.set_root(Governance(gate="firm", policies=(cfo,)), by="operator")
     task = in_process.spawn(_registered(in_process, lambda: _writes_off(500), OFFICE), "r0")
-    for ruler, policy in (("controller", "approve-write-off"), ("cfo", "root:approve-write-off")):
+    for approver, policy in (
+        ("controller", "approve-write-off"),
+        ("cfo", "root:approve-write-off"),
+    ):
         in_process.run_until_result(task)
         (asked,) = in_process.parked(task)
         effect = bindings(in_process.ledger_payloads("r0"), asked.wake_event)[policy]
-        ruling = {"answers": {policy: {"decision": "approve", "effect": effect}}}
-        answer(in_process.engine, asked, ruling, by=Segment(ruler))
+        decision = {"answers": {policy: {"decision": "approve", "effect": effect}}}
+        answer(in_process.engine, asked, decision, by=Segment(approver))
     assert in_process.run_until_result(task).result == "written off"
 
 
 LEFT = Governance(
-    gate="office", policies=(WRITE_OFF.model_copy(update={"rulers": {"cfo": 1000}}),)
+    gate="office", policies=(WRITE_OFF.model_copy(update={"approvers": {"cfo": 1000}}),)
 )
 """The office's root once its controller has left."""
 
@@ -376,9 +393,9 @@ LEFT = Governance(
 @pytest.mark.parametrize(
     ("later", "by", "settles"),
     [((), "controller", True), ((), "stranger", False), ((LEFT,), "controller", False)],
-    ids=["a registered ruler", "an unregistered ruler", "a ruler who has left"],
+    ids=["a registered approver", "an unregistered approver", "an approver who has left"],
 )
-def test_a_ruling_is_taken_only_from_a_ruler_the_root_in_force_registers(
+def test_a_decision_is_taken_only_from_an_approver_the_root_in_force_registers(
     rooted, later, by, settles
 ):
     rooted.engine.set_root(OFFICE, by="operator")
@@ -389,11 +406,11 @@ def test_a_ruling_is_taken_only_from_a_ruler_the_root_in_force_registers(
     for revision in later:
         rooted.engine.set_root(revision, by="operator")
     effect = bindings(rooted.ledger_payloads(run), asked.wake_event)["root:approve-write-off"]
-    ruling = {"answers": {"root:approve-write-off": {"decision": "approve", "effect": effect}}}
+    decision = {"answers": {"root:approve-write-off": {"decision": "approve", "effect": effect}}}
     if settles:
-        answer(rooted.engine, asked, ruling, by=Segment(by))
+        answer(rooted.engine, asked, decision, by=Segment(by))
     else:
         with pytest.raises(Unregistered, match=by):
-            answer(rooted.engine, asked, ruling, by=Segment(by))
+            answer(rooted.engine, asked, decision, by=Segment(by))
     snap = rooted.run_until_result(task)
     assert (snap.result == "written off", bool(rooted.parked(task))) == (settles, not settles)

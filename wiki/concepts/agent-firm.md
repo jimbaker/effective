@@ -7,10 +7,11 @@ time, so the firm assigns roles, binds each approval to its effect, and keeps a 
 answers to. Its worked example is an accounts-receivable firm, `src/examples/agentfirm/`: a
 customer pays short of an invoice, and the firm applies the payment, records what is still owed,
 has its model explain the gap and an outside critic check it against the contract, posts the
-credit the contract grants once a ruler other than its proposer approves it, and supervises the
-rest (`settle_cash`, ADR-0027). `uv run python -m examples.agentfirm sla-cap` runs one case
-through the firm's tasks (`assembly.py`); the module docstring has the others. `uv run python -m
-examples.agentfirm.gaps` runs two controls the firm holds. The round-based sections below
+credit the contract grants once an approver other than its proposer approves it, and supervises the
+rest (`settle_cash`, ADR-0027). [`resolve.sh`](../../src/examples/agentfirm/resolve.sh) runs one case
+through the firm's tasks (`assembly.py`) with the operating commands, on a scripted Odoo or a live
+one, as the deployment says. `uv run python -m examples.agentfirm.gaps` shows two controls the firm
+holds and what one of them prevents, scoring the models' decision and the books apart. The round-based sections below
 describe the `ar.settle` library and its saga.
 
 ## The composition
@@ -23,7 +24,7 @@ describe the `ar.settle` library and its saga.
 | explain | an ask through a `Gated` channel: a credit within the shortfall, on the case's documents and the firm's rules | `engage.py`, `resolve.py` |
 | engage | an outside critic's review of the proposal, re-asked with the reason when a citation is not held: a `fixpoint` under `repair:engage`, one level per ask | `engage.py`, `critic.py` |
 | claim | the round, read and then claimed on the ledger by the settlement's claimant, a name minted from its task and placement that replay reads back: a settlement whose round another holds ends `Superseded` whatever its credit, before it asks when the read finds the holder and at the claim when the holder claimed after the read | `ar.py` |
-| authorize | a `govern` policy parking the claim on any case that breaks an invariant, a $0 credit included, until an approver the host names, other than its proposer, approves it; the ask names the credit and the deduction and binds the digest of the terms row, which carries the digest of the settlement's plan, and the ruling names that digest, so a credit nobody approved holds no round and a plan nobody approved runs no leg (ADR-0027 §4 and §15); each ask and each ruling is a ledger row, paired by pass | `resolve.py` |
+| authorize | a `govern` policy parking the claim on any case that breaks an invariant, a $0 credit included, until an approver the host names, other than its proposer, approves it; the request names the credit and the deduction and binds the digest of the terms row, which carries the digest of the settlement's plan, and the decision names that digest, so a credit nobody approved holds no round and a plan nobody approved runs no leg (ADR-0027 §4 and §15); each request and each decision is a ledger row, paired by pass | the caller's gate, as in `tests/test_agentfirm_binding.py`; the firm's own credit policy is in `sla/authority.py` |
 | act | `saga` over the legs built from the settlement's plan, which is data: compensable legs, at most one pivot, then retriable legs, checked at construction; a retriable leg is a `fixpoint` under `retry:{leg}`, one level per attempt, which a grantor may extend | `saga.py`, `ar.py` |
 | end | how the settlement ended, appended to the ledger once its saga does: completed, compensated or unlanded; a round after the first opens only once the round before it ended compensated | `ar.py` |
 | settle the books | `firm`: a `fixpoint` under `firm:{books}` whose passes advance every open case concurrently by its settlement's records (`settle_cash`), until two passes agree and no open case is one a later pass can move, or the pass budget runs out (ADR-0027 §11 and §12) | `firm.py` |
@@ -59,7 +60,7 @@ flowchart LR
 
 The op an approval gates is the settlement's claim of its round: the terms row, which names the
 invoice, the credit, the deduction and the digest of the settlement's plan. The policy parks the
-claim with an ask that binds the digest of that row, and the ruling has to name the same digest.
+claim with a request that binds the digest of that row, and the decision has to name the same digest.
 
 ```mermaid
 sequenceDiagram
@@ -68,29 +69,29 @@ sequenceDiagram
     participant L as ledger
     participant C as controller
     S->>G: claim the round (terms row: invoice, credit, deduction, plan)
-    G->>L: ask row: the terms, the digest it binds, the park
+    G->>L: request row: the terms, the digest it binds, the park
     G-->>S: park
-    C->>L: read the ask
-    C->>S: ruling: decision and the digest it rules on
-    S->>G: resume with the ruling
+    C->>L: read the request
+    C->>S: decision: approve or reject, and the digest it is on
+    S->>G: resume with the decision
     alt the digest is another effect's, or none
-        G-->>S: refused before the policy reads the decision, with no ruling row
-    else the ruler is the proposer
-        G->>L: ruling row: the proposer, and what it answered
-        G->>L: ask again, naming the proposer
+        G-->>S: refused before the policy reads the decision, with no decision row
+    else the approver is the proposer
+        G->>L: decision row: the proposer, and what it answered
+        G->>L: request again, naming the proposer
         G-->>S: park
-    else denied
-        G->>L: ruling row: who ruled, and what
-        G-->>S: refused, naming the ruler: the case stays open, denied
+    else rejected
+        G->>L: decision row: who decided, and what
+        G-->>S: refused, naming the approver: the case stays open, denied
     else approved
-        G->>L: ruling row: who ruled, and what
+        G->>L: decision row: who decided, and what
         G->>L: the terms row lands: the round is claimed
         S->>S: run the legs, refused if the plan has changed
     end
 ```
 
-A ruling on another effect is refused before the policy reads its decision, so an approval of $5,000
-cannot release a claim of $12,000, and an approval of one plan cannot release another. The ruler is
+A decision on another effect is refused before the policy reads its answer, so an approval of $5,000
+cannot release a claim of $12,000, and an approval of one plan cannot release another. The approver is
 a name the answering surface asserts, and authenticating it is the host's. The
 binding's law is on [concepts/authority](authority.md).
 
@@ -187,7 +188,7 @@ canonical head nor answers a canonical adopter. The driver folds the
 head by reading adoptions upward and admits a run there; the run never reads the head itself.
 
 `factors.py` projects one resolution's factors of production from the record that holds each:
-assignment from the manifest, human judgment (H) from the ask and ruling rows of the run's own
+assignment from the manifest, human judgment (H) from the request and decision rows of the run's own
 lineage, agent labor (A) from the tape's model steps and capital (C) from their recorded spend,
 knowledge (K) from the pin. `score.py` reads the outcome (Y) off the books against each case's gold
 credit, outside the firm, so a superseded run scores as the credit its round holds. `interaction`
@@ -205,7 +206,7 @@ narrower than it:
 
 | factor | in theory | the proxy the firm records |
 |---|---|---|
-| $H$ | the principal's attention and judgment | the asks and rulings, and who ruled each |
+| $H$ | the principal's attention and judgment | the requests and decisions, and who decided each |
 | $A$ | the work agents do | the committed model calls |
 | $C$ | what the work consumes | the committed calls' recorded spend; a call lost before its record is missing |
 | $K$ | the firm's rules and procedures | the pinned snapshot |
@@ -265,26 +266,27 @@ protocol.
 
 | control | what holds | pin |
 |---|---|---|
-| crash-safe settlement | a settlement posts one memo and applies it and the payment once, so the invoice owes the gap less the credit: at every durable crash point on both engines against the scripted ERP; through adapter faults around each write and in an unbroken durable run against live Odoo | `tests/test_agentfirm_saga.py`, `tests/test_agentfirm_resolve.py`, `tests/test_agentfirm_erp_port.py` |
-| evidence doesn't move money | the firm's committed effects do not read the notes and tickets, over generated variants of them | `tests/test_agentfirm_resolve.py` |
-| a review acts through its answer | a critique changes the run at its own result and nowhere else; an uncited one posts nothing | `tests/test_agentfirm_resolve.py` |
+| crash-safe settlement | a settlement posts one memo and applies it and the payment once, so the invoice owes the gap less the credit: at every durable crash point on both engines against the scripted ERP; through adapter faults around each write and in an unbroken durable run against live Odoo | `tests/test_agentfirm_saga.py`, `tests/test_agentfirm_controls.py`, `tests/test_agentfirm_erp_port.py` |
+| evidence doesn't move money | the firm's committed effects do not read the notes and tickets, over generated variants of them | `tests/test_agentfirm_controls.py` |
+| a review acts through its answer | a critique changes the run at its own result and nowhere else; an uncited one posts nothing | `tests/test_agentfirm_controls.py`, `tests/test_agentfirm_resolution.py` |
 | deduction review | a critic finds the $12,000 entitlement in Bob's contract under the $30,000 his company deducted, and its run replays, against the scenario it reviewed, without asking a model | `tests/test_agentfirm_engage.py` pins the program; `tests/test_agentfirm_paper_review.py` replays the three haiku runs `src/examples/agentfirm/deduction_review.py` banked from a live model, each finding the entitlement |
-| separation of duties | an approval by the proposer does not count, and the claim parks again | `tests/test_agentfirm_resolve.py` |
-| an approver holds the role | a ruling counts only from a ruler the host's approver set holds; any other ruling, approval or denial, parks the claim again, naming its ruler, and a replay walks the same rulings. The set is a `Set` of rulers and must answer a replay as it answered the run. Every ruling takes one of the gate's passes, so a run an outsider answers past the pass bound fails, posting nothing | `tests/test_agentfirm_resolve.py` |
-| approved as asked and planned | a resume deriving other terms, or under a plan with a step added, removed or changed, is refused before any leg, and so is a continuation under a changed plan; another policy's refusal in the approval's words is no denial. `formal/quint/plan_license.qnt` checks that every leg sent is the plan the ruling named and the claim recorded, across two workers, two rounds and a deploy at each crash ([concepts/claims](claims.md)) | `tests/test_agentfirm_binding.py` |
-| approved as proposed | the attempt resumed after the approval replays the recorded proposal and review, and asks no model | `tests/test_agentfirm_resolve.py` |
+| separation of duties | an approval by the proposer does not count, and the claim parks again | `tests/test_agentfirm_controls.py` |
+| an approver holds the role | a decision counts only from an approver the host's approver set holds; any other decision, approval or rejection, parks the claim again, naming its approver, and a replay walks the same decisions. The set is a `Set` of approvers and must answer a replay as it answered the run. Every decision takes one of the gate's passes, so a run an outsider answers past the pass bound fails, posting nothing | `tests/test_agentfirm_controls.py` |
+| approved as asked and planned | a resume deriving other terms, or under a plan with a step added, removed or changed, is refused before any leg, and so is a continuation under a changed plan. `formal/quint/plan_license.qnt` checks that every leg sent is the plan the decision named and the claim recorded, across two workers, two rounds and a deploy at each crash ([concepts/claims](claims.md)) | `tests/test_agentfirm_binding.py` for a round, `tests/test_agentfirm_posting.py` for a credit |
+| only an approver denies | another policy's refusal of the credit fails the settlement, and is no rejection | `tests/test_agentfirm_controls.py` |
+| approved as proposed | the attempt resumed after the approval replays the recorded proposal and review, and asks no model | `tests/test_agentfirm_controls.py`, `tests/test_agentfirm_resolution.py` |
 | rejection unwinds | a rejected notice unapplies the memo and the payment, then reverses the memo, every entry posted and matched | `tests/test_agentfirm_saga.py` |
 | each apply once | an apply sent by an attempt whose lease expired lands nothing after the compensation that undid it, for the payment and the memo; each undo names the apply it releases, and an earlier round's undo leaves a match a later round holds. `formal/quint/erp_claim.qnt` checks the protocol over every interleaving of two attempts in each of two rounds; the books hold wherever a first attempt's lease expires and wherever its held op lands, on both engines | `tests/test_agentfirm_stale_apply.py`, `tests/test_agentfirm_erp_port.py` |
-| credit within the shortfall | a settlement refuses a credit its payment's shortfall does not absorb, in whole cents from $0 to the shortfall, before anything is claimed or applied; the firm's proposal is held to the same rule | `tests/test_agentfirm_rounds.py`, `tests/test_agentfirm_resolve.py` |
+| credit within the shortfall | a settlement refuses a credit its payment's shortfall does not absorb, in whole cents from $0 to the shortfall, before anything is claimed or applied; the firm's proposal is held to the same rule | `tests/test_agentfirm_rounds.py`, `tests/test_agentfirm_resolution.py` |
 | no step without its undo | a saga whose order cannot be compensated is refused before it runs | `tests/test_agentfirm_saga.py` |
 | closed-period reversal handling | a reversal whose period locked posts in the open period | `tests/test_agentfirm_saga.py` |
-| no duplicate settlement | a case resolved twice in one round settles once, in sequence or gathered, and a second settlement of the round makes no ERP call, whichever claims first, in every schedule of their ops within two switches and every crash at one; a second credit is superseded and does nothing; a denied or unanswered credit holds no round; a round starts only once the round before it has ended | `tests/test_agentfirm_rounds.py`, `tests/test_agentfirm_resolve.py`, `tests/test_agentfirm_saga.py` |
+| no duplicate settlement | a case resolved twice in one round settles once, in sequence or gathered, and a second settlement of the round makes no ERP call, whichever claims first, in every schedule of their ops within two switches and every crash at one; a second credit is superseded and does nothing; a denied or unanswered credit holds no round; a round starts only once the round before it has ended | `tests/test_agentfirm_rounds.py`, `tests/test_agentfirm_settle.py`, `tests/test_agentfirm_saga.py` |
 | the books settle | the firm settles the canonical cases in two passes, three when a proposal stops once; a case stopped every time, or denied, stays open beside its settling siblings; a completed case is not credited again, a compensated one settles in the next round, and an unlanded one continues its round | `tests/test_agentfirm_fixpoint.py` |
 | twice is once | two runs of the firm, the first converged with every case closed, equal one in the books and the customer's notices: the canonical firm run twice, two runs of one case in every schedule within one switch, and one run crashed at every op | `tests/test_agentfirm_fixpoint.py` |
-| admitted case | a run reads the case its manifest admitted, on every attempt and every replay | `tests/test_agentfirm_resolve.py` |
+| admitted case | a run reads the case its manifest admitted, on every attempt and every replay | `tests/test_agentfirm_assembly.py` |
 | knowledge snapshot | an old run replays after the head advances; a no-op delta briefs byte for byte; two adopters leave one row; a mismatched snapshot is refused; hypothetical arms in books of their own leave the canonical round alone | `tests/test_agentfirm_knowledge.py` |
-| factors | model calls match the world's, short only by a crash's lost record; each ruler is named from the ledger alone; the books score a wrong credit wrong; the example's own run, spawned under the v1 contract, spends what its tape recorded | `tests/test_agentfirm_factors.py`, `tests/test_agentfirm_example.py` |
-| interaction test | the instrument measures no interaction in a null or additive world, flips with its labels, refuses a missing outcome, and misses an interaction read off completion | `tests/test_agentfirm_interaction.py` |
+| factors | model calls match the world's, short only by a crash's lost record; each approver is named from the ledger alone; the models' decision and the books are scored apart, so a wrong decision the contract capped scores wrong in the first and right in the second; a run through the operating functions, spawned under the v1 contract, spends what its tape recorded | `tests/test_agentfirm_factors.py`, `tests/test_agentfirm_gaps.py` |
+| interaction test | the instrument measures no interaction in a null or additive world, flips with its labels, refuses a missing outcome, and reads an interaction off the decision that the books, capped by the contract, do not show | `tests/test_agentfirm_interaction.py` |
 
 The port's own suite, `tests/test_agentfirm_erp_port.py`, faults every call each op makes, before
 it and after it committed, and explores every schedule of two overlapping attempts of one op under
@@ -295,5 +297,5 @@ one key with at most three switches (`tests/_turns.py`). `just odoo-test` runs t
 | | why |
 |---|---|
 | another vendor | QuickBooks and Xero keep keys for a limited time; the port's contract assumes the ERP keeps them |
-| a gathered park waking on any branch | a gathered park exposes its lowest branch's ask alone, so the first approved proposal the run resumes owns a round; no engine wakes a gathered park on any branch's ask |
+| a gathered park waking on any branch | a gathered park exposes its lowest branch's request alone, so the first approved proposal the run resumes owns a round; no engine wakes a gathered park on any branch's request |
 | the firm improving its own knowledge | an adoption is made by hand; `evolve`, and the complementarity of agent labor and organizational knowledge it would test, are not built. The interaction test runs on scripted worlds, which tests the instrument and nothing about the firm |

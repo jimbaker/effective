@@ -31,7 +31,6 @@ two key schemes.
 import asyncio
 import copy
 import inspect
-import json
 import math
 import threading
 import time
@@ -40,7 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from types import MemberDescriptorType
 from typing import (
@@ -55,13 +54,13 @@ from typing import (
     runtime_checkable,
 )
 
-from pydantic import BaseModel
-from pydantic_core import PydanticSerializationError, to_jsonable_python
+from pydantic_core import to_jsonable_python
 
 from effective.api import Effect, direct_tool_key
 from effective.choice import Choice, Ending, Raised, Refusal, Stopped, Unchosen, Won, decide
 from effective.config.combinator import Config
 from effective.cost import RELEASE, RecordedFormat, holding
+from effective.digest import _prepared, _refuse_iterators, _refuse_lossy
 from effective.digest import canonical_form as canonical_form
 from effective.digest import content_digest as content_digest
 from effective.domain import SPAWN_TOOL, AskLLM, CallTool, DomainOp, Judge, OpKind, op_kind
@@ -81,6 +80,7 @@ from effective.keys import (
 from effective.keys.frame import split_frames
 from effective.keys.grammar import PATH_SEPARATOR, KeySyntaxError
 from effective.layers import current_op_name, note_on, op_name_scope, run_scope
+from effective.markdown import plain
 from effective.ops import (
     AppendLedgerRow,
     AwaitEvent,
@@ -113,8 +113,8 @@ from effective.ops import (
 def walk_run(*, features: Config = RELEASE) -> Iterator[None]:
     """The per-run ambient every walk establishes at its entry.
 
-    | establishes        | so that                                                          |
-    |--------------------|------------------------------------------------------------------|
+    | establishes                   | so that                                                     |
+    |-------------------------------|-------------------------------------------------------------|
     | `chain_held(ChainPosition())` | the chain state a `descend` grant name reads starts at this |
     |                               | task, and the caller's returns after it                     |
     | `run_scope()`                 | `layers.layer_run_state` hands out one dict for the run     |
@@ -137,48 +137,66 @@ def branch_scope() -> Iterator[None]:
     """The ambient a gather or race branch enters: a frame of the run, so it keeps the run's
     chain state and meter.
 
-    | establishes     | so that                                                          |
-    |-----------------|------------------------------------------------------------------|
-    | `run_scope()`   | the branch accrues in its own layer dict, apart from its siblings |
+    | establishes     | so that                                                            |
+    |-----------------|--------------------------------------------------------------------|
+    | `run_scope()`   | the branch accrues in its own layer dict, apart from its siblings  |
     | no open forward | a branch of a layer's gather places its ops apart from the layer's |
-    |                 | forwards, which its thread would otherwise share                  |
+    |                 | forwards, which its thread would otherwise share                   |
     """
     with run_scope(), _forwards_cleared():
         yield
 
 
 class UnshowableEffect(ValueError, Unretryable):
-    """An op whose effect has no canonical form, so a reviewer cannot be shown what they would
-    approve."""
+    """An op holding a value that has no canonical form, or that reading would spend, so a reviewer
+    cannot be shown what they would approve. The message gives the reason, and names the first of a
+    tool's arguments that has one."""
 
-    def __init__(self, op: WorkflowOp) -> None:
-        super().__init__("an op's effect has no canonical form", type(op).__name__)
+    def __init__(self, op: WorkflowOp, why: Exception) -> None:
+        named = step_name_text(op.name) if isinstance(op, Step) else type(op).__name__
+        super().__init__(plain(t"{named} cannot be shown for approval: {why}"))
+
+
+def _arguments(args: Mapping[str, Any]) -> dict[str, Any]:
+    """A tool's arguments as `_shown` gives each, or the first that it refuses, by name."""
+    shown: dict[str, Any] = {}
+    for name, value in args.items():
+        try:
+            shown[name] = _shown(value)
+        except (ValueError, RecursionError) as why:
+            raise ValueError(plain(t"its argument {name!r}: {why}")) from why
+    return shown
 
 
 def effect_of(op: WorkflowOp) -> Any:
     """What ``op`` would do to the world, in canonical form: the value an approval of it is about.
 
-    | op                    | its effect                                                     |
-    |-----------------------|----------------------------------------------------------------|
-    | a `Step` over a tool  | the tool's name and its arguments                              |
-    | a `Step` over a model | a digest of the request, and the response schema               |
-    | `AppendLedgerRow`     | the row                                                        |
-    | `ReadLedgerRow`       | the id it reads                                                |
-    | `StoreArtifact`       | the content type, and a digest of the value                    |
-    | `SleepUntil`          | the wake time                                                  |
+    | op                    | its effect                                                      |
+    |-----------------------|-----------------------------------------------------------------|
+    | a `Step` over a tool  | the tool's name and its arguments                               |
+    | a `Step` over a model | a digest of the request, and the response schema                |
+    | `AppendLedgerRow`     | the row                                                         |
+    | `ReadLedgerRow`       | the id it reads                                                 |
+    | `StoreArtifact`       | the content type, and a digest of the value                     |
+    | `SleepUntil`          | the wake time                                                   |
+    | `AwaitEvent`          | the event, its addressing, its deadline, and an answer's schema |
     | `Respawn`             | the task, run, generation, grant and params, and a state digest |
-    | a structural op       | `None`: each op its body yields is gated on its own            |
+    | a structural op       | `None`: each op its body yields is gated on its own             |
 
     A key reads as its stored text. A prompt is too large to show a reviewer, and its digest still
-    tells two requests apart."""
+    tells two requests apart.
+
+    An op holding an iterator or a value with no JSON form is refused (`UnshowableEffect`). A field
+    reads as its model's own serializer gives it, so an approval covers what the serializer says,
+    and neither what it masks nor a field kept out of the dump."""
     try:
         return _effect(op)
-    except PydanticSerializationError as unencodable:
-        raise UnshowableEffect(op) from unencodable
+    except (ValueError, RecursionError) as why:
+        raise UnshowableEffect(op, why) from why
 
 
 def effect_digest(op: WorkflowOp) -> Segment:
-    """The digest of what `op` would do to the world, which a ruling that binds the op names."""
+    """The digest of what `op` would do to the world, which a decision that binds the op names."""
     return digest_atom(effect_of(op))
 
 
@@ -193,7 +211,14 @@ def _effect(op: WorkflowOp) -> Any:
         case StoreArtifact(value=value, content_type=content_type):
             return {"content_type": content_type, "digest": content_digest(_shown(value))}
         case SleepUntil(when=when):
-            return {"when": to_jsonable_python(when)}
+            return {"when": _instant(when)}
+        case AwaitEvent(name=name, schema=schema, addressing=addressing, deadline=deadline):
+            return {
+                "event": name.stored(),
+                "addressing": addressing.value,
+                "deadline": None if deadline is None else _instant(deadline),
+                "schema": _spelled(schema),
+            }
         case Respawn(task=task, generation=generation, state=state, params=params, run_id=run_id):
             return {
                 "task": task,
@@ -203,16 +228,22 @@ def _effect(op: WorkflowOp) -> Any:
                 "params": _shown(params),
                 "state": content_digest(_shown(state)),
             }
-        case AwaitEvent() | Gather() | Race() | Scoped():
+        case Gather() | Race() | Scoped():
             return None
         case unreachable:
             assert_never(unreachable)
 
 
+def _instant(when: datetime) -> Any:
+    """`when` as JSON, in UTC: JSON keeps an offset's minutes and drops its seconds, so two
+    instants could be spelled alike."""
+    return to_jsonable_python(when.astimezone(UTC))
+
+
 def _domain_effect(op: DomainOp[Any]) -> Any:
     match op:
         case CallTool(name=name, args=args):
-            return {"tool": name, "args": _shown(args)}
+            return {"tool": name, "args": _arguments(args)}
         case AskLLM(messages=messages, response_schema=schema, answer_schema=answer, model=route):
             asked: dict[str, Any] = {
                 "request": content_digest(_shown(messages)),
@@ -231,41 +262,9 @@ def _domain_effect(op: DomainOp[Any]) -> Any:
 
 
 def _shown(value: Any) -> Any:
-    """`value` in the canonical form `canonical_form` gives it, with every key read as its stored
-    text: a set is a sorted list, and a model is its own dump with its keys restored as text."""
-    match value:
-        case Key():
-            return value.stored()
-        case BaseModel():
-            dumped = value.model_dump(mode="python")
-            # A dump flattens a key held where no schema types it (an extra, a field typed `Any`)
-            # into the key's internals, so those are read from the model itself.
-            raw = {**(value.__pydantic_extra__ or {}), **dict(value)}
-            return {
-                name: _shown(raw[name] if _holds_a_key(raw.get(name)) else field)
-                for name, field in dumped.items()
-            }
-        case dict():
-            return {k: _shown(v) for k, v in value.items()}
-        case set() | frozenset():
-            shown = [_shown(v) for v in value]
-            return sorted(shown, key=lambda e: json.dumps(e, sort_keys=True, default=str))
-        case list() | tuple():
-            return [_shown(v) for v in value]
-        case _:
-            return to_jsonable_python(value)
-
-
-def _holds_a_key(value: Any) -> bool:
-    match value:
-        case Key():
-            return True
-        case dict():
-            return any(map(_holds_a_key, value.values()))
-        case list() | tuple() | set() | frozenset():
-            return any(map(_holds_a_key, value))
-        case _:
-            return False
+    """`value` as JSON, the same in every process: its sets in order."""
+    _refuse_iterators(value, "an approval request", "value")
+    return to_jsonable_python(_prepared(value, _refuse_lossy))
 
 
 def _spelled(schema: Any) -> str:
@@ -403,8 +402,8 @@ class _Reforwards:
           └── every recording forward records the new occurrence
     ```
 
-    The names are the walk's. A layer that numbers its own op per invocation, as the human tier and
-    `govern` number their awaits, places a new key on a re-forward; on Absurd the SDK numbers an
+    The names are the walk's. A layer that numbers its own op per invocation, as `govern`
+    numbers its awaits, places a new key on a re-forward; on Absurd the SDK numbers an
     await itself, once per ask."""
 
     handed: list[_Forward] = field(default_factory=list)
@@ -484,11 +483,11 @@ def forwards_held() -> Iterator[_Reforwards]:
 def place_through(position: FramePosition, placed: Key) -> Key:
     """`placed` at its occurrence in this thread of control, as every walk places an op.
 
-    | `placed`                              | placed at                                 |
-    |---------------------------------------|-------------------------------------------|
-    | names an occurrence                   | as it stands                              |
-    | an open forward replays it next       | that forward's first occurrence           |
-    | any other                             | counted afresh, and each open forward told |
+    | `placed`                        | placed at                                  |
+    |---------------------------------|--------------------------------------------|
+    | names an occurrence             | as it stands                               |
+    | an open forward replays it next | that forward's first occurrence            |
+    | any other                       | counted afresh, and each open forward told |
     """
     if placed.structure().occurrence is not None:
         return placed
@@ -541,15 +540,15 @@ def owned_error(error: BaseException | None) -> BaseException | None:
 def copied_error(error: BaseException) -> BaseException:
     """A copy of `error`, or `error` itself when no copy can be made.
 
-    | the error              | its copy                                                        |
-    |------------------------|-----------------------------------------------------------------|
-    | a group                | the group derived over copies of its errors, with its notes    |
-    | an exception whose     | `copy.deepcopy`'s, which calls the builtin constructor with its |
-    | class defines no       | `args` and keeps state such as `OSError.filename`               |
-    | `__init__` or `__new__`|                                                                 |
-    | any other exception    | made by its nearest builtin base's `__new__` with copies of its |
-    |                        | `args`, attributes and slots, without its class's constructor,  |
-    |                        | whose arguments `args` need not hold                            |
+    | the error               | its copy                                                        |
+    |-------------------------|-----------------------------------------------------------------|
+    | a group                 | the group derived over copies of its errors, with its notes     |
+    | an exception whose      | `copy.deepcopy`'s, which calls the builtin constructor with its |
+    | class defines no        | `args` and keeps state such as `OSError.filename`               |
+    | `__init__` or `__new__` |                                                                 |
+    | any other exception     | made by its nearest builtin base's `__new__` with copies of its |
+    |                         | `args`, attributes and slots, without its class's constructor,  |
+    |                         | whose arguments `args` need not hold                            |
     """
     try:
         match error:
@@ -876,7 +875,7 @@ def placed_key(op: WorkflowOp) -> Key:
             return compose_key(t"event;{placed_await_name(op):domain=address}")
         # Only a positional op takes the walk's name: another op's refusal (a numbered ledger id
         # a layer appends while a sleep is placed) propagates rather than being renamed the sleep.
-        case SleepUntil() | Gather() | Race() | Scoped() if (minted := current_op_name()):
+        case SleepUntil() | Gather() | Race() | Scoped() if minted := current_op_name():
             return minted
         case _:
             return op_key(op)

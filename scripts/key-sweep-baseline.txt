@@ -11,9 +11,6 @@
 # replacing it with the actual judgement is the work, and an unreplaced one is a
 # finding nobody has read yet.
 
-docs/effective-101.md :: prose :: gather:0:{i}:rec:{i} :: unreviewed — bootstrapped, replace with the judgement
-docs/effective-101.md :: prose :: gather:1:0 :: unreviewed — bootstrapped, replace with the judgement
-docs/effective-101.md :: prose :: gather:2:0 :: unreviewed — bootstrapped, replace with the judgement
 docs/effective-design.md :: prose :: fork:r-fork:review%3Am1 :: deliberate: the counter-example §5.5 quotes, the percent-escaped spelling the no-escaping design rejects, shown to measure what escaping costs a reader's glance
 scripts/key_sweep.py :: prose :: artifact:app/json:9f2 :: unreviewed — bootstrapped, replace with the judgement
 scripts/key_sweep.py :: prose :: artifact:app/json:9f2… :: unreviewed — bootstrapped, replace with the judgement
@@ -35,19 +32,11 @@ src/effective/fork.py :: prose :: ledger:extracted:{message_id} :: unreviewed �
 src/effective/fork.py :: prose :: ledger:reviewed:* :: unreviewed — bootstrapped, replace with the judgement
 src/effective/govern.py :: prose :: govern:spend:run-g:0:0: :: unreviewed — bootstrapped, replace with the judgement
 src/effective/govern.py :: prose :: govern:{gate},{run_id}[,generation=N][,pass-n=N][,occurrence=N];{op_key} :: the park name's own wire form, in the docstring that composes it
-src/effective/handlers/durable.py :: prose :: approve:{…}:{op_key} :: unreviewed — bootstrapped, replace with the judgement
-src/effective/handlers/durable.py :: prose :: gather:0:0:{approve} :: unreviewed — bootstrapped, replace with the judgement
-src/effective/handlers/durable.py :: prose :: govern:{…}:{op_key} :: unreviewed — bootstrapped, replace with the judgement
-src/effective/keys/registry.py :: prose :: approve:r1:tool:charge_card :: unreviewed — bootstrapped, replace with the judgement
-src/effective/keys/registry.py :: prose :: approve:r1:tool:charge_card#2 :: unreviewed — bootstrapped, replace with the judgement
 src/effective/keys/registry.py :: prose :: hyp:r-fork,review%3Am1 :: deliberate: the percent-escaped spelling the module docstring quotes to show what escaping costs a reader's glance
 src/effective/keys/frame.py :: prose :: kind_of("rec:0;ledger;x") :: unreviewed — bootstrapped, replace with the judgement
 src/effective/layers.py :: prose :: govern:a:b:c :: unreviewed — bootstrapped, replace with the judgement
 src/effective/layers.py :: prose :: govern:{gate}:{run_id} :: unreviewed — bootstrapped, replace with the judgement
-src/effective/lint.py :: prose :: approve;front-door:a:b :: unreviewed — bootstrapped, replace with the judgement
 src/effective/lint.py :: prose :: budget-grant:{RUN}:0 :: unreviewed — bootstrapped, replace with the judgement
-src/effective/lint.py :: prose :: explain("approve;r1;tool:charge-card") :: unreviewed — bootstrapped, replace with the judgement
-src/effective/permission.py :: prose :: ledger:processed:{id} :: unreviewed — bootstrapped, replace with the judgement
 tests/_authority.py :: prose :: govern:spend:r3:0 :: unreviewed — bootstrapped, replace with the judgement
 tests/_composition.py :: prose :: gather:0:0 :: unreviewed — bootstrapped, replace with the judgement
 tests/_composition.py :: prose :: gather:1:0 :: unreviewed — bootstrapped, replace with the judgement
@@ -55,8 +44,6 @@ tests/_composition.py :: prose :: gather:2:0 :: unreviewed — bootstrapped, rep
 tests/_conformance.py :: prose :: gather:0,1;rec:1;depth-grant:{run_id}:1 :: unreviewed — bootstrapped, replace with the judgement
 tests/_conformance.py :: prose :: gather:0:0 :: unreviewed — bootstrapped, replace with the judgement
 tests/_conformance.py :: prose :: gather:1:0 :: unreviewed — bootstrapped, replace with the judgement
-tests/test_artifact_addressing.py :: compose :: approve;{op_key(op1)} :: unreviewed — bootstrapped, replace with the judgement
-tests/test_artifact_addressing.py :: compose :: approve;{op_key(op2)} :: unreviewed — bootstrapped, replace with the judgement
 tests/test_artifact_addressing.py :: compose :: artifact:{artifact_id(op)} :: unreviewed — bootstrapped, replace with the judgement
 tests/test_artifact_addressing.py :: compose :: artifact:{ct},sha256- :: unreviewed — bootstrapped, replace with the judgement
 tests/test_await_occurrence_walks.py :: compose :: event;{GRANT.occurrence(2).stored()} :: unreviewed — bootstrapped, replace with the judgement
@@ -70,9 +57,7 @@ tests/test_conformance.py :: compose :: d:0;state:work;ledger;note:{run_id},work
 tests/test_conformance.py :: compose :: d:2;state:rule;ledger;ruling:{run_id},rule,2 :: DELIBERATELY SPELLED — the ruling machine's ids are minted by the FIXTURE (_conformance.note_row_id/ruling_row_id), so composing them here would have the fixture assert against itself; renaming the minter's tag left all six cases green. The postamble ids in the same list ARE composed, because production mints those
 tests/test_conformance.py :: compose :: d:3;state:work;ledger;note:{run_id},work,3 :: DELIBERATELY SPELLED — the ruling machine's ids are minted by the FIXTURE (_conformance.note_row_id/ruling_row_id), so composing them here would have the fixture assert against itself; renaming the minter's tag left all six cases green. The postamble ids in the same list ARE composed, because production mints those
 tests/test_conformance.py :: compose :: d:5;state:rule;ledger;ruling:{run_id},rule,5 :: DELIBERATELY SPELLED — the ruling machine's ids are minted by the FIXTURE (_conformance.note_row_id/ruling_row_id), so composing them here would have the fixture assert against itself; renaming the minter's tag left all six cases green. The postamble ids in the same list ARE composed, because production mints those
-tests/test_dashboard.py :: prose :: approve;% :: unreviewed — bootstrapped, replace with the judgement
 tests/test_durable_key_format.py :: prose :: KeyMap.explain("gather:0,0;event;step;tool:foo") :: unreviewed — bootstrapped, replace with the judgement
-tests/test_durable_key_format.py :: prose :: approve;front-door:a:b :: unreviewed — bootstrapped, replace with the judgement
 tests/test_durable_key_format.py :: prose :: gather:0:0:event:foo -> gather:0,0;event;step;tool:foo :: unreviewed — bootstrapped, replace with the judgement
 tests/test_durable_voi_bridge_absurd.py :: compose :: budget-grant:{rid},0 :: unreviewed — bootstrapped, replace with the judgement
 tests/test_durable_voi_bridge_absurd.py :: compose :: budget-grant:{rid},1 :: unreviewed — bootstrapped, replace with the judgement
@@ -112,15 +97,11 @@ tests/test_lineage.py :: compose :: ledger;{RUN}:e1 :: unreviewed — bootstrapp
 tests/test_lint.py :: prose :: budget-grant:{run_id},% :: unreviewed — bootstrapped, replace with the judgement
 tests/test_measured_fork.py :: compose :: budget-grant:{RUN},0 :: unreviewed — bootstrapped, replace with the judgement
 tests/test_measured_fork.py :: compose :: budget-grant:{RUN},1 :: unreviewed — bootstrapped, replace with the judgement
-tests/test_op_key_injectivity.py :: prose :: approve;r1:tool:charge_card#2 :: unreviewed — bootstrapped, replace with the judgement
 tests/test_op_key_injectivity.py :: prose :: artifact:message/rfc822:… :: unreviewed — bootstrapped, replace with the judgement
-tests/test_op_key_injectivity.py :: prose :: await_event("approve;tool:act") :: unreviewed — bootstrapped, replace with the judgement
 tests/test_op_key_injectivity.py :: prose :: depth-grant:r1:1#2 :: unreviewed — bootstrapped, replace with the judgement
 tests/test_op_key_injectivity.py :: prose :: ledger;X :: unreviewed — bootstrapped, replace with the judgement
-tests/test_parked_reader.py :: compose :: approve;{run_id} :: unreviewed — bootstrapped, replace with the judgement
 tests/test_parked_reader.py :: compose :: budget-grant:{run_id},0 :: unreviewed — bootstrapped, replace with the judgement
 tests/test_parked_reader.py :: compose :: event;{name} :: unreviewed — bootstrapped, replace with the judgement
-tests/test_parked_reader.py :: prose :: approve;% :: unreviewed — bootstrapped, replace with the judgement
 tests/test_phase0.py :: compose :: artifact:text/plain,sha256-{content_digest(_request().body)} :: unreviewed — bootstrapped, replace with the judgement
 tests/test_phase0.py :: compose :: ledger;{committed_id(MID).stored()} :: unreviewed — bootstrapped, replace with the judgement
 tests/test_phase0.py :: compose :: ledger;{assessed_id(MID).stored()} :: unreviewed — bootstrapped, replace with the judgement

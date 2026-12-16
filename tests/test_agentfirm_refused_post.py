@@ -295,8 +295,8 @@ def test_a_refused_post_whose_key_names_another_outcome_is_left_open(settling, m
     ("meanwhile", "answer", "kinds"),
     [
         (_nothing, {"discount": 0, "discount_refused": LOCKED.reason}, []),
-        (_standing, {"discount": 40_000}, [Kind.CREDIT_MEMO]),
-        (_draft, {"discount": 40_000}, [Kind.CREDIT_MEMO]),
+        (_standing, {"discount": 40_000, "unapplied": 0}, [Kind.CREDIT_MEMO]),
+        (_draft, {"discount": 40_000, "unapplied": 0}, [Kind.CREDIT_MEMO]),
         (
             _reversed,
             {"discount": 0, "discount_refused": "the discount was reversed"},

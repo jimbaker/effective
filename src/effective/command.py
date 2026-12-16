@@ -14,6 +14,7 @@ command's text reaches a stream:
 | a `Refusal`         | its text and a newline to stderr     | its code, 2 unless it says |
 | a pydantic model    | its JSON and a newline to stdout     | 0                          |
 | `Records`           | its models, as the stream needs them | 0                          |
+| `Records`, refused  | its models, then the refusal         | the first nonzero code     |
 
 The text is a `Template`, which `run` renders with `effective.markdown.markdown`, or a `Markdown`
 that processor rendered, such as a `table`'s. A `str` built any other way is refused by
@@ -42,19 +43,24 @@ Any argument parser fits in front: a cyclopts app is the command
 the command returns `None`: the one text that reaches a stream past `run`.
 """
 
+import io
 import json
 import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from string.templatelib import Template
-from typing import Literal, TextIO, assert_never, get_args
+from typing import Literal, LiteralString, TextIO, assert_never, get_args
 
 from pydantic import BaseModel, SerializeAsAny, TypeAdapter
 
 from effective.markdown import Cell, Markdown, markdown, table
 
-type Text = Template | Markdown
+type Text = Template | Markdown | LiteralString
+"""What a report or a refusal says: a template whose values the processor escapes, markdown it
+rendered, or a literal, markup the author wrote with no value in it. A type checker admits a
+literal and refuses text built from a value (`f"no {name}"`, `"no " + name`), which only a
+template carries."""
 
 
 @dataclass(frozen=True)
@@ -85,10 +91,14 @@ FORMAT_VARIABLE = "EFFECTIVE_FORMAT"
 @dataclass(frozen=True)
 class Records:
     """What a command found, as one model or a list of them, and the format the command chose,
-    if it chose one."""
+    if it chose one. A command that acted on some of its input before a refusal names the refusal
+    in `refused`: the records of what it did go to stdout and the refusal to stderr, which it
+    reaches even when no format writes the records, and the command exits with the first refusal's
+    code."""
 
     found: BaseModel | Sequence[BaseModel]
     format: Format | None = None
+    refused: Refusal | None = None
 
 
 type Said = int | Report | Refusal | Records | BaseModel | None
@@ -117,8 +127,10 @@ def run(command: Command, argv: Sequence[str]) -> int:
         case Refusal(text=text, code=code):
             _write(sys.stderr, text)
             return code
-        case Records(found=found, format=chosen):
-            return run(lambda argv: _shown(found, chosen), argv)
+        case Records(found=found, format=chosen, refused=refused):
+            shown = run(lambda argv: _shown(found, chosen), argv)
+            told = 0 if refused is None else run(lambda argv: refused, argv)
+            return shown or told
         case BaseModel() as data:
             return run(lambda argv: _shown(data, "json"), argv)
         case unreachable:
@@ -145,10 +157,10 @@ def _shown(found: BaseModel | Sequence[BaseModel], chosen: Format | None) -> Sai
 def _write(stream: TextIO, text: Text) -> None:
     """Text on a stream: drawn by rich on a terminal when it is installed, else as Markdown."""
     match text:
-        case Markdown():
-            rendered = text
         case Template():
             rendered = markdown(text)
+        case str():
+            rendered = text
         case unreachable:
             assert_never(unreachable)
     if stream.isatty():
@@ -180,6 +192,13 @@ def _streamed(stream: TextIO, one: bool) -> Format:
     if stream.isatty():
         return "md"
     return "json" if one else "jsonl"
+
+
+def jsonl(models: Sequence[BaseModel]) -> str:
+    """The models as the lines of JSON a verb reads from `-`, as `--format jsonl` writes them."""
+    written = io.StringIO()
+    _json(written, False, list(models), "jsonl")
+    return written.getvalue()
 
 
 def _json(

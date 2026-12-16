@@ -5,7 +5,7 @@ from functools import reduce
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from effective.config.combinator import (
     FLOAT,
@@ -22,7 +22,7 @@ from effective.config.combinator import (
     record,
     union,
 )
-from effective.config.files import IncludeCycle, YamlRefused, file_layer, layered
+from effective.config.files import IncludeCycle, YamlRefused, deployed, file_layer, layered
 from effective.config.secrets import SecretRef
 
 BASE = union(
@@ -197,3 +197,34 @@ def test_an_include_as_a_key_is_refused(tmp_path):
     )
     with pytest.raises(YamlRefused):
         file_layer(BASE, paths["a.yaml"])
+
+
+
+class Stored(BaseModel):
+    store: str
+
+
+@pytest.mark.parametrize(
+    ("named", "store"),
+    [
+        (None, "base"),
+        ("", "base"),
+        ("base.yaml:prod.yaml", "prod"),
+        ("prod.yaml:base.yaml", "base"),
+    ],
+    ids=["unset", "naming none", "in order", "the other order"],
+)
+def test_a_deployment_is_the_files_its_variable_names_layered_in_order(
+    tmp_path, monkeypatch, named, store
+):
+    monkeypatch.chdir(tmp_path)
+    written(tmp_path, **{"base.yaml": "store: base\n", "prod.yaml": "store: prod\n"})
+    environ = {} if named is None else {"DEPLOYED": named}
+    deployment = deployed(
+        given("store", "code"),
+        Stored,
+        variable="DEPLOYED",
+        default=[Path("base.yaml")],
+        environ=environ,
+    )
+    assert deployment.store == store

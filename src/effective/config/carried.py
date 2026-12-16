@@ -14,9 +14,10 @@ respawn carries the workflow's own params to the next generation, this config am
 chain keeps the config it was spawned with unless the workflow passes a new one with `carried`.
 
 The carried config holds each bound value by dotted name, the schema of every declared name, the
-layers that set each value, and the digest of the values. `config_of` rebuilds the config over
-the schemas the task's code declares, and a run whose code declares another set of names or
-schemas than the ones it was spawned under is `ConfigDrift`; a run spawned with no config is
+schema of each family's members, the layers that set each value, and the digest of the values.
+`config_of` rebuilds the config over the schemas and families the task's code declares, with the
+members a layer added to a family, and a run whose code declares another set of names, schemas,
+or families than the ones it was spawned under is `ConfigDrift`; a run spawned with no config is
 `Uncarried`; and a carried config whose values do not have its digest is `DigestMismatch`.
 """
 
@@ -51,10 +52,12 @@ __all__ = [
 
 class CarriedConfig(BaseModel):
     """A resolved config as a run's params hold it: each bound value in JSON and the layers that
-    set it, by dotted name; each declared name's schema, spelled; and the digest of the values."""
+    set it, by dotted name; each declared name's schema and each family's members' schema,
+    spelled; and the digest of the values."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     schemas: dict[str, Any]
+    families: dict[str, Any] = {}
     bindings: dict[str, Any]
     layers: dict[str, list[str]]
     digest: str
@@ -95,6 +98,7 @@ def carried(params: Mapping[str, Any], config: Config) -> dict[str, Any]:
     """`params` with `config` resolved and carried under `CONFIG_PARAM`."""
     held = CarriedConfig(
         schemas={".".join(at): spelled(schema) for at, schema in sorted(config.schemas.items())},
+        families={".".join(at): spelled(item) for at, item in sorted(config.families.items())},
         bindings=bindings(config),
         layers={".".join(at): list(config.histories[at]) for at in sorted(config.values)},
         digest=digest(config),
@@ -103,26 +107,46 @@ def carried(params: Mapping[str, Any], config: Config) -> dict[str, Any]:
 
 
 def config_of(params: Mapping[str, Any], declared: Config) -> Config:
-    """The config a run was spawned with, over the schemas `declared` holds."""
+    """The config a run was spawned with, over the schemas and families `declared` holds, with
+    the members a layer added to one of its families at the family's members' schema."""
     if CONFIG_PARAM not in params:
         raise Uncarried()
     held = CarriedConfig.model_validate(params[CONFIG_PARAM])
-    schemas: dict[str, Schema] = {".".join(at): schema for at, schema in declared.schemas.items()}
-    expected = {name: spelled(schema) for name, schema in schemas.items()}
-    shared = expected.keys() & held.schemas.keys()
-    changed = {name for name in shared if expected[name] != held.schemas[name]}
-    if drifted := tuple(sorted(changed | (expected.keys() ^ held.schemas.keys()))):
+    families = {".".join(at): item for at, item in declared.families.items()}
+    members = {
+        name: families[family]
+        for name in held.schemas.keys() - {".".join(at) for at in declared.schemas}
+        if (family := name.rpartition(".")[0]) in families
+        and held.schemas[name] == spelled(families[family])
+    }
+    schemas: dict[str, Schema] = {
+        **{".".join(at): schema for at, schema in declared.schemas.items()},
+        **members,
+    }
+    if drifted := tuple(
+        sorted(
+            _differing({name: spelled(schema) for name, schema in schemas.items()}, held.schemas)
+            | _differing({name: spelled(item) for name, item in families.items()}, held.families)
+        )
+    ):
         raise ConfigDrift(drifted)
     if undeclared := [path(name) for name in held.bindings if name not in schemas]:
         raise Undeclared(undeclared, CONFIG_PARAM)
     config = Config(
-        declared.schemas,
+        {path(name): schema for name, schema in schemas.items()},
         {
             path(name): from_json(path(name), schemas[name], raw)
             for name, raw in held.bindings.items()
         },
         {path(name): tuple(layers) for name, layers in held.layers.items()},
+        declared.families,
     )
     if digest(config) != held.digest:
         raise DigestMismatch(held.digest, digest(config))
     return config
+
+
+def _differing(expected: Mapping[str, Any], held: Mapping[str, Any]) -> set[str]:
+    """The names declared on one side only, or spelled differently on the two."""
+    shared = expected.keys() & held.keys()
+    return (expected.keys() ^ held.keys()) | {n for n in shared if expected[n] != held[n]}

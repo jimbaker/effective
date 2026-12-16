@@ -18,17 +18,17 @@ escalation axis of its own. The verdict is therefore **order-free** (a permutati
 gives the same constructor), while the fused payload keeps argument order so it stays
 deterministic and legible.
 
-**One park, fused.** Several policies wanting to block do NOT park in sequence. Their `Ask`s fuse
-into one `Park`, the gate yields exactly one `AwaitEvent`, and one `Resolution` carries the
-combined payload (a grant *and* an approval) keyed by the policy that asked. This is the single
-point where value-of-information prices the whole gate-bundle's counterfactual at once; two
-sequential parks would price two unrelated questions and make a human answer twice for one
-decision.
+**One park, fused.** Several policies wanting to block do NOT park in sequence. Their
+`ApprovalRequest`s fuse into one `Park`, the gate yields exactly one `AwaitEvent`, and one
+`Resolution` carries the combined payload (a grant *and* an approval) keyed by the policy that
+asked. This is the single point where value-of-information prices the whole gate-bundle's
+counterfactual at once; two sequential parks would price two unrelated questions and make a human
+answer twice for one decision.
 
 **The resolution payload is policy-body, not control-shape.** `GateState.answers` maps a policy
 name to the *history* of answers delivered to it, in pass order; each policy folds that history as
 its own semantics require (an accumulator folds the whole history; permission takes the latest
-approval). `govern` never interprets an answer.
+approval). The gate checks the effect an answer names; each policy interprets the rest of it.
 
 **A policy must be pure** in the same sense a `rules` tier is: a function of the op, the gate
 state, and replay-derived handler state, with no clock, random or live I/O. Replay re-runs it and
@@ -49,6 +49,7 @@ from typing import Any, Protocol, assert_never, runtime_checkable
 from pydantic import BaseModel, Field, model_validator
 
 from effective.cost import Feature, has, held, under
+from effective.decision import decision_schema, split_decision
 from effective.keys import AuthorityTag, Index, Key, Name, Run, Scope, Segment, compose_key
 from effective.keys.grammar import render_terms
 from effective.layers import (
@@ -68,7 +69,6 @@ from effective.ops import (
     current_generation,
     leaves,
 )
-from effective.ruling import ruling_schema, split_ruling
 
 GOVERN = AuthorityTag("govern", scope=Scope.SETTLEMENT)
 """A gate's fused-park namespace — its names ARE the authorization.
@@ -80,7 +80,8 @@ rather than below the grammar. That is the other of the two forms `Scope.SETTLEM
 REVOKE = AuthorityTag("revoke", scope=Scope.SETTLEMENT)
 """The namespace that revokes an approval: one `revoke:` name per park, the park's own coordinates
 under this tag (`GateState.revocation_name`). Reserved, so an author cannot wait on one, and its
-payload is a ruling, so on a store with a root its emitter must be a ruler the root registers."""
+payload is a decision, so on a store with a root its emitter must be an approver the root
+registers."""
 
 
 class NoGatePark(ValueError):
@@ -117,19 +118,20 @@ WRAPPER = "answers"
 
 
 @dataclass(frozen=True)
-class Ask:
+class ApprovalRequest:
     """One policy's share of a fused park — what it needs answered to let the op through.
 
     `policy` is the key the answer comes back under (`Resolution.answers[policy]`), so it is
     identity, not decoration. `detail` is the machine-readable half a pricing surface reads (the
-    dollars-marginal, the op being approved); `prompt` is the human-readable half."""
+    dollars-marginal, the op being approved); `prompt` is the human-readable half.
+
+    A request is about the op its gate holds, so the gate binds it to that op's effect, and an
+    answer names the effect's digest under `effect`. A policy that lets one answer cover later ops
+    reads `run_answers_for`; that answer names the op it was asked at."""
 
     policy: str
     prompt: str
     detail: Mapping[str, Any] = field(default_factory=dict)
-    binds: Segment | None = None
-    """The digest of the effect the ask is about, which a ruling on it names under `effect`.
-    `None` for an ask whose answer is not about one effect, as a grant of more budget is not."""
 
     def __post_init__(self) -> None:
         if self.policy == WRAPPER:
@@ -145,10 +147,10 @@ class Proceed:
 
 @dataclass(frozen=True)
 class Park:
-    """Verdict: at least one policy wants to suspend. `asks` is the FUSED question: one entry per
-    parking policy, in policy order. The gate parks once, whatever the length."""
+    """Verdict: at least one policy wants to suspend. `requests` is the FUSED question: one entry
+    per parking policy, in policy order. The gate parks once, whatever the length."""
 
-    asks: tuple[Ask, ...]
+    requests: tuple[ApprovalRequest, ...]
 
 
 @dataclass(frozen=True)
@@ -210,7 +212,7 @@ WHOLE = Share(1.0, 0.0)
 
 @dataclass(frozen=True)
 class Refusal:
-    """Why `policy`'s part of a gate refused an op, and who ruled when a ruling caused it."""
+    """Why `policy`'s part of a gate refused an op, and who decided when a decision caused it."""
 
     policy: str
     reason: str
@@ -238,17 +240,17 @@ class Refuse:
 type Verdict = Proceed | Park | Refuse
 
 
-def park(*asks: Ask) -> Park:
-    """A policy's park verdict (`park(Ask(...))`): the lowercase verb builds the value, and the
-    capitalized noun is the type, as with `rules`/`human` in `permission`."""
-    return Park(asks)
+def park(*requests: ApprovalRequest) -> Park:
+    """A policy's park verdict (`park(ApprovalRequest(...))`): the lowercase verb builds the value,
+    and the capitalized noun is the type, as with `refuse` and `Refuse`."""
+    return Park(requests)
 
 
 def refuse(
     reason: str, *, policy: str, by: Segment | None = None, exceeded: Exceeded | None = None
 ) -> Refuse:
-    """A policy's refusal verdict, naming the policy, who ruled when a ruling caused it, and the
-    spend when a budget refused."""
+    """A policy's refusal verdict, naming the policy, who decided when a decision caused it, and
+    the spend when a budget refused."""
     return Refuse((Refusal(policy, reason, by),), exceeded)
 
 
@@ -311,45 +313,44 @@ class BudgetRefused(Refused):
 
 
 class Unbound(Refused):
-    """A ruling on an ask that binds an effect named another effect, or none: the op changed under
-    the ruling, so no policy reads it. Each refusal gives `ANOTHER_EFFECT` as its reason; the
-    message names the ruler and both effects."""
+    """A decision named another effect than the op's, or none: the op changed under the decision,
+    so no policy reads it. Each refusal gives `ANOTHER_EFFECT` as its reason; the message names the
+    approver and both effects."""
 
 
-ANOTHER_EFFECT = "the ruling is on an effect other than the op's"
-"""Why a gate refuses an op whose ruling names an effect other than the one its ask binds."""
+ANOTHER_EFFECT = "the decision is on an effect other than the op's"
+"""Why a gate refuses an op whose decision names an effect other than the op's."""
 
 
-def refuse_an_unbound_ruling(
-    op: WorkflowOp, parked: Park, resolution: Resolution, by: Segment | None
+def refuse_an_unbound_decision(
+    op: WorkflowOp, parked: Park, effect: Segment, resolution: Resolution, by: Segment | None
 ) -> None:
-    """Raise `Unbound` at `op` when the ruling on `parked` names another effect than an ask binds,
-    naming each such policy, the ruler, and both effects. In a run with `Feature.PENDING_ASKS`, an
-    ask the ruling leaves unanswered waits for its own ruler; in one spawned before it, an
-    unanswered ask that binds an effect is refused too."""
-    pending = has(held(), Feature.PENDING_ASKS)
+    """Raise `Unbound` at `op` when the decision on `parked` names another effect than `effect`,
+    the op's, naming each such policy, the approver, and both effects. In a run with
+    `Feature.PENDING_REQUESTS`, a request the decision leaves unanswered waits for its own
+    approver; in one spawned before it, an unanswered request is refused too."""
+    pending = has(held(), Feature.PENDING_REQUESTS)
     unbound = [
-        (ask, named)
-        for ask in parked.asks
-        if ask.binds is not None
-        and not (pending and ask.policy not in resolution.answers)
-        and (named := effect_named(resolution.answers.get(ask.policy))) != ask.binds
+        (request, named)
+        for request in parked.requests
+        if not (pending and request.policy not in resolution.answers)
+        and (named := effect_named(resolution.answers.get(request.policy))) != effect
     ]
     if unbound:
         raise Unbound(
             op,
             "; ".join(
-                f"{ask.policy}: the ruling by {by or 'nobody'} rules on "
-                f"{named or 'no effect'}, and the effect is {ask.binds}"
-                for ask, named in unbound
+                f"{request.policy}: the decision by {by or 'nobody'} is on "
+                f"{named or 'no effect'}, and the effect is {effect}"
+                for request, named in unbound
             ),
-            tuple(Refusal(ask.policy, ANOTHER_EFFECT, by) for ask, _ in unbound),
+            tuple(Refusal(request.policy, ANOTHER_EFFECT, by) for request, _ in unbound),
         )
 
 
 class Revoked(Refused):
     """An op whose approval was revoked before the op was dispatched. Its reason, and each
-    refusal's, is the revoker's, and each refusal names the revoker as its ruler."""
+    refusal's, is the revoker's, and each refusal names the revoker as its approver."""
 
 
 REVOKED = "the approval was revoked before the op ran"
@@ -357,11 +358,13 @@ REVOKED = "the approval was revoked before the op ran"
 
 
 def refuse_a_revoked_approval(op: WorkflowOp, parked: Park, revocation: Any) -> None:
-    """Raise `Revoked` at `op` for the revocation of `parked`'s approval, a ruling: naming each
+    """Raise `Revoked` at `op` for the revocation of `parked`'s approval, a decision: naming each
     policy that asked, the revoker and their reason."""
-    by, answer = split_ruling(revocation)
+    by, answer = split_decision(revocation)
     reason = str(answer.get("reason", REVOKED)) if isinstance(answer, Mapping) else REVOKED
-    raise Revoked(op, reason, tuple(Refusal(ask.policy, reason, by) for ask in parked.asks))
+    raise Revoked(
+        op, reason, tuple(Refusal(request.policy, reason, by) for request in parked.requests)
+    )
 
 
 def _unrevoked(
@@ -376,7 +379,7 @@ def _unrevoked(
         return
     for parked, asked in settled:
         check = AwaitEvent(
-            name=asked.revocation_name, schema=ruling_schema(dict), deadline=ON_RECORD
+            name=asked.revocation_name, schema=decision_schema(dict), deadline=ON_RECORD
         )
         outcome: WaitOutcome[Any] = yield check
         match outcome:
@@ -389,7 +392,7 @@ def _unrevoked(
 
 
 def effect_named(answer: object) -> str | None:
-    """The effect a ruling's answer names under `effect`."""
+    """The effect a decision's answer names under `effect`."""
     match answer:
         case {"effect": str(digest)}:
             return digest
@@ -505,11 +508,11 @@ class GateState:
     answers: Mapping[str, tuple[Any, ...]] = field(default_factory=dict)
     occurrence: int = 0
     run_answers: Mapping[str, tuple[Any, ...]] = field(default_factory=dict)
-    rulers: Mapping[str, tuple[Segment | None, ...]] = field(default_factory=dict)
-    """Who ruled each of `answers`, position for position; `None` where an answer came with no
-    ruling, which only an in-process recorder delivers."""
-    run_rulers: Mapping[str, tuple[Segment | None, ...]] = field(default_factory=dict)
-    """Who ruled each of `run_answers`, position for position."""
+    approvers: Mapping[str, tuple[Segment | None, ...]] = field(default_factory=dict)
+    """Who decided each of `answers`, position for position; `None` where an answer came with no
+    decision, which only an in-process recorder delivers."""
+    run_approvers: Mapping[str, tuple[Segment | None, ...]] = field(default_factory=dict)
+    """Who decided each of `run_answers`, position for position."""
     placement: Key | None = None
     """Where the gated op runs: its frames, its key and its occurrence. Two gather branches gating
     one op share a `park_name`, which the handler frames, and differ here. `None` where no walk
@@ -567,35 +570,37 @@ class GateState:
         )
 
     def absorb(self, resolution: Resolution, *, by: Segment | None = None) -> GateState:
-        """Fold one resolution, ruled `by`, in: each policy's answer is APPENDED to its history
+        """Fold one resolution, decided `by`, in: each policy's answer is APPENDED to its history
         with `by` beside it, and the pass advances (so the next park gets a fresh, deterministic
-        name). An answer held with no ruler beside it reads as unruled, so the two stay
+        name). An answer held with no approver beside it reads as undecided, so the two stay
         position for position."""
         merged, merged_run = dict(self.answers), dict(self.run_answers)
-        rulers, run_rulers = dict(self.rulers), dict(self.run_rulers)
+        approvers, run_approvers = dict(self.approvers), dict(self.run_approvers)
         for policy_name, answer in resolution.answers.items():
             merged[policy_name] = (*merged.get(policy_name, ()), answer)
             merged_run[policy_name] = (*merged_run.get(policy_name, ()), answer)
-            rulers[policy_name] = _aligned(rulers.get(policy_name, ()), merged[policy_name], by)
-            run_rulers[policy_name] = _aligned(
-                run_rulers.get(policy_name, ()), merged_run[policy_name], by
+            approvers[policy_name] = _aligned(
+                approvers.get(policy_name, ()), merged[policy_name], by
+            )
+            run_approvers[policy_name] = _aligned(
+                run_approvers.get(policy_name, ()), merged_run[policy_name], by
             )
         return replace(
             self,
             pass_n=self.pass_n + 1,
             answers=merged,
             run_answers=merged_run,
-            rulers=rulers,
-            run_rulers=run_rulers,
+            approvers=approvers,
+            run_approvers=run_approvers,
         )
 
 
 def _aligned(
-    rulers: tuple[Segment | None, ...], answers: tuple[Any, ...], by: Segment | None
+    approvers: tuple[Segment | None, ...], answers: tuple[Any, ...], by: Segment | None
 ) -> tuple[Segment | None, ...]:
-    """`rulers` with `by` for the newest of `answers`, each earlier answer without a ruler
-    read as unruled."""
-    return (*(None,) * (len(answers) - 1 - len(rulers)), *rulers, by)
+    """`approvers` with `by` for the newest of `answers`, each earlier answer without an approver
+    read as undecided."""
+    return (*(None,) * (len(answers) - 1 - len(approvers)), *approvers, by)
 
 
 @runtime_checkable
@@ -621,9 +626,9 @@ def combine(verdicts: Iterable[Verdict]) -> Verdict:
     """The council's conjunctive fold — `govern`'s decision, as ONE explicit transition.
 
     Any `Refuse` refuses (carrying every refusing reason, and the first spend given); else any
-    `Park` parks (fusing every ask into one park); else `Proceed`. Total and deterministic. The
+    `Park` parks (fusing every request into one park); else `Proceed`. Total and deterministic. The
     verdict is order-free: permuting the input preserves the constructor, and whether a refusal
-    carries a spend, so the gate raises the same exception. Reasons and asks keep the input's
+    carries a spend, so the gate raises the same exception. Reasons and requests keep the input's
     order, and a refusal carries the first spend given.
 
     Refuse dominating Park is the fail-closed direction: a gate never asks a human to grant past
@@ -637,7 +642,7 @@ def combine(verdicts: Iterable[Verdict]) -> Verdict:
         exceeded = next((v.exceeded for v in refusals if v.exceeded is not None), None)
         return Refuse(tuple(chain.from_iterable(v.refusals for v in refusals)), exceeded)
     if parks := [v for v in collected if isinstance(v, Park)]:
-        return Park(tuple(chain.from_iterable(v.asks for v in parks)))
+        return Park(tuple(chain.from_iterable(v.requests for v in parks)))
     return Proceed()
 
 
@@ -671,8 +676,8 @@ def govern(
     gate: str,
     run_id: str,
     schema: type = Resolution,
-    announce: Callable[[Park, GateState], WorkflowOp] | None = None,
-    ruled: Callable[[Park, GateState, Segment | None, Any], WorkflowOp] | None = None,
+    announce: Callable[[Park, GateState, Segment], WorkflowOp] | None = None,
+    decided: Callable[[Park, GateState, Segment | None, Any], WorkflowOp] | None = None,
     revocable: bool = False,
     max_passes: int = DEFAULT_MAX_PASSES,
 ) -> OpLayer[Any]:
@@ -682,16 +687,17 @@ def govern(
     ONCE on `state.park_name` and re-ask with the answer folded in. `gate` names the boundary (it
     is part of the park name, so it must be stable across replay); `run_id` scopes the event.
 
-    `announce` is the seam an operator surface hangs off: a pure `(park, state) -> WorkflowOp`
-    that the gate yields *before* suspending, so the fused ask reaches the recorded stream (a
-    ledger row, an artifact) and `just approve` can render an informed prompt rather than a bare
-    "approve?". Without it the fused asks would be a field nothing can read.
+    `announce` is the seam an operator surface hangs off: a pure `(park, state, effect) ->
+    WorkflowOp` that the gate yields *before* suspending, with the digest of the gated op's
+    effect. The fused request and the effect it binds so reach the recorded stream (a ledger row,
+    an artifact), and `effective approval list` can show what is asked rather than a bare
+    "approve?". Without it the fused requests would be a field nothing can read.
 
-    `ruled` is its counterpart once the answer arrives: a pure `(park, state, by, answer) ->
+    `decided` is its counterpart once the answer arrives: a pure `(park, state, by, answer) ->
     WorkflowOp` the gate yields before folding the answer in, with the state the park was asked
-    under, so a record of who ruled pairs with the ask it answers. It receives the ruling as it was
-    submitted, answers to policies that did not ask included, so the record holds the whole
-    submission while only the asking policies file their answers.
+    under, so a record of who decided pairs with the request it answers. It receives the decision
+    as it was submitted, answers to policies that did not ask included, so the record holds the
+    whole submission while only the asking policies file their answers.
 
     `revocable` lets an approval be revoked before its op runs. In a run with
     `Feature.REVOCATION`, an op the gate let through after parking is refused as `Revoked` when
@@ -733,7 +739,7 @@ def govern(
         # in process memory.
         scope = layer_run_state(compose_key(t"{GATE_STATE}:{Segment(gate)},{Segment(run_id)}"))
         run_answers: dict[str, tuple[Any, ...]] = scope.setdefault("answers", {})
-        run_rulers: dict[str, tuple[Segment | None, ...]] = scope.setdefault("rulers", {})
+        run_approvers: dict[str, tuple[Segment | None, ...]] = scope.setdefault("approvers", {})
         placement = current_placement()
         occurrence = _occurrence(scope, key, placement)
         state = GateState(
@@ -745,7 +751,7 @@ def govern(
             generation=current_generation(),
             occurrence=occurrence,
             run_answers=dict(run_answers),
-            run_rulers=dict(run_rulers),
+            run_approvers=dict(run_approvers),
             placement=placement,
         )
         settled: list[tuple[Park, GateState]] = []
@@ -759,11 +765,13 @@ def govern(
                 case Park() if len(settled) == max_passes:
                     break
                 case Park() as parked:
-                    by, resolution = yield from _ruling(op, parked, state, schema, announce, ruled)
+                    by, resolution = yield from _decision(
+                        op, parked, state, schema, announce, decided
+                    )
                     settled.append((parked, state))
                     state = state.absorb(resolution, by=by)
                     run_answers.update(state.run_answers)  # accrual outlives this op
-                    run_rulers.update(state.run_rulers)
+                    run_approvers.update(state.run_approvers)
                 case unreachable:
                     assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
         raise Refused(op, f"gate {gate!r} did not settle after {max_passes} resolutions")
@@ -771,36 +779,51 @@ def govern(
     return gate_layer
 
 
-def _ruling(
+def _decision(
     op: WorkflowOp,
     parked: Park,
     state: GateState,
     schema: type,
-    announce: Callable[[Park, GateState], WorkflowOp] | None,
-    ruled: Callable[[Park, GateState, Segment | None, Any], WorkflowOp] | None,
+    announce: Callable[[Park, GateState, Segment], WorkflowOp] | None,
+    decided: Callable[[Park, GateState, Segment | None, Any], WorkflowOp] | None,
 ) -> Generator[WorkflowOp, Any, tuple[Segment | None, Resolution]]:
-    """Ask for a ruling on `parked`, recording the ask and the ruling when the gate is given
-    `announce` and `ruled`, and return who ruled and the answers the asking policies file."""
+    """Ask for a decision on `parked`, recording the request and the decision when the gate is
+    given `announce` and `decided`, and return who decided and the answers the asking policies
+    file. The decision binds the op's effect, which the gate reads here, once, and writes into each
+    request whose `detail` names an `effect`."""
+    # In-function, as in `gate_layer`.
+    from effective.handlers.base import digest_atom, effect_of
+
+    shown = effect_of(op)
+    effect = digest_atom(shown)
+    parked = Park(
+        tuple(
+            replace(asked, detail={**asked.detail, "effect": shown})
+            if "effect" in asked.detail
+            else asked
+            for asked in parked.requests
+        )
+    )
     if announce is not None:
-        yield announce(parked, state)
-    asked = AwaitEvent(name=state.park_name, schema=ruling_schema(schema))
-    by, answer = split_ruling((yield asked))
+        yield announce(parked, state, effect)
+    asked = AwaitEvent(name=state.park_name, schema=decision_schema(schema))
+    by, answer = split_decision((yield asked))
     resolution = as_resolution(answer)
-    refuse_an_unbound_ruling(op, parked, resolution, by)
+    refuse_an_unbound_decision(op, parked, effect, resolution, by)
     resolution = _answered(resolution, parked)
-    if ruled is not None:
-        yield ruled(parked, state, by, answer)
+    if decided is not None:
+        yield decided(parked, state, by, answer)
     return by, resolution
 
 
 def _answered(resolution: Resolution, parked: Park) -> Resolution:
-    """`resolution` holding only the answers to `parked`'s asks when the run's
+    """`resolution` holding only the answers to `parked`'s requests when the run's
     `Feature.ROUTED_ANSWERS` flag is set: an answer under the name of a policy that did not ask is
     dropped, so it can grant or stop nothing. With the flag unset, as in a run spawned before it,
     every answer is filed, as it was written."""
     if not has(held(), Feature.ROUTED_ANSWERS):
         return resolution
-    asked = {ask.policy for ask in parked.asks}
+    asked = {request.policy for request in parked.requests}
     return Resolution(answers={k: v for k, v in resolution.answers.items() if k in asked})
 
 
@@ -825,7 +848,9 @@ def fuse_prompt(parked: Park) -> str:
 
     The whole point of a fused park at the reading end: an operator sees the *bundle* ("this run
     wants $2 more AND a manager's approval") and answers it once."""
-    return "\n".join(f"{i}. [{ask.policy}] {ask.prompt}" for i, ask in enumerate(parked.asks, 1))
+    return "\n".join(
+        f"{i}. [{request.policy}] {request.prompt}" for i, request in enumerate(parked.requests, 1)
+    )
 
 
 def answers_for(state: GateState, policy_name: str) -> Sequence[Any]:
@@ -837,16 +862,16 @@ def answers_for(state: GateState, policy_name: str) -> Sequence[Any]:
     return state.answers.get(policy_name, ())
 
 
-def rulers_for(state: GateState, policy_name: str) -> Sequence[Segment | None]:
-    """Who ruled each of `answers_for(state, policy_name)`, position for position."""
-    return state.rulers.get(policy_name, ())
+def approvers_for(state: GateState, policy_name: str) -> Sequence[Segment | None]:
+    """Who decided each of `answers_for(state, policy_name)`, position for position."""
+    return state.approvers.get(policy_name, ())
 
 
-def ruler_of(state: GateState, policy_name: str) -> Segment | None:
-    """Who ruled this policy's latest answer **for the op being gated**. `None` before this op's
-    first answer, and for an answer delivered without a ruling. An answer from an earlier op
-    has its ruler in `run_rulers_for`."""
-    match rulers_for(state, policy_name):
+def approver_of(state: GateState, policy_name: str) -> Segment | None:
+    """Who decided this policy's latest answer **for the op being gated**. `None` before this op's
+    first answer, and for an answer delivered without a decision. An answer from an earlier op
+    has its approver in `run_approvers_for`."""
+    match approvers_for(state, policy_name):
         case [*_, latest]:
             return latest
         case _:
@@ -869,14 +894,14 @@ def run_answers_for(state: GateState, policy_name: str) -> Sequence[Any]:
     return state.run_answers.get(policy_name, ())
 
 
-def run_rulers_for(state: GateState, policy_name: str) -> Sequence[Segment | None]:
-    """Who ruled each of `run_answers_for(state, policy_name)`, position for position."""
-    return state.run_rulers.get(policy_name, ())
+def run_approvers_for(state: GateState, policy_name: str) -> Sequence[Segment | None]:
+    """Who decided each of `run_answers_for(state, policy_name)`, position for position."""
+    return state.run_approvers.get(policy_name, ())
 
 
 __all__ = [
     "DEFAULT_MAX_PASSES",
-    "Ask",
+    "ApprovalRequest",
     "GateState",
     "Park",
     "Policy",
@@ -885,13 +910,13 @@ __all__ = [
     "Refused",
     "Resolution",
     "answers_for",
+    "approver_of",
+    "approvers_for",
     "as_resolution",
     "combine",
     "fuse_prompt",
     "govern",
     "park",
     "refuse",
-    "ruler_of",
-    "rulers_for",
-    "run_rulers_for",
+    "run_approvers_for",
 ]

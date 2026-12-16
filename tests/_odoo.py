@@ -10,6 +10,7 @@ into a failure, so a lane that asks for Odoo cannot pass on a run that never rea
 import os
 import socket
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import suppress
 from decimal import Decimal
 from functools import cache
 from typing import Any
@@ -19,11 +20,12 @@ from uuid import uuid4
 import pytest
 from _tier import RUNNING
 
+from effective.config.secrets import Secret, SecretRef
 from examples.agentfirm.ar import Round
 from examples.agentfirm.cases import SLA_CAP, Case
-from examples.agentfirm.erp.odoo import OdooErp, Transport, XmlRpc, seed
-from examples.agentfirm.erp.port import Erp
-from examples.agentfirm.erp.scripted import READS, ScriptedOdoo
+from examples.agentfirm.erp.odoo import ODOO_PASSWORD, OdooErp, Transport, XmlRpc
+from examples.agentfirm.erp.port import Erp, Unknown
+from examples.agentfirm.erp.scripted import READS, Partner, ScriptedOdoo
 
 ERPS = ["scripted", pytest.param("odoo", marks=pytest.mark.odoo)]
 """The arms a test of the port runs on."""
@@ -34,9 +36,29 @@ def _connected() -> XmlRpc | str:
     url = urlsplit(os.environ.get("EFFECTIVE_ODOO_URL", "http://127.0.0.1:18069"))
     try:
         socket.create_connection((url.hostname, url.port or 80), timeout=1).close()
-        return XmlRpc.from_env()
+        return connected()
     except OSError as error:
         return f"no Odoo at {url.netloc}: {error}"
+
+
+def environ_credentials(ref: SecretRef) -> Secret:
+    """The development provider: the Odoo password from `EFFECTIVE_ODOO_PASSWORD`, defaulting to
+    the one `just odoo-up` sets. It holds no other credential."""
+    if ref != ODOO_PASSWORD:
+        raise LookupError(ref.name)
+    return Secret(ref, os.environ.get("EFFECTIVE_ODOO_PASSWORD", "admin"))
+
+
+def connected() -> XmlRpc:
+    """The server whose origin `EFFECTIVE_ODOO_URL` names, defaulting to the pod `just odoo-up`
+    starts. Odoo serves its API at the origin's root, so a path on the URL is dropped."""
+    env = os.environ.get
+    return XmlRpc(
+        env("EFFECTIVE_ODOO_URL", "http://127.0.0.1:18069"),
+        env("EFFECTIVE_ODOO_DB", "spike"),
+        env("EFFECTIVE_ODOO_USER", "admin"),
+        environ_credentials,
+    )
 
 
 def odoo() -> XmlRpc:
@@ -74,6 +96,64 @@ def opened(arm: str, cases: Sequence[Case]) -> Callable[[], Opened]:
                 return transport, seed(transport, cases, tag), tag
 
             return live
+        case _:
+            raise ValueError(f"no ERP arm {arm!r}")
+
+
+def seed(transport: Transport, cases: Iterable[Case], tag: str) -> dict[str, int]:
+    """Open each case's books: its customer, with `tag` as its reference, its posted invoice, and
+    its payment, posted; returns the move of each invoice and payment by the
+    document's id."""
+    (bank,) = transport.call("account.journal", "search", [("type", "=", "bank")], limit=1)
+    (outstanding,) = transport.call(
+        "account.account", "search", [("name", "=", "Outstanding Receipts")]
+    )
+    documents = {}
+    for case in cases:
+        invoice, payment = case.invoice, case.payment
+        customer = {"name": invoice.customer, "ref": tag}
+        partner = transport.call("res.partner", "create", customer)
+        line = {"name": "Platform fee", "quantity": 1, "price_unit": float(invoice.amount)}
+        move = transport.call(
+            "account.move",
+            "create",
+            {
+                "move_type": "out_invoice",
+                "partner_id": partner,
+                "invoice_date": invoice.issued,
+                "ref": invoice.id,
+                "invoice_line_ids": [(0, 0, line | {"tax_ids": []})],
+            },
+        )
+        transport.call("account.move", "action_post", [move])
+        record = transport.call(
+            "account.payment",
+            "create",
+            {
+                "payment_type": "inbound",
+                "partner_type": "customer",
+                "partner_id": partner,
+                "amount": float(payment.amount),
+                "date": payment.received,
+                "journal_id": bank,
+                "memo": payment.id,
+                "outstanding_account_id": outstanding,
+            },
+        )
+        with suppress(Unknown):
+            transport.call("account.payment", "action_post", [record])
+        (paid,) = transport.call("account.payment", "read", [record], ["move_id"])
+        documents[invoice.id], documents[payment.id] = move, paid["move_id"][0]
+    return documents
+
+
+def unseeded(arm: str) -> Transport:
+    """An Odoo with no case's books opened, on the scripted or the live arm."""
+    match arm:
+        case "scripted":
+            return ScriptedOdoo()
+        case "odoo":
+            return odoo()
         case _:
             raise ValueError(f"no ERP arm {arm!r}")
 
@@ -171,7 +251,7 @@ def another_customer(transport: Transport, name: str) -> int:
     match transport:
         case ScriptedOdoo() as odoo:
             partner = next(odoo.ids)
-            odoo.partners[partner] = name
+            odoo.partners[partner] = Partner(name, "")
             return odoo.posted("out_invoice", partner, "2026-09-01", "INV-OTHER", Decimal(10))
         case _:
             partner = transport.call(

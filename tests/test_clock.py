@@ -13,11 +13,12 @@ from _clock import HeldClock
 from _durable import DSN, absurd, pg_ready
 
 from effective.handlers import base
+from effective.testing import MovedBack
 
 AN_HOUR = dt.timedelta(hours=1)
 
 
-def test_a_held_clock_moves_forward_and_refuses_to_step_back(monkeypatch):
+def test_a_held_clock_moves_the_races_clock_forward_and_refuses_to_step_back(monkeypatch):
     start = dt.datetime(2026, 9, 21, 12, 0, tzinfo=dt.UTC)
     clock = HeldClock(start).on_races(monkeypatch)
     assert base.race_time() == start.timestamp()
@@ -25,9 +26,9 @@ def test_a_held_clock_moves_forward_and_refuses_to_step_back(monkeypatch):
     clock.advance(AN_HOUR)
     clock.advance_to(start + AN_HOUR)
     assert (clock.at, base.race_time()) == (start + AN_HOUR, (start + AN_HOUR).timestamp())
-    with pytest.raises(AssertionError, match="moves forward"):
+    with pytest.raises(MovedBack):
         clock.advance_to(start)
-    with pytest.raises(AssertionError, match="moves forward"):
+    with pytest.raises(MovedBack):
         clock.advance(-AN_HOUR)
     assert clock.at == start + AN_HOUR
 

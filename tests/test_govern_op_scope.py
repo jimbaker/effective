@@ -16,28 +16,35 @@ delivered event. Separating the two answer scopes on `GateState` (`answers_for` 
 """
 
 from collections.abc import Iterator, Mapping
+from datetime import UTC, datetime
 from typing import Any
 
-from _authority import ruled
+import pytest
+from _authority import decided, settling
 from _gate import grants_once_for_the_run
-from _steps import called_step
+from _steps import called, called_step
 
 from effective import permission
 from effective.api import call_tool
 from effective.combinators import Again, Chain, Done, Turn, respawn
 from effective.cost import Usage
+from effective.decision import ApprovalDecision
 from effective.govern import (
+    ApprovalRequest,
     GateState,
     Park,
     Proceed,
     Resolution,
     govern,
+    park,
     run_answers_for,
 )
+from effective.handlers.base import placing
 from effective.handlers.durable import DurableHandler
 from effective.handlers.recording import RecordingHandler
-from effective.keys import Key
-from effective.ops import Step
+from effective.keys import FramePosition, Key
+from effective.layers import run_scope
+from effective.ops import AwaitEvent, SleepUntil, Step
 
 GATE, RUN = "spend", "r-1"
 
@@ -64,6 +71,11 @@ def _park_name(op_name: str, pass_n: int = 0) -> Key:
     """The name the gate mints for a gated `call_tool` — derived, not hard-coded, so this test
     cannot drift from `GateState.park_name`."""
     return GateState(run_id=RUN, gate=GATE, pass_n=pass_n, op_key=called_step(op_name)).park_name
+
+
+def _approving(tool: str, args: dict[str, Any] | None = None) -> ApprovalDecision:
+    """The decision that approves one call of `tool`."""
+    return decided({"answers": {"permission": settling(called(tool, args))}})
 
 
 def _run(tmp_path, sqlite_app, policy, *, max_attempts: int = 12):
@@ -103,15 +115,14 @@ def test_one_approval_settles_exactly_one_gated_op(tmp_path, sqlite_app):
     app.run_until_result(tid)
     assert dom.calls == [], "nothing should run before an approval"
 
-    approve = ruled({"answers": {"permission": {"decision": "approve"}}})
-    app.emit_event(_park_name("charge_card"), approve)
+    app.emit_event(_park_name("charge_card"), _approving("charge_card"))
     app.run_until_result(tid)
     assert dom.calls == ["charge_card"], (
         f"one approval authorized {len(dom.calls)} gated ops: {dom.calls}"
     )
 
     # the second op is parked on its OWN name and needs its own decision
-    app.emit_event(_park_name("wire_transfer"), approve)
+    app.emit_event(_park_name("wire_transfer"), _approving("wire_transfer"))
     snap = app.run_until_result(tid)
     assert snap is not None
     assert snap.state == "completed"
@@ -127,7 +138,7 @@ def test_a_budget_grant_outlives_the_op_it_was_granted_for():
     op's state carries, and an accumulating policy reads it."""
     op = next(call_tool("wire_transfer", {}, dict))
 
-    # op1's gate: no grant yet -> park (the ask)
+    # op1's gate: no grant yet -> park (the request)
     first = GateState(run_id=RUN, gate=GATE, op_key=called_step("charge_card"))
     assert isinstance(grants_once_for_the_run(op, first), Park)
 
@@ -233,15 +244,15 @@ def test_each_occurrence_of_one_tool_needs_its_own_approval(tmp_path, sqlite_app
 
     tid = app.spawn("t", {}, max_attempts=16)
     app.run_until_result(tid)
-    approve = ruled({"answers": {"permission": {"decision": "approve"}}})
 
-    app.emit_event(_occ_name(0), approve)
+    app.emit_event(_occ_name(0), _approving("charge_card", {"amount": 5}))
     app.run_until_result(tid)
     assert dom.amounts == [5], (
         f"one approval authorized {dom.amounts}: a repeated op_key shared one approval"
     )
 
-    app.emit_event(_occ_name(1), approve)  # the second occurrence, its OWN decision
+    # the second occurrence, its OWN decision
+    app.emit_event(_occ_name(1), _approving("charge_card", {"amount": 5_000_000}))
     snap = app.run_until_result(tid)
     assert snap is not None
     assert snap.state == "completed"
@@ -267,7 +278,8 @@ def test_the_park_name_is_occurrence_scoped_and_injective():
 
 
 class _AskedNames(Mapping[str, Any]):
-    """Approve every gate park and RECORD the name it was asked on.
+    """Approve every gate park, each a charge of the next of `amounts`, and RECORD the name it
+    was asked on.
 
     A computing Mapping rather than a dict, which is the seam `RecordingHandler.responses`
     documents: the whole question is which name the gate composes, so a table that had to spell
@@ -278,8 +290,9 @@ class _AskedNames(Mapping[str, Any]):
     An instrument must not invent the thing it measures.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *amounts: int) -> None:
         self.asked: list[str] = []
+        self._amounts = iter(amounts)
 
     def _known(self, key: str) -> bool:
         return key.startswith("govern:") or "charge_card" in key
@@ -290,7 +303,8 @@ class _AskedNames(Mapping[str, Any]):
     def __getitem__(self, key: str) -> Any:
         if key.startswith("govern:"):
             self.asked.append(key)
-            return {"answers": {"permission": {"decision": "approve"}}}
+            charge = called("charge_card", {"amount": next(self._amounts)})
+            return {"answers": {"permission": settling(charge)}}
         if "charge_card" in key:
             return {"ok": True}
         raise KeyError(key)
@@ -323,7 +337,7 @@ def test_the_gate_state_is_not_carried_in_a_factory_closure():
     that never incremented at all would satisfy this one alone.
     """
     shared_gate = govern(_escalate_charges, gate=GATE, run_id=RUN)  # ONE gate, two runs
-    names = _AskedNames()
+    names = _AskedNames(5, 5)
     for _ in range(2):
         RecordingHandler(responses=names, op_layers=(shared_gate,)).run(_one_charge)
 
@@ -353,7 +367,7 @@ def test_a_real_respawn_chain_separates_each_generation_s_gate_park():
     the ambient it reads.
     """
     gate = govern(_escalate_charges, gate=GATE, run_id="chain-r")
-    names = _AskedNames()
+    names = _AskedNames(5, 5)
     for generation in (0, 1):
         chain = Chain(task="w", state=None, run_id="chain-r", generation=generation, params={})
         RecordingHandler(responses=names, op_layers=(gate,)).run(
@@ -375,7 +389,28 @@ def test_the_occurrence_counter_does_advance_within_one_run():
     Two charges in ONE run compose two DISTINCT names. Without this, "both runs asked the same
     name" would be satisfied by a gate that never counted."""
     gate = govern(_escalate_charges, gate=GATE, run_id=RUN)
-    names = _AskedNames()
+    names = _AskedNames(5, 5_000_000)
     RecordingHandler(responses=names, op_layers=(gate,)).run(_repeated_charges)
 
     assert names.asked == [_occ_name(0).stored(), _occ_name(1).stored()], names.asked
+
+
+@pytest.mark.adversarial
+def test_two_gated_sleeps_park_on_their_positions():
+    """A sleep has no identity of its own, so the gate names each by the position the walk gave
+    it: one approval lets one sleep through."""
+
+    def asks(op, state):
+        return park(ApprovalRequest("p", "?"))
+
+    wake = datetime(2026, 7, 25, 12, 0, tzinfo=UTC)
+    gate = govern(asks, gate="g", run_id="r")
+    position, names = FramePosition(), []
+    with run_scope():
+        for _ in range(2):
+            op = SleepUntil(when=wake)
+            with placing(op, position):
+                asked = next(gate(op))
+            assert isinstance(asked, AwaitEvent)
+            names.append(asked.name)
+    assert names == [Key.parse("govern:g,r;sleep:0"), Key.parse("govern:g,r;sleep:1")]

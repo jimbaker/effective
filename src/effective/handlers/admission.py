@@ -333,7 +333,10 @@ def _structural(value: Any) -> Any:
         case type():
             return ["type", _named(value)]
         case BaseModel():
-            return [_named(type(value)), witness(dict(value))]
+            return [
+                _named(type(value)),
+                witness(dict(iter(value))),
+            ]  # an extra may be named `keys`
         case list() | tuple():
             return ["array", [witness(item) for item in value]]
         case dict():

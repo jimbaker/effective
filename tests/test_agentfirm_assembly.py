@@ -1,6 +1,6 @@
 """The firm as an application, on either engine: every task the assembly registers runs under the
 gate that holds each act's policy, so the collector a resolution spawns asks its write-off of the
-write-off's mandate, and no write-off posts until Alice approves it."""
+write-off's policy, and no write-off posts until Alice approves it."""
 
 from datetime import date
 from typing import Any
@@ -13,8 +13,8 @@ from _month import ALICE, BOB, POLICIES, SUPERVISION, settled_as
 from effective import Usage
 from effective.keys import Segment
 from effective.parked import answer
-from effective.permission import ASKED, bindings
-from examples.agentfirm.ar import Round
+from effective.permission import REQUESTED, bindings
+from examples.agentfirm import cases
 from examples.agentfirm.assembly import operations, register, resolution
 from examples.agentfirm.cases import SLA_CAP, Case
 from examples.agentfirm.engage import CritiqueWire
@@ -38,12 +38,12 @@ def approved(backend: Any, task: Any, policy: str) -> None:
     """Answer `task`'s one park as Alice, approving the effect `policy` asks about."""
     (park,) = backend.parked(task)
     effect = bindings(backend.ledger_payloads(str(task)), park.wake_event)[policy]
-    ruling = {"answers": {policy: {"decision": "approve", "effect": effect}}}
-    answer(backend.engine, park, ruling, by=Segment(ALICE))
+    decision = {"answers": {policy: {"decision": "approve", "effect": effect}}}
+    answer(backend.engine, park, decision, by=Segment(ALICE))
     backend.run_until_result(task)
 
 
-def test_a_resolutions_collector_asks_its_write_off_of_the_mandate(backend):
+def test_a_resolutions_collector_asks_its_write_off_of_the_policy(backend):
     """The engine's clock is past Bob's due date, so the collector the settlement spawns finds
     the $18,000 overdue at once and, with nobody to offer it to, proposes writing it off."""
     assert date.today() > BOB.due, "the engine's clock reads past the paper's due date"
@@ -59,7 +59,7 @@ def test_a_resolutions_collector_asks_its_write_off_of_the_mandate(backend):
     register(backend.engine, backend.ledger, world, POLICIES)
     manifest = Manifest(
         case=case,
-        round=Round("paper"),
+        books="paper",
         critic=True,
         knowledge=Pinned(height=0, digest=NO_RULES.digest),
         code="tests",
@@ -76,8 +76,8 @@ def test_a_resolutions_collector_asks_its_write_off_of_the_mandate(backend):
     collector = type(task)(settled.collector)
 
     backend.run_until_result(collector)
-    (asked,) = [row for row in backend.ledger_payloads(str(collector)) if row["kind"] == ASKED]
-    assert f"[{WRITE_OFF}]" in asked["ask"]
+    (asked,) = [row for row in backend.ledger_payloads(str(collector)) if row["kind"] == REQUESTED]
+    assert f"[{WRITE_OFF}]" in asked["request"]
     read = erp.perform(Read(invoice=case.invoice.id), "read")
     assert isinstance(read, Statement)
     assert read.owed == 18000
@@ -96,7 +96,7 @@ COVERED_AT_20K = SLA_CAP.documents[0].model_copy(
 
 def admitted(backend: Any, case: Case, briefs: list[str]) -> tuple[Any, str]:
     """`case` admitted in a manifest and resolved by the firm's tasks under the controller's
-    mandate, recording each brief the critic was asked with; the task and its executor."""
+    approval policy, recording each brief the critic was asked with; the task and its executor."""
     executor = f"run-{uuid4().hex[:8]}"
 
     def critic(op: Any) -> tuple[CritiqueWire, Usage]:
@@ -114,7 +114,7 @@ def admitted(backend: Any, case: Case, briefs: list[str]) -> tuple[Any, str]:
     backend.register_body("collect", lambda params, ctx: None)
     manifest = Manifest(
         case=case,
-        round=Round("paper"),
+        books="paper",
         critic=True,
         knowledge=Pinned(height=0, digest=NO_RULES.digest),
         code="tests",
@@ -125,8 +125,8 @@ def admitted(backend: Any, case: Case, briefs: list[str]) -> tuple[Any, str]:
     backend.run_until_result(task)
     (park,) = backend.parked(task)
     effect = bindings(backend.ledger_payloads(str(task)), park.wake_event)[APPROVE_CREDIT]
-    ruling = {"answers": {APPROVE_CREDIT: {"decision": "approve", "effect": effect}}}
-    answer(backend.engine, park, ruling, by=CONTROLLER)
+    decision = {"answers": {APPROVE_CREDIT: {"decision": "approve", "effect": effect}}}
+    answer(backend.engine, park, decision, by=CONTROLLER)
     backend.run_until_result(task)
     return task, executor
 
@@ -158,7 +158,10 @@ def test_a_replay_reads_the_admitted_case_after_the_module_changed(backend, monk
     done = backend.engine.fetch_task_result(task)
     assert done is not None
     params = spawned(backend, task)
-    monkeypatch.setattr(SLA_CAP, "documents", (COVERED_AT_20K, *SLA_CAP.documents[1:]))
+    documents = (COVERED_AT_20K, *SLA_CAP.documents[1:])
+    changed = SLA_CAP.model_copy(update={"documents": documents})
+    monkeypatch.setattr(cases, "SLA_CAP", changed)
+    monkeypatch.setitem(cases.CASES, SLA_CAP.name, changed)
     admission = Manifest.admitted(params)
     assert "$40,000 is the fee" in admission.case.documents[0].text
     run = Run(task, executor, done, params, 0)

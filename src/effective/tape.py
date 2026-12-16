@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, assert_never
 
+from effective.checkpoints import is_step_checkpoint
 from effective.domain import AskLLM, CallTool
 from effective.graph.view import kind_of
 from effective.handlers.base import TraceEntry
@@ -380,8 +381,10 @@ def unmeasured_steps(tape_keys: Iterable[str], measured_keys: Iterable[str]) -> 
     problems: list[Violation] = []
     witnessed = 0
     for key in tape_keys:
-        if kind_of(key) != "step":
-            continue  # a ledger/artifact/sleep/await node is not on the domain seam at all
+        if kind_of(key) != "step" or not is_step_checkpoint(key):
+            # a ledger/artifact/sleep/await node, or the run's admission (`governed`), which
+            # `kind_of` reads as a step, is not on the domain seam at all
+            continue
         witnessed += 1
         if key not in measured:
             problems.append(

@@ -22,6 +22,11 @@ static text, in a `Markdown` or in a code span, since no author means one to spl
 
 `markdown` and `table` return a `Markdown`, the type of text this processor rendered, so a
 signature can ask for rendered markdown and a plain `str` is refused there.
+
+`plain` renders a template as plain text: each hole's value formatted by its spec and its
+whitespace collapsed, as `markdown` formats it, with nothing escaped. It is for a field of a
+record that holds text, such as an approval's summary, which each renderer escapes in its own
+grammar when it writes the record: a table as markdown, a page as HTML.
 """
 
 import re
@@ -30,8 +35,9 @@ from string.templatelib import Interpolation, Template
 from typing import Any, assert_never
 from unicodedata import combining, east_asian_width
 
-PUNCTUATION = frozenset("\\`*_[]<>|~#")
-"""Characters escaped in a hole's text: each can open or close markdown here."""
+PUNCTUATION = frozenset("\\`*_[]<>|~#&")
+"""Characters escaped in a hole's text: each can open or close markdown here, or, as `&` can,
+start an entity a renderer would resolve."""
 RULE = 3
 """The fewest dashes a column's separator cell takes."""
 
@@ -110,6 +116,23 @@ def _columns(text: str) -> int:
 
 def _row(cells: Sequence[str]) -> str:
     return f"| {' | '.join(cells)} |"
+
+
+def plain(template: Template) -> str:
+    """The plain text `template` describes: its static text, and each hole formatted by its spec,
+    a nested template rendered the same way."""
+    parts: list[str] = []
+    for item in template:
+        match item:
+            case str() as text:
+                parts.append(text)
+            case Interpolation(value=Template() as nested):
+                parts.append(plain(nested))
+            case Interpolation() as hole:
+                parts.append(_text(hole))
+            case unreachable:
+                assert_never(unreachable)
+    return "".join(parts)
 
 
 def _render(template: Template, *, cell: bool) -> Markdown:

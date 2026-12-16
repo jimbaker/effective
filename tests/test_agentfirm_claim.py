@@ -17,7 +17,7 @@ from effective.govern import Refused, govern
 from effective.handlers.durable import DurableHandler
 from effective.keys import Subject, compose_key
 from effective.ops import Addressing
-from effective.permission import announced, ruled
+from effective.permission import announced, decided
 from examples.agentfirm.sla.authority import positive
 from examples.agentfirm.sla.claim import (
     CREDIT,
@@ -248,7 +248,7 @@ def test_the_gate_refuses_a_credit_of_zero_or_less_before_anyone_is_asked(amount
         return "landed"
 
     gate = govern(
-        positive(frozenset({CREDIT})), gate="firm", run_id=RUN, announce=announced, ruled=ruled
+        positive(frozenset({CREDIT})), gate="firm", run_id=RUN, announce=announced, decided=decided
     )
     app = engine((gate,), admit=program)
     assert "must be a positive amount" in ran(app, "admit")
@@ -281,7 +281,7 @@ def _filed(
         return landed
 
     gate = govern(
-        positive(frozenset({CREDIT})), gate="firm", run_id=RUN, announce=announced, ruled=ruled
+        positive(frozenset({CREDIT})), gate="firm", run_id=RUN, announce=announced, decided=decided
     )
     app = engine((gate,) if gated else (), filed=program)
     landed = ran(app, "filed")

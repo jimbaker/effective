@@ -166,7 +166,7 @@ def test_a_settlement_its_records_hold_comes_before_an_invoice_paid_since(engine
     bob = fresh(SLA_CAP)
     odoo = ScriptedOdoo.seeded([bob])
     scripted = world(engine, [bob], odoo=odoo)
-    denied = read(driven(engine, scripted, advanced(bob), "deny").result)
+    denied = read(driven(engine, scripted, advanced(bob), "reject").result)
     paid_elsewhere(odoo, bob, ())
     again = read(driven(engine, scripted, advanced(bob)).result)
     assert isinstance(denied, Open)
@@ -187,7 +187,7 @@ def test_a_case_with_no_usable_decision_stays_open_and_the_next_pass_asks_again(
 def test_a_denied_case_is_ended_with_what_its_invoice_owes_and_the_next_pass_asks_nobody(engine):
     bob = fresh(SLA_CAP)
     scripted = world(engine, [bob])
-    denied = read(driven(engine, scripted, advanced(bob), "deny").result)
+    denied = read(driven(engine, scripted, advanced(bob), "reject").result)
     assert isinstance(denied, Open)
     assert (denied.last, denied.ended, denied.obligation, denied.owed) == (
         Last.DENIED,
@@ -436,7 +436,7 @@ def test_a_case_contended_at_every_attempt_ends_as_the_firms_dissent(engine):
 def test_a_denied_case_stays_open_beside_its_settling_siblings(engine):
     cases = canonical()
     scripted = world(engine, cases)
-    settled = settled_as(driven(engine, scripted, firmed(cases), "deny").result)
+    settled = settled_as(driven(engine, scripted, firmed(cases), "reject").result)
     assert isinstance(settled, Converged)
     (denied,) = settled.value.open.values()
     assert denied is not None

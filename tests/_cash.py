@@ -1,6 +1,6 @@
 """The firm's settlements through `settle_cash` driven on either engine, for the suites that read
-what a settlement asked, who ruled and what it posted: fresh cases, a settlement's settings, the
-firm's gate as the assembly builds it, and a driver answering each park as the next ruler."""
+what a settlement asked, who decided and what it posted: fresh cases, a settlement's settings, the
+firm's gate as the assembly builds it, and a driver answering each park as the next approver."""
 
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -17,41 +17,41 @@ from effective import Usage
 from effective.api import Effect
 from effective.cost import MeteredInterpreter
 from effective.domain import SPAWN_TOOL
-from effective.govern import GateState, Policy, Proceed, Verdict, govern, rulers_for
+from effective.govern import GateState, Policy, Proceed, Verdict, approvers_for, govern
 from effective.handlers.durable import GOVERNED, DurableHandler
 from effective.interpreters.tools import spawn_tool
 from effective.keys import Segment
 from effective.keys.frame import split_frames
 from effective.ops import AppendLedgerRow
 from effective.parked import answer
-from effective.permission import ASKED, RULED, announced, bindings, ruled
+from effective.permission import DECIDED, REQUESTED, announced, bindings, decided
 from effective.viewing import ViewingCtx
-from examples.agentfirm.__main__ import CONTROLLER, PROPOSER
-from examples.agentfirm.ar import Round
-from examples.agentfirm.assembly import GATE, Policies, task_state
+from examples.agentfirm.assembly import GATE, Policies, resolution, task_state
 from examples.agentfirm.assembly import gate as firm_gate
 from examples.agentfirm.cases import Case
+from examples.agentfirm.deployment import PROPOSER
 from examples.agentfirm.engage import CritiqueWire, Proposal
 from examples.agentfirm.erp.port import Apply, Entry, ErpOp, ErpResult, Refused
 from examples.agentfirm.erp.scripted import ScriptedOdoo
 from examples.agentfirm.knowledge import Pinned
 from examples.agentfirm.manifest import Manifest
 from examples.agentfirm.paper import AS_CLAIMED
-from examples.agentfirm.qtc.collect import Supervision, write_off_mandate
+from examples.agentfirm.qtc.collect import Supervision, write_off_policy
 from examples.agentfirm.settle import TASK_STATE, Settlement
-from examples.agentfirm.sla.authority import APPROVE_CREDIT, credit_mandate, positive
+from examples.agentfirm.sla.authority import APPROVE_CREDIT, credit_policy, positive
 from examples.agentfirm.sla.claim import CREDIT
 from examples.agentfirm.world import World
 
 SUPERVISION = Supervision(
     ladder=("collections", "collections-lead"), grace_days=14, offer_days=3, watches=8
 )
+CONTROLLER = Segment("controller")
 POLICIES = Policies(credit={str(CONTROLLER): 5_000_000}, write_off={str(CONTROLLER): 5_000_000})
-"""The controller's mandate: a credit or a write-off up to $50,000."""
+"""The controller's limit: a credit or a write-off up to $50,000."""
 CAPPED = {"verdict": "revise", "credit": "12000", "cites": ["MSA-BOB"], "reason": "5.1, 5.2"}
 """The critic's reading of the paper's contract: 25% and 5% of the covered fee."""
 REVIEWER = Segment("reviewer")
-"""A ruler outside every mandate."""
+"""An approver outside every policy."""
 
 
 def fresh(case: Case, tag: str | None = None) -> Case:
@@ -91,31 +91,31 @@ def gate(
     passed: list[tuple[Segment | None, ...]] | None = None,
     beside: Sequence[Policy] = (),
 ) -> Any:
-    """The firm's gate for `run_id`, as the assembly builds it, under the controller's mandate;
-    with `passed`, the credit's mandate records into it who had ruled each time it let a credit
-    through, and `beside` are policies the gate holds after the firm's."""
+    """The firm's gate for `run_id`, as the assembly builds it, under the controller's
+    limit; with `passed`, the credit's policy records into it who had decided each time
+    it let a credit through, and `beside` are policies the gate holds after the firm's."""
     if passed is None and not beside:
         return firm_gate(POLICIES, run_id)
-    credit = credit_mandate(dict(POLICIES.credit))
+    credit = credit_policy(dict(POLICIES.credit))
     return govern(
         credit if passed is None else watched(credit, passed),
         positive(frozenset({CREDIT})),
-        write_off_mandate(dict(POLICIES.write_off)),
+        write_off_policy(dict(POLICIES.write_off)),
         *beside,
         gate=GATE,
         run_id=run_id,
         announce=announced,
-        ruled=ruled,
+        decided=decided,
     )
 
 
 def watched(policy: Policy, passed: list[tuple[Segment | None, ...]]) -> Policy:
-    """`policy`, recording who had ruled on the credit each time it lets a credit row through."""
+    """`policy`, recording who had decided the credit each time it lets a credit row through."""
 
     def watching(op: Any, state: GateState) -> Verdict:
         match verdict := policy(op, state):
             case Proceed() if isinstance(op, AppendLedgerRow) and op.row.kind == CREDIT:
-                passed.append(tuple(rulers_for(state, APPROVE_CREDIT)))
+                passed.append(tuple(approvers_for(state, APPROVE_CREDIT)))
         return verdict
 
     return watching
@@ -199,7 +199,7 @@ def driven(
     program: Callable[[str], Effect[Any]],
     decision: str = "approve",
     *,
-    rulers: Sequence[Segment] | None = None,
+    approvers: Sequence[Segment] | None = None,
     fault: Fault | None = None,
     turns: Turns | None = None,
     inner: tuple[Any, ...] = (),
@@ -209,15 +209,17 @@ def driven(
     gates: Callable[[str], tuple[Any, ...]] = lambda run_id: (),
     answers: Mapping[str, Any] = MappingProxyType({}),
     hypothetical: bool = False,
+    params: Callable[[str], Mapping[str, Any]] = lambda run_id: {},
 ) -> Run:
-    """Run `program` of the run's id under the firm's gate and `inner` within it, answering each
-    park with `decision` as the next of `rulers`, the controller every time by default. With
-    `finished`, the run must complete; otherwise it stops when `rulers` run out. `passed` records
-    who had ruled each time the credit's mandate let a credit through. `beside` are policies the
-    firm's gate holds after its own, `gates` the run's gates inside it, and `answers` the answer to
-    each other policy a park asks; a park asking one it does not cover fails the run. With
-    `hypothetical`, the run writes a hypothetical ledger, which every canonical reader fences
-    off."""
+    """Run `program` of the run's id, spawned with its `params`, under the firm's gate and `inner`
+    within it, answering each park with `decision` as the next of `approvers`, the controller
+    every time by default. With `finished`, the run must complete; otherwise it stops when
+    `approvers` run out. `passed`
+    records who had decided each time the credit's policy let a credit through. `beside`
+    are policies the firm's gate holds after its own, `gates` the run's gates inside it, and
+    `answers` what each other policy a park asks is told; a park asking one it does not cover
+    fails the run. With `hypothetical`, the run writes a hypothetical ledger, which every canonical
+    reader fences off."""
     run_id, domain = f"f-{uuid4().hex[:8]}", world.domain()
     gated = (gate(run_id, passed, beside), *gates(run_id), *inner)
     layers = gated if turns is None else (turns.layer(), *gated)
@@ -231,9 +233,9 @@ def driven(
         fresh=claiming,
         hypothetical=hypothetical,
     )
-    task_id = backend.spawn(run_id, run_id)
+    task_id = backend.spawn(run_id, run_id, params=params(run_id))
     snapshot = backend.run_until_result(task_id)
-    waiting = None if rulers is None else list(rulers)
+    waiting = None if approvers is None else list(approvers)
     parks = 0
     while (parked := backend.parked(task_id)) and (waiting is None or waiting):
         for park in parked:
@@ -244,15 +246,15 @@ def driven(
                 run_id
             )
             bound = bindings(rows, park.wake_event)
-            ruled_on: dict[str, Any] = {}
+            decided_on: dict[str, Any] = {}
             for policy in asked_at(rows, park.wake_event):
                 if policy == APPROVE_CREDIT:
-                    ruled_on[policy] = {"decision": decision, "effect": bound[policy]}
+                    decided_on[policy] = {"decision": decision, "effect": bound[policy]}
                 else:
                     assert policy in answers, f"the park asks {policy}, which no answer covers"
-                    ruled_on[policy] = answers[policy]
-            ruling = {"answers": ruled_on}
-            answer(backend.engine, park, ruling, by=by)
+                    decided_on[policy] = {**answers[policy], "effect": bound[policy]}
+            resolution = {"answers": decided_on}
+            answer(backend.engine, park, resolution, by=by)
             parks += 1
         snapshot = backend.run_until_result(task_id)
     if finished:
@@ -261,26 +263,38 @@ def driven(
     return Run(task_id, run_id, snapshot, params, parks)
 
 
+def admitted(backend, world: World, admit: Callable[[str], Manifest], **driving: Any) -> Run:
+    """`driven` on what `admit` admits for the run: its manifest rides in the run's params, as the
+    firm's tasks are spawned with it, and its program is the one those tasks run."""
+    return driven(
+        backend,
+        world,
+        lambda run_id: resolution(admit(run_id))(),
+        params=lambda run_id: admit(run_id).params(),
+        **driving,
+    )
+
+
 def asked_at(rows: Sequence[Mapping[str, Any]], wake_event: str) -> list[str]:
-    """The policies the park registered as `wake_event` asks, from its latest ask row."""
+    """The policies the park registered as `wake_event` asks, from its latest request row."""
     parked = split_frames(wake_event)
 
     def here(row: Mapping[str, Any]) -> bool:
         frames, identity = split_frames(row["park"])
         return parked == ((*row["frames"], *frames), identity)
 
-    (*_, row) = [row for row in rows if row["kind"] == ASKED and here(row)]
-    return re.findall(r"\[([^\]]+)\]", row["ask"])
+    (*_, row) = [row for row in rows if row["kind"] == REQUESTED and here(row)]
+    return re.findall(r"\[([^\]]+)\]", row["request"])
 
 
 def asked(backend, run_id: str) -> list[dict[str, Any]]:
-    """The approval asks `run_id` announced, oldest first."""
-    return [row for row in backend.ledger_payloads(run_id) if row["kind"] == ASKED]
+    """The approval requests `run_id` announced, oldest first."""
+    return [row for row in backend.ledger_payloads(run_id) if row["kind"] == REQUESTED]
 
 
-def rulers(backend, run_id: str) -> list[str]:
-    """Who ruled on each of `run_id`'s parks, oldest first, whether or not it counted."""
-    return [row["ruler"] for row in backend.ledger_payloads(run_id) if row["kind"] == RULED]
+def approvers(backend, run_id: str) -> list[str]:
+    """Who decided each of `run_id`'s parks, oldest first, whether or not it counted."""
+    return [row["approver"] for row in backend.ledger_payloads(run_id) if row["kind"] == DECIDED]
 
 
 def _unasked(op: Any) -> Any:
@@ -292,10 +306,13 @@ def replayed(
     run: Run,
     program: Callable[[], Effect[Any]],
     walked: list[tuple[Segment | None, ...]] | None = None,
+    *,
+    gated: Callable[[str], Any] = gate,
 ) -> Any:
-    """`run` replayed from `program`, the program it ran, under the firm's gate of its id, with an
-    interpreter that refuses every call: it answers from what the run recorded alone. `walked`
-    records who had ruled each time the replay's mandate let a credit through."""
+    """`run` replayed from `program`, the program it ran, under the gate `gated` gives its id, the
+    firm's unless a suite ran it under another, with an interpreter that refuses every call: it
+    answers from what the run recorded alone. `walked` records who had decided each time the
+    firm's policy let a credit through."""
     raw = backend.unclaimed_ctx(run.task_id)
     try:
         ctx = raw
@@ -310,7 +327,8 @@ def replayed(
         # firm's gate here, where `walked` can watch it.
         recorded = states.get(GOVERNED) is not None
         assert not (recorded and walked is not None), "a recorded gate cannot be watched"
-        layers = () if recorded else (gate(run.run_id, walked),)
+        held = gated(run.run_id) if walked is None else gate(run.run_id, walked)
+        layers = () if recorded else (held,)
         handler = DurableHandler(viewer, unasked, ledger=None, op_layers=layers)
         return handler.run(program)
     finally:
@@ -364,7 +382,7 @@ def admission(
     `run_id`."""
     return Manifest(
         case=case,
-        round=Round(books),
+        books=books,
         critic=critic,
         knowledge=pinned,
         code="tests",

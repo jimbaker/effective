@@ -6,7 +6,7 @@ axiom-free) and emitted to `formal/decide_vectors.json` by `lake exe decide_vect
 (`just formal-vectors`). This test runs the live Python against every row, at both levels:
 
   - **the transition** — `permission.decide`, the pure fold;
-  - **the driver** — `permission.cascade`, which realizes the ruling (forward the op vs raise
+  - **the driver** — `permission.cascade`, which realizes the decision (forward the op vs raise
     `Refused`) and, separately, must run tiers only up to the first decisive verdict;
   - **the policy**: `permission.as_policy`, the same tiers under a `govern` gate, which parks
     where every tier defers.
@@ -87,16 +87,16 @@ ROWS = [pytest.param(row, id=_row_id(row)) for row in VECTORS]
 def test_the_transition_matches_the_model(row: dict[str, Any]):
     """`permission.decide` — the pure fold — agrees with the Lean model on every row."""
     verdicts = [_verdict(v) for v in row["verdicts"]]
-    ruling = decide(verdicts, _verdict(row["default"]))
+    decision = decide(verdicts, _verdict(row["default"]))
     match row["decision"]:
         case {"kind": "allow"}:
-            assert ruling == Allow()
+            assert decision == Allow()
         case {"kind": "deny", "reason": tag}:
-            assert ruling == Deny(_reason(tag))
+            assert decision == Deny(_reason(tag))
 
 
 @pytest.mark.parametrize("row", ROWS)
-def test_the_driver_realizes_the_model_ruling(row: dict[str, Any]):
+def test_the_driver_realizes_the_model_decision(row: dict[str, Any]):
     """`cascade` — the driver — forwards the op exactly when the model allows, and raises
     `Refused` carrying the model's winning reason exactly when it denies."""
     verdicts = [_verdict(spec) for spec in row["verdicts"]]

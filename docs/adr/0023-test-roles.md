@@ -42,12 +42,11 @@ engines. An overlap query across all roles flags the strongest suites in the rep
 So **an adversarial test carries a mutation obligation**: break the implementation and confirm the
 test reddens. A journey does not owe one.
 
-The motivating case: the `human` permission tier named its park after the gated op alone, so two
-occurrences of one tool in a run parked on one name and a single approval settled both. Every
+The motivating case: a gate named its park after the gated op alone, so two occurrences of one
+tool in a run parked on one name and a single approval settled both. Every
 "does the tier park?" test passed. Only "can approving \$5 authorize \$5,000,000?" failed. The
-name now carries a per-run occurrence suffix, and
-`test_one_approval_does_not_authorize_a_second_charge_of_the_same_tool` ([`tests/test_permission.py`](../../tests/test_permission.py))
-pins it.
+name carries the occurrence, and `test_each_occurrence_of_one_tool_needs_its_own_approval`
+([`tests/test_govern_op_scope.py`](../../tests/test_govern_op_scope.py)) pins it.
 
 ## 3. The six roles
 

@@ -26,7 +26,7 @@ Role: adversarial. These rows exist to fail when the format moves.
 from datetime import UTC, datetime
 
 import pytest
-from _authority import approve_park
+from _authority import approval_park
 
 from effective.budget import budget_grant_name, chain_grant_name, depth_grant_name
 from effective.code import _action_key, _segment_key
@@ -310,15 +310,14 @@ def test_an_op_identity_is_refused_as_an_await_ADDRESS() -> None:
 def test_a_substrate_address_may_CONTAIN_an_arm_deeper_in() -> None:
     """Only the LEADING tag decides, and this is the case that forces that.
 
-    The permission layer composes `approve;{placed_key}`, and the placed key is frequently a
-    step's. `event;approve;step;tool:charge-card` is real, minted, and correct — what makes it an
-    address is that it opens with `approve`. A rule that refused an arm ANYWHERE in the payload
+    A gate composes `govern:{gate},{run};{placed_key}`, and the placed key is frequently a step's,
+    so `event;govern:approval,r1;step;tool:act` is real, minted, and correct: what makes it an
+    address is that it opens with `govern`. A rule that refused an arm ANYWHERE in the payload
     would refuse the substrate's own approvals, which is the over-refusal to watch for whenever a
     structural rule gets tightened."""
     from effective.ops import event_name
 
-    address = approve_park(Key.parse("step;tool:charge-card"))
-    assert event_name(address).stored() == "approve;step;tool:charge-card"
+    assert event_name(approval_park("r1")).stored() == "govern:approval,r1;step;tool:act"
 
 
 def test_the_design_row_that_shipped_unmintable_stays_unmintable() -> None:
@@ -403,7 +402,7 @@ def test_reachability_stops_at_the_step_arm_and_ignores_a_frame() -> None:
     assert unmintable("gather:0,0;event;step;tool:foo") is not None, "a frame does not launder it"
     assert unmintable("step;event;q") is None, "author territory begins at the step arm"
     assert unmintable("gather:0,0;event;foo") is None, "the corrected design row"
-    assert unmintable("event;approve;step;tool:charge-card") is None, "a real approval address"
+    assert unmintable("event;govern:approval,r1;step;tool:act") is None, "a real approval address"
 
 
 def test_a_FRAME_is_transparent_to_the_domain() -> None:

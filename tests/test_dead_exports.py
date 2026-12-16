@@ -50,6 +50,16 @@ def test_a_spelled_all_reads_as_the_module_exports_it() -> None:
             assert de._declared_all(path) == list(module.__all__), path
 
 
+def test_every_exported_name_is_bound() -> None:
+    """Each name a module's `__all__` lists is an attribute of the module, so
+    `from module import *` imports it rather than raising `AttributeError`."""
+    for path in sorted(Path("src").rglob("*.py")):
+        if "__all__ =" in path.read_text():
+            module = importlib.import_module(_module_name(path))
+            unbound = [name for name in module.__all__ if not hasattr(module, name)]
+            assert unbound == [], path
+
+
 @pytest.mark.parametrize("path", COMPUTED)
 def test_a_computed_all_is_not_readable_from_source(path: str) -> None:
     """A module that computes its `__all__` at import declares nothing the tree shows."""
@@ -57,18 +67,24 @@ def test_a_computed_all_is_not_readable_from_source(path: str) -> None:
     assert importlib.import_module(_module_name(Path(path))).__all__
 
 
-def test_the_export_sweep_finds_a_name_with_no_outside_consumer() -> None:
-    """`effective.graph.view.has_cycle` is exported and used only inside its own file.
+def test_the_export_sweep_finds_a_name_with_no_outside_consumer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A module exports two names and uses one of them itself; another module imports the other.
+    The report puts the name used only in its own file in the bucket of no outside consumer, and
+    the imported one in the bucket of one."""
+    (tmp_path / "home.py").write_text(
+        '__all__ = ["alone", "shared"]\n\n\ndef alone():\n    return shared()\n\n\n'
+        "def shared():\n    return 1\n"
+    )
+    (tmp_path / "other.py").write_text("from home import shared\n\nshared()\n")
+    monkeypatch.chdir(tmp_path)
 
-    It is a good pin because it is known independently of the tool: two hand sweeps agree on it,
-    so a disagreement here is about the tool, not the code."""
-    index = wh._name_index(["src", "tests"])
-    view = Path(_defining_file(graphview))
-    home = view.resolve()
-    assert "has_cycle" in de._declared_all(view)
-    assert de._defined_at(view, "has_cycle") is not None
-    outside = {site[0].resolve() for site in index.get("has_cycle", [])} - {home}
-    assert not outside, f"syntactically reachable only from its own file; saw {outside}"
+    assert de.main(["home.py", "."]) == 0
+
+    report = capsys.readouterr().out
+    assert "NO consumer outside this file: alone\n" in report
+    assert "one consumer, generality nobody bought: shared\n" in report
 
 
 def test_a_module_qualified_use_is_a_consumer() -> None:
@@ -89,24 +105,25 @@ def test_a_module_qualified_use_is_a_consumer() -> None:
     assert Path("src/effective/dashboard.py") in consumers
 
 
-def test_an_import_alias_is_not_consumption_but_a_renamed_import_is() -> None:
+def test_an_import_alias_is_not_consumption_but_a_renamed_import_is(tmp_path: Path) -> None:
     """Two opposite errors in one place, and a rule that fixes one can cause the other.
 
     A package `__init__` that re-exports a name resolves to it and does nothing with it, so
     counting the alias line made six pure re-exports look consumed. But a file that renames its
-    import — `from effective.parked import answer as answer_park` — spells every real use under
-    the local name, so discounting aliases alone would drop it. `effective.dashboard` is that
-    shape."""
-    index = wh._name_index(["src", "tests"])
-    module = Path("src/effective/parked.py")
-    line = de._defined_at(module, "answer")
-    assert line is not None, "`parked` defines it"
-    server = wh.Server(Path.cwd())
+    import spells every real use under the local name, so discounting aliases alone would drop
+    it."""
+    home, other = tmp_path / "home.py", tmp_path / "other.py"
+    home.write_text('__all__ = ["reply"]\n\n\ndef reply():\n    return 1\n')
+    other.write_text("from home import reply as reply_home\n\nreply_home()\n")
+    index = wh._name_index([str(tmp_path)])
+    line = de._defined_at(home, "reply")
+    assert line is not None
+    server = wh.Server(tmp_path)
     try:
-        consumers = de._consumers("answer", module.resolve(), line, index, server)
+        consumers = de._consumers("reply", home.resolve(), line, index, server)
     finally:
         server.close()
-    assert Path("src/effective/dashboard.py") in consumers, (
+    assert {path.name for path in consumers} == {"other.py"}, (
         "renamed on import, used under the new name"
     )
 

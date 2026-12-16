@@ -8,12 +8,14 @@ deliverables written from it.
 
 | document | what it holds |
 |---|---|
-| `docs/intro.md` | the model in ten minutes: an agent loop as a generator, the handler, the tape, layers as hooks, combinators |
 | `docs/first-workflow.md` | a first workflow on the package, recorded and replayed with no model |
-| `docs/effective-101.md` | the core concepts in order: the two seams, the op set, the author surface, the combinator algebra, the temporal shapes, the t-string grammars, the read side, the invariants |
-| `docs/effective-design.md` | the substrate written down whole: the op alphabet, the small-step semantics the handlers refine, the identity grammar, the combinator algebra, the channel processor, the formal estate |
+| `docs/intro.md` | the model in ten minutes: an agent loop as a generator, the handler, the tape, layers as hooks, combinators |
+| `docs/effective-101.md` | the core concepts in order: the two seams, the op set, the author surface, waiting, forking, and ending a task, the combinator algebra, the t-string grammars, the read side, the invariants |
+| `docs/operating.md` | a system people operate: its verbs on nouns, its deployment, the operating commands and pages, governance, telemetry, and hosting |
+| `docs/co-development.md` | building with a coding agent, from a first workflow to deployment |
+| `docs/effective-design.md` | the substrate written down whole: the op alphabet, the small-step semantics the handlers refine, the identity grammar, the combinator algebra, the channel processor, the formal models and proofs |
 | `docs/repertoire-axis.md` | the repertoire axis: declare the vocabulary a workflow may draw on, resolve it against a deployment, record what was resolved |
-| `docs/README.md` | what `docs/` and `wiki/` each hold, and what to open first |
+| `docs/README.md` | what `docs/` and `wiki/` each hold, and the reading order |
 
 Read `docs/effective-design.md` when you need the semantics rather than a subsystem, or before
 proposing anything that changes what a handler owes an op.
@@ -74,7 +76,7 @@ models cite none, and state their invariants in their own words. Numbers with no
 | [concepts/key-order](concepts/key-order.md) | `Key.covers` as a partial order that injectivity makes antisymmetric, the allow-set's canonical form, and the lift to attenuation |
 | [concepts/agent-firm](concepts/agent-firm.md) | the AR firm: its combinators, its ERP port's contract, and the questions its tests answer |
 | [concepts/template-shape](concepts/template-shape.md) | a processor reads a template's structure once per call site: the statics plus each hole's expression, conversion and evaluated spec, the spec being the part that looks static and is not |
-| [concepts/authority](concepts/authority.md) | the verdict fold as a join over kinds, what a ruling's binding to its effect establishes, and attenuation and conservation as proposed |
+| [concepts/authority](concepts/authority.md) | the verdict fold as a join over kinds, what a decision's binding to its effect establishes, and attenuation and conservation as proposed |
 | [concepts/claims](concepts/claims.md) | each law the agent firm rests on: what it observes, where it holds, what it assumes, and whether it is proved, model-checked, tested, sampled or not built |
 | [concepts/context](concepts/context.md) | context engineering as seams: channels as the prompt's regions, cache order, skills, code and files, memory and MCP as open |
 | [concepts/evals](concepts/evals.md) | what evaluates a workflow: judgments, `improve` over a Pareto frontier, the benches, fork as a counterfactual, and what is not built |

@@ -84,7 +84,7 @@ def test_a_projection_lies_outside_the_key_language(keymap):
 
 
 def test_an_unregistered_key_comes_back_whole(keymap):
-    """The same default as an unruled scope: a key no variant claims is KEPT.
+    """The same default as an undecided scope: a key no variant claims is KEPT.
 
     A coordinate's meaning is settled at the mint site, so that is where the coverage gate asks
     for it; this function only reads what the registry was told."""

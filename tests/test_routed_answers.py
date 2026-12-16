@@ -1,7 +1,7 @@
-"""A ruling's answers reach only the policies whose asks it answered, on both engines.
+"""A decision's answers reach only the policies whose requests it answered, on both engines.
 
-An operator surface posts whatever payload it is given (`parked.answer`), so a ruling on one
-policy's ask can carry a key under another policy's name. A run spawned with
+An operator surface posts whatever payload it is given (`parked.answer`), so a decision on one
+policy's request can carry a key under another policy's name. A run spawned with
 `cost.Feature.ROUTED_ANSWERS` drops that key; a run spawned before the feature replays as it was
 written, with the key filed under the policy it names.
 """
@@ -11,20 +11,32 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from _authority import settling
 from _conformance import Fault
+from _steps import called
 
 from effective.api import await_event, step
 from effective.cost import BEFORE, FORMAT_PARAM, NEWEST_FORMAT, holding
 from effective.domain import CallTool
 from effective.engines import absurd as absurd_engine
 from effective.engines import sqlite as sqlite_engine
-from effective.govern import Ask, GateState, Proceed, govern, park, refuse, run_answers_for
+from effective.govern import (
+    ApprovalRequest,
+    GateState,
+    Proceed,
+    govern,
+    park,
+    refuse,
+    run_answers_for,
+)
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.keys import Segment
 from effective.ops import Step, WorkflowOp
 from effective.parked import answer
 
 REVIEWER = Segment("reviewer")
+ANSWERS = {"answers": {"approve": settling(called("charge", {"n": 1})), "stop": True}}
+"""An approval of the first charge, beside an answer to a policy that asked nothing."""
 
 
 class _Charges:
@@ -44,7 +56,7 @@ def _two_charges(_run_id: str):
 def approve(op: WorkflowOp, state: GateState) -> Any:
     """Parks the first charge for approval; every other op proceeds."""
     if isinstance(op, Step) and op.name == "first" and not run_answers_for(state, "approve"):
-        return park(Ask("approve", "approve the first charge?"))
+        return park(ApprovalRequest("approve", "approve the first charge?"))
     return Proceed()
 
 
@@ -66,7 +78,7 @@ def _charged(backend) -> tuple[list[int], Any]:
     answer(
         backend.engine,
         parked,
-        {"answers": {"approve": {"decision": "approve"}, "stop": True}},
+        ANSWERS,
         by=REVIEWER,
     )
     return charges.charged, backend.run_until_result(task_id)
@@ -102,7 +114,7 @@ class _ApprovingWithAStop(Mapping[str, Any]):
 
     def __getitem__(self, key: str) -> Any:
         if key.startswith("govern:"):
-            return {"answers": {"approve": {"decision": "approve"}, "stop": True}}
+            return ANSWERS
         return "ok"
 
     def __iter__(self) -> Iterator[str]:

@@ -327,16 +327,16 @@ def test_the_cli_passes_a_valid_span_file_and_fails_an_invalid_one(tmp_path, cap
 # --- span identity and placement ------------------------------------------------------------
 
 
-def test_a_span_id_is_the_run_the_placed_key_and_the_attempt():
-    """Two calls of one tool in one turn share a name and a turn, never a placed key. The id is
-    stable across a resume, which restarts the turn counter, and distinct per retry attempt."""
+def test_a_span_id_is_the_run_the_placed_key_the_execution_and_the_attempt():
+    """Two calls of one tool in one turn share a name and a turn, never a placed key. A keyed
+    span's id does not read the turn counter, and each retry attempt has an id of its own."""
     first = _tool_span(key=compose_key(t"step;tool:read"))
     second = _tool_span(key=Key.parse("step;tool:read#2"))
     retried = replace(first, attempt=1)
-    resumed = replace(first, iteration=5)
+    different_turn = replace(first, iteration=5)
 
     assert len({first.span_id, second.span_id, retried.span_id}) == 3
-    assert resumed.span_id == first.span_id
+    assert different_turn.span_id == first.span_id
     assert first.trace_id == second.trace_id == _model_span().trace_id  # one trace per run
 
 
@@ -370,6 +370,39 @@ def test_traced_gives_two_calls_in_one_turn_and_a_retry_ids_of_their_own():
     drive_through([retry_domain(2), layer], AskLLM(messages=[], response_schema=str), flaky)
 
     assert len({span.span_id for span in spans}) == len(spans) == 4
+
+
+def test_a_call_made_again_by_a_second_worker_spans_under_an_id_of_its_own():
+    """A worker that resumes a run after a crash builds its own `traced` layer, whose attempt
+    count starts again from 0; its call at the same placed key must not reuse the first worker's
+    span id, or a reader that drops a delivery seen twice drops a call that was paid for twice."""
+    from effective.domain import CallTool
+    from effective.layers import drive_through, placement_scope
+    from effective.telemetry import traced
+
+    spans: list[Span] = []
+    for _worker in range(2):
+        with placement_scope(Key.parse("step;tool:read")):
+            drive_through(
+                [traced(spans.append, session_id="run-1")],
+                CallTool(name="read", args={"path": "a"}, result_schema=dict),
+                lambda op: {"r": 1},
+            )
+
+    first, again = spans
+    assert (first.key, first.attempt) == (again.key, again.attempt) == (first.key, 0)
+    assert first.key is not None
+    assert first.execution != again.execution
+    assert first.span_id != again.span_id
+    assert first.trace_id == again.trace_id
+    assert replace(first).span_id == first.span_id  # the span sent again keeps its id
+
+
+def test_a_span_id_keeps_each_field_apart():
+    """Fields that join to one string under a separator still give two ids."""
+    one = _tool_span(key=Key.parse("step;tool:a/b"), execution="c")
+    other = _tool_span(key=Key.parse("step;tool:a"), execution="b/c")
+    assert one.span_id != other.span_id
 
 
 def test_an_error_span_caps_its_message_and_names_its_type():

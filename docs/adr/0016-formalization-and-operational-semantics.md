@@ -1,7 +1,7 @@
 # ADR-0016: Formalization: the three-tier proof architecture, and the operational semantics with its serialization boundaries named
 
 - **Date:** 2026-07-06
-- **Status:** Accepted. Built: the Lean estate `formal/lean/Effective/` (`Keys`, `Scopes`, `Step`,
+- **Status:** Accepted. Built: the Lean proofs in `formal/lean/Effective/` (`Keys`, `Scopes`, `Step`,
   `Ledger`, plus `Budget`, `EnforceMeasured`, `Govern`, `Decide` for later decisions), the Quint
   models `formal/quint/` (`effective`, `gather`, `budget_confluence`, `govern_park`, `race`), the
   gates `just formal` and `just formal-verify` (the registered list is

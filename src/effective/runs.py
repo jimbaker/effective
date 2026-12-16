@@ -14,7 +14,7 @@ the engine's own word for anyone debugging the engine rather than the run. Both 
 kind of park as `PARKED`, and name the event in `waiting_on` only for an event park: Absurd's
 latest run carries a `wake_event` for an event park and none for a timed one.
 
-The failure needs no ruling: both engines keep the SDK's record of a failed run, and `failure` is
+The failure needs no decision: both engines keep the SDK's record of a failed run, and `failure` is
 its text either way.
 """
 
@@ -22,12 +22,14 @@ import sqlite3
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from string.templatelib import Template
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from effective.engines import read_failure
 from effective.engines.absurd import queue_table
-from effective.engines.sqlite import read_json, read_only, stored_failure
+from effective.engines.sqlite import read_json, read_only, require_queues, stored_failure
+from effective.sql import bind
 
 if TYPE_CHECKING:
     import psycopg
@@ -125,39 +127,45 @@ def _state(raw: str, states: dict[str, RunState] = _SQLITE_STATES) -> RunState:
     return states[raw]
 
 
-_SQLITE_RUNS = (
-    "SELECT task_id, name, state, failure, "
-    "  CASE WHEN state = 'waiting' THEN waiting_event END, params "
-    "FROM tasks ORDER BY rowid DESC"
-)
-"""Every run, newest first, with `waiting_on` answered only where the task is parked.
+def _sqlite_runs(queue: str) -> Template:
+    """Every run of `queue`, newest first, with `waiting_on` answered only where the task is
+    parked.
 
-**A park is a STATE.** `tasks.waiting_event` names the event a park registered under, and the
-claim that takes the task out of `waiting` is what ends that park, so a sleep, a retry or a
-completion leaves the column standing until then. Reported raw it said a sleeping task was PARKED
-on an event nobody was waiting for, which is the one thing this view exists to tell an operator
-correctly.
+    **A park is a STATE.** `tasks.waiting_event` names the event a park registered under, and the
+    claim that takes the task out of `waiting` is what ends that park, so a sleep, a retry or a
+    completion leaves the column standing until then. Reported raw it said a sleeping task was
+    PARKED on an event nobody was waiting for, which is the one thing this view exists to tell an
+    operator correctly.
 
-**Deliberately a different question from `parked.read_sqlite_parked`**, which also asks whether
-the deadline is still ahead. That relation is *what an emit can still answer*; this column is *what
-this run is parked on*, and a run whose deadline is running out is parked on it right up to the
-claim that ends it. Showing the name is how an operator sees the wait they are about to lose."""
+    **Deliberately a different question from `parked.read_sqlite_parked`**, which also asks whether
+    the deadline is still ahead. That relation is *what an emit can still answer*; this column is
+    *what this run is parked on*, and a run whose deadline is running out is parked on it right up
+    to the claim that ends it. Showing the name is how an operator sees the wait they are about to
+    lose."""
+    return (
+        t"SELECT task_id, name, state, failure, "
+        t"  CASE WHEN state = 'waiting' THEN waiting_event END, params "
+        t"FROM tasks WHERE queue = {queue} ORDER BY rowid DESC"
+    )
 
 
-def read_sqlite_runs(path: str | Path) -> tuple[RunStatus, ...]:
-    """Every run in a SQLite engine file, newest first, opened READ-ONLY.
+def read_sqlite_runs(path: str | Path, *, queue: str = "default") -> tuple[RunStatus, ...]:
+    """Every run of `queue` in a SQLite engine file, newest first, opened READ-ONLY.
 
     `file:…?mode=ro` rather than a `SqliteApp`, whose constructor runs `executescript(_SCHEMA)` —
     a read-only observer that reached for the driver would issue DDL against somebody else's store
     to answer a GET. The same rule `read_sqlite_parked` follows, and for the same reason."""
     conn = read_only(path)
     try:
-        return read_sqlite_runs_conn(conn)
+        require_queues(conn, path)
+        return read_sqlite_runs_conn(conn, queue=queue)
     finally:
         conn.close()
 
 
-def read_sqlite_runs_conn(conn: sqlite3.Connection) -> tuple[RunStatus, ...]:
+def read_sqlite_runs_conn(
+    conn: sqlite3.Connection, *, queue: str = "default"
+) -> tuple[RunStatus, ...]:
     """`read_sqlite_runs` over an ALREADY-OPEN connection — an `:memory:` store has no path to
     reopen. Mirrors the pair in `checkpoints` and `parked`."""
     return tuple(
@@ -170,7 +178,9 @@ def read_sqlite_runs_conn(conn: sqlite3.Connection) -> tuple[RunStatus, ...]:
             waiting_on=waiting_event,
             params=read_json(params) if params else None,
         )
-        for task_id, name, state, failure, waiting_event, params in conn.execute(_SQLITE_RUNS)
+        for task_id, name, state, failure, waiting_event, params in conn.execute(
+            *bind(_sqlite_runs(queue))
+        )
     )
 
 

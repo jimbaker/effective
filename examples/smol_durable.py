@@ -19,10 +19,10 @@ resident typed and answers two facts: the visitor is named, and the window is wh
 | either fact fails                | is refused, and the model reads why             |
 | a fact it cannot call either way | waits: the phone asks the resident, who decides |
 
-| set                | serves                                                                |
-|--------------------|-----------------------------------------------------------------------|
-| `OPENAI_API_KEY`   | the model, `gpt-5.6-luna`; without it an offline model parses the line |
-| `JEV_API_KEY`      | the judge, Jev, capped at 200k tokens; without it an offline judge     |
+| set              | serves                                                                 |
+|------------------|------------------------------------------------------------------------|
+| `OPENAI_API_KEY` | the model, `gpt-5.6-luna`; without it an offline model parses the line |
+| `JEV_API_KEY`    | the judge, Jev, capped at 200k tokens; without it an offline judge     |
 
 The offline model understands `warm it to 22`, `let Alice in for half an hour`, `Mallory is at the
 door` (which it answers by sending Mallory a code, for the judge to refuse), and `!cmd`, a shell
@@ -75,7 +75,7 @@ ESC = b"\x1b"
 JEV_CAP = 200_000
 JUDGE_TOKENS = 500
 """Tokens held on Jev's cap while a judgment runs, borrowed from deep research
-(`examples.deep_research.runner.JUDGE_TOKENS`). The door's judgment carries the resident's
+(`examples.deep_research.deployment.JUDGE_TOKENS`). The door's judgment carries the resident's
 transcript, which grows, and is unmeasured."""
 
 

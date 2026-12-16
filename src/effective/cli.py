@@ -61,7 +61,7 @@ from contextvars import ContextVar
 from functools import reduce
 from itertools import combinations
 from string.templatelib import Template
-from types import NoneType, UnionType
+from types import MappingProxyType, NoneType, UnionType
 from typing import (
     Annotated,
     Any,
@@ -79,6 +79,7 @@ from cyclopts import App, Parameter
 from cyclopts.exceptions import CycloptsError
 from pydantic import BaseModel, ValidationError
 from pydantic.fields import FieldInfo
+from pydantic_core import ErrorDetails
 
 from effective.command import Command, Refusal, Report, Said
 from effective.config.combinator import (
@@ -89,18 +90,20 @@ from effective.config.combinator import (
     Path,
     Scalar,
     Schema,
+    UnboundName,
     Undeclared,
     Value,
     as_json,
+    binding,
+    declarations,
     digest,
     from_json,
-    given,
     over,
     path,
     resolve,
     union,
 )
-from effective.markdown import markdown, table
+from effective.markdown import markdown, plain, table
 from effective.ops import CompositionRefused
 
 LAYER = "cli"
@@ -223,11 +226,22 @@ class CommandCollision(ValueError):
         return f"commands a typo apart, so a slip would run the other: {said}"
 
 
+class CommandDeclaredTwice(ValueError):
+    """One command name declared twice for one group, which can hold it once."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.name = name
+
+    def __str__(self) -> str:
+        return f"command declared more than once: {self.name}"
+
+
 def group(name: str, /, **entries: Entry) -> Command:
     """A command that hands the rest of its line to the command its first word names, lists its
     commands with no word or with `--help`, and refuses any other word. `name` is how its listing
     and its refusals name it."""
-    if words := [word for word in entries if not _COMMAND_NAME.fullmatch(word)]:
+    if words := [word for word in entries if not COMMAND_NAME.fullmatch(word)]:
         raise NotACommandName(words[0])
     if pairs := [(a, b) for a, b in combinations(sorted(entries), 2) if _typo_apart(a, b)]:
         raise CommandCollision(pairs)
@@ -248,7 +262,9 @@ def group(name: str, /, **entries: Entry) -> Command:
     return grouped
 
 
-_COMMAND_NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+COMMAND_NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+"""A command's name: lower-case letters and digits, starting with a letter, with single hyphens
+between them."""
 
 
 def shows_config[C: Command](command: C) -> C:
@@ -357,11 +373,13 @@ def command[M: BaseModel](
     positional: Sequence[str] = (),
     aliases: Mapping[str, Mapping[str, Value]] | None = None,
     usage: str | None = None,
+    help: str | None = None,
 ) -> Command:
     """A command for `effective.command.run`: its flags over `config`, resolved as `model`, then
     `run` on the result. `positional` names the declared names taken in order, `aliases` maps a
     flag to the bindings it stands for, and `usage`, when given, is the line `--help` opens with
-    in place of the one the parser writes."""
+    in place of the one the parser writes. `help` is what `--help` says the command does; the
+    model's docstring says it where none is given."""
     return configured(
         config,
         model,
@@ -370,6 +388,7 @@ def command[M: BaseModel](
         positional=positional,
         aliases=aliases,
         usage=usage,
+        help=help,
     )
 
 
@@ -382,11 +401,12 @@ def configured[M: BaseModel](
     positional: Sequence[str] = (),
     aliases: Mapping[str, Mapping[str, Value]] | None = None,
     usage: str | None = None,
+    help: str | None = None,
 ) -> Command:
     """`command`, with `run` given the layered config beside the model it resolves to, for a run
     that admits the config's digest or prints its provenance."""
     aliases = dict(aliases or {})
-    arguments = _checked(config, positional, aliases)
+    arguments = positional_names(config, positional, aliases)
     options = [at for at in config.names() if at not in arguments]
     # Each parameter's Python name is generated, and the flag takes its name from `flags`, so a
     # declared name, a keyword or a hyphenated alias each reach the parser as written.
@@ -415,10 +435,12 @@ def configured[M: BaseModel](
             if (mode := _MODE.get()) == "show":
                 return Report(_shown(layered))
             resolved = resolve(layered, model)
+        except UnboundName as unbound:
+            return Refusal(_unbound(unbound, model))
         except CompositionRefused as refused:
             return Refusal(t"{refused}")
         except ValidationError as refused:
-            return Refusal(_refused(refused))
+            return Refusal(options_refused(refused.errors()))
         if mode == "check":
             return Report(t"the config validates, digest {digest(layered):code}")
         return run(resolved, layered)
@@ -427,7 +449,7 @@ def configured[M: BaseModel](
     entry.__annotations__ = {p.name: p.annotation for p in signature.parameters.values()}
     app = App(
         name=name,
-        help=inspect.cleandoc(model.__dict__.get("__doc__") or ""),
+        help=inspect.cleandoc(model.__dict__.get("__doc__") or "") if help is None else help,
         help_format="markdown",
         usage=usage,
         version_flags=[],
@@ -447,16 +469,23 @@ def configured[M: BaseModel](
     return shows_config(said)
 
 
-def _checked(config: Config, positional: Sequence[str], aliases: Mapping[str, Any]) -> list[Path]:
-    """The positional names as paths, each declared once, and no flag named twice."""
+def positional_names(
+    config: Config, positional: Sequence[str], aliases: Mapping[str, Any] = MappingProxyType({})
+) -> list[Path]:
+    """The names `positional` takes in order, as paths, for a command over `config` with the
+    flags `aliases` adds: each declared once, and no flag named twice.
+
+    Raises `Undeclared` for a positional name `config` does not declare, and `FlagCollision` for
+    a flag or a positional name given twice."""
     arguments = [path(dotted) for dotted in positional]
-    if undeclared := [at for at in arguments if at not in config.schemas]:
+    declared = declarations(config)
+    if undeclared := [at for at in arguments if at not in declared]:
         raise Undeclared(undeclared, LAYER)
     # Names compare as their flags spell them, `_` as `-`, since the parser reads them so.
     flagged = {alias: alias.replace("_", "-") for alias in aliases}
     public = [*(_flag_name(at) for at in config.names()), *flagged.values()]
     # A bool flag also answers to its negation, `--no-critic`, which an alias may not take.
-    negated = {_flag_name(at) for at in config.names() if _annotation(config.schemas[at]) is bool}
+    negated = {_flag_name(at) for at in declared if _annotation(declared[at]) is bool}
     public += [flag for flag in flagged.values() if flag.removeprefix("no-") in negated]
     for names in (public, positional):
         if clashes := sorted(flag for flag, n in Counter(names).items() if n > 1):
@@ -471,7 +500,8 @@ def _parts(
     aliases: Mapping[str, Mapping[str, Value]],
 ) -> list[Config]:
     """The bindings the command line chose: each flag at its name's schema, and each alias on."""
-    parts = [_bound(config, at, _read(at, config.schemas[at], raw)) for at, raw in values.items()]
+    declared = declarations(config)
+    parts = [_bound(config, at, _read(at, declared[at], raw)) for at, raw in values.items()]
     for alias in sorted(on & set(aliases)):
         parts.extend(_bound(config, path(name), value) for name, value in aliases[alias].items())
     return parts
@@ -480,10 +510,7 @@ def _parts(
 def _bound(config: Config, at: Path, value: Value) -> Config:
     """`value` bound at the base's schema, or as it reads when the base lacks the name, for `over`
     to refuse."""
-    dotted = ".".join(at)
-    return (
-        given(dotted, value, config.schemas[at]) if at in config.schemas else given(dotted, value)
-    )
+    return binding(config, ".".join(at), value)
 
 
 def _annotation(schema: Schema) -> Any:
@@ -501,20 +528,26 @@ def _annotation(schema: Schema) -> Any:
 
 def _read(at: Path, schema: Schema, raw: Any) -> Value:
     """A parsed flag as a value at `schema`: JSON for a schema the parser has no type for."""
-    if (
-        _annotation(schema) is str
-        and schema != Scalar("str")
-        and schema != Optional(Scalar("str"))
-    ):
-        try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError:
-            raise Mistyped(at, schema, raw) from None
-    return from_json(at, schema, raw)
+    return from_json(at, schema, decoded(at, schema, raw) if _annotation(schema) is str else raw)
+
+
+def decoded(at: Path, schema: Schema, raw: str) -> Any:
+    """An option given as text, as JSON reads it: the text itself where `schema` is text, else
+    its JSON, as a flag the parser has no type for and a request's query option are read."""
+    if schema in (Scalar("str"), Optional(Scalar("str"))):
+        return raw
+    try:
+        return json.loads(raw)
+    except ValueError:  # not JSON, or a number longer than the interpreter converts
+        raise Mistyped(at, schema, raw) from None
+
+
+def _option_name(at: Path) -> str:
+    return ".".join(at)
 
 
 def _flag_name(at: Path) -> str:
-    return ".".join(at).replace("_", "-")
+    return _option_name(at).replace("_", "-")
 
 
 def _flag(
@@ -524,18 +557,29 @@ def _flag(
     the field's description and the value `config` gives it."""
     field = _field(model, at)
     choices = _choices(field.annotation) if field is not None else None
-    annotation = choices or _annotation(config.schemas[at])
-    described = field.description if field is not None and field.description else ""
-    shown = (
-        markdown(t"{described} Default: {json.dumps(as_json(config.values[at])):code}.")
-        if at in config.values
-        else markdown(t"{described}")
-    )
-    counted = _annotation(config.schemas[at]) in (int, list[int])
+    schema = declarations(config)[at]
+    annotation = choices or _annotation(schema)
+    described = _described(model, at)
+    if at in config.families:
+        members = {
+            held[-1]: as_json(value) for held, value in config.values.items() if held[:-1] == at
+        }
+        shown = markdown(t"{described} Default: {json.dumps(members):code}.")
+    elif at in config.values:
+        shown = markdown(t"{described} Default: {json.dumps(as_json(config.values[at])):code}.")
+    else:
+        shown = markdown(t"{described} Required.")
+    counted = _annotation(schema) in (int, list[int])
     parameter = Parameter(help=str(shown), converter=_from_stdin(whole if counted else None))
     return inspect.Parameter(
         ident, kind, default=None, annotation=Annotated[annotation | None, parameter]
     )
+
+
+def _described(model: type[BaseModel], at: Path) -> str:
+    """The help `model` gives the name `at`: its field's description, or nothing."""
+    field = _field(model, at)
+    return field.description if field is not None and field.description else ""
 
 
 def _field(model: type[BaseModel], at: Path) -> FieldInfo | None:
@@ -565,15 +609,50 @@ def _choices(annotation: Any) -> Any:
     return None
 
 
-def _refused(refused: ValidationError) -> Template:
-    """The model's refusal, a line for each value it refused, naming the flag that set it."""
+def _unbound(unbound: UnboundName, model: type[BaseModel]) -> Template:
+    """A line for each flag the command line must set and left unset, with the flag's help."""
     lines = [
-        t"--{_flag_name(tuple(str(part) for part in error['loc']))}: {error['msg']}"
-        if error["loc"]
-        else t"{error['msg']}"
-        for error in refused.errors()
+        t"set --{_flag_name(at)}: {described}"
+        if (described := _described(model, at))
+        else t"set --{_flag_name(at)}"
+        for at in unbound.names
     ]
-    return reduce(lambda said, line: t"{said}\n{line}", lines[1:], lines[0])
+    return _paragraphs(lines)
+
+
+OWN_REASONS = frozenset({"value_error", "assertion_error"})
+"""The kinds of a model's refusal whose reason a validator wrote, from an exception that may
+quote the value it was given; a validator that means its reason to be shown raises a
+`PydanticCustomError`, whose kind is its own."""
+
+
+def options_refused(refused: Sequence[ErrorDetails], *, served: bool = False) -> Template:
+    """The model's refusal (its errors), a line for each value it refused, naming the option that
+    set it: a flag on the command line, or, `served`, the option's name in a request, a list's
+    item by its place (`subjects.1`). It shows none of the values the model was given, which may
+    hold a secret, such as a store's password; served, a validator's own reason (`OWN_REASONS`)
+    is said as a refusal alone, since a server's options include the values it sets."""
+    lines = [
+        t"{_option(error['loc'], served)}: {_reason(error, served)}"
+        if error["loc"]
+        else t"{_reason(error, served)}"
+        for error in refused
+    ]
+    return _paragraphs(lines)
+
+
+def _option(loc: tuple[int | str, ...], served: bool) -> str:
+    at = tuple(str(part) for part in loc)
+    return _option_name(at) if served else plain(t"--{_flag_name(at)}")
+
+
+def _reason(error: ErrorDetails, served: bool) -> str:
+    return "this value is refused" if served and error["type"] in OWN_REASONS else error["msg"]
+
+
+def _paragraphs(lines: list[Template]) -> Template:
+    """`lines` as a refusal's paragraphs, one each: a terminal joins lines one newline apart."""
+    return reduce(lambda said, line: t"{said}\n\n{line}", lines[1:], lines[0])
 
 
 def _switch(
@@ -593,12 +672,18 @@ def _switch(
 
 def _shown(config: Config) -> Any:
     """The provenance table `config show` prints: each name, its value, and the layers that set it,
-    as `history` holds them, `base` for none; then the digest."""
+    as `history` holds them, `base` for none; a family, with the members its rows below show,
+    or `{}` when it has none, since that is what it resolves to; then the digest."""
     rows = []
     for at in config.names():
         layers = config.histories.get(at, ())
-        value = json.dumps(as_json(config.values[at])) if at in config.values else "unbound"
         named = [layer or '""' for layer in layers] or ["base"]
+        if at in config.families:
+            keys = sorted(member[-1] for member in config.values if member[:-1] == at)
+            shown = t"family of {', '.join(keys)}" if keys else t"{'{}':code}"
+            rows.append([t"{'.'.join(at):code}", shown, "family"])
+            continue
+        value = json.dumps(as_json(config.values[at])) if at in config.values else "unbound"
         rows.append([t"{'.'.join(at):code}", t"{value:code}", ", ".join(named)])
     head = ["name", "value", "layers"]
     return t"{table(head, rows)}\n\ndigest {digest(config):code}"

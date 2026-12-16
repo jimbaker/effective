@@ -13,11 +13,22 @@ They are the paper's month: Bob's company's short payment, and the month's other
 
 from datetime import date
 from decimal import Decimal
-from typing import Annotated, Self
+from typing import Annotated, Protocol, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
 
+from effective.command import Refusal
 from effective.keys.grammar import NAME
+from effective.nouns import OPERATOR, Noun
+from effective.operating import QueueOptions, RunRequestRecord
 
 from .sla.contract import Contract, Incident, Telemetry, Tier
 
@@ -37,6 +48,8 @@ class Document(BaseModel):
 
 
 class Invoice(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     id: Id
     customer: str
     amount: Dollars
@@ -45,6 +58,8 @@ class Invoice(BaseModel):
 
 
 class Payment(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     id: Id
     customer: str
     amount: Dollars
@@ -112,11 +127,26 @@ class Case(BaseModel):
     """An invoice, the payment against it, the documents that may explain a difference, and the
     terms the firm settles it under."""
 
+    model_config = ConfigDict(frozen=True)
+
     name: str
     invoice: Invoice
     payment: Payment
     documents: tuple[Document, ...]
     terms: Terms | None = None
+
+    @model_validator(mode="after")
+    def _one_customer(self) -> Self:
+        """Refuse a contract with a customer other than the invoice's: the credit it grants would
+        be posted to one customer and paid to another. A payment from another customer is an
+        exception the firm's model explains, so it is a case."""
+        match self.terms:
+            case Terms(sla=SlaTerms(contract=contract)) if (
+                contract.customer != self.invoice.customer
+            ):
+                raise ValueError("a case's contract is with the customer its invoice bills")
+            case _:
+                return self
 
     @property
     def gap(self) -> Decimal:
@@ -130,6 +160,17 @@ class Case(BaseModel):
 
     def cited(self, id: str) -> bool:
         return any(document.id == id for document in self.documents)
+
+
+class Untermed(ValueError):
+    """A case whose terms the firm's records do not hold, which no request can be made from."""
+
+    def __init__(self, case: str) -> None:
+        super().__init__(case)
+        self.case = case
+
+    def __str__(self) -> str:
+        return f"the case {self.case} holds no terms to settle it under"
 
 
 BOB_MSA = Document(
@@ -274,3 +315,48 @@ within 10 days of its issue date.""",
 """Frank's deal, paid early at its discount."""
 
 CASES = {case.name: case for case in (SLA_CAP, CLEAN, DISCOUNT)}
+
+
+class Requests(Protocol):
+    """What writes the request to resolve a case: the deployment, whose books the case opens in."""
+
+    def requested(self, store: str, case: str, *, queue: str) -> RunRequestRecord | Refusal:
+        """The request to resolve `case` on `store`, or why the books would not open it."""
+        ...
+
+
+case = Noun("case", "request the firm's cases", takes=(Requests,))
+
+
+class Requesting(QueueOptions):
+    """The case requested."""
+
+    case: str = "sla-cap"
+    """The case: `clean`, `discount`, or `sla-cap`."""
+
+    @field_validator("case")
+    @classmethod
+    def _known(cls, case: str) -> str:
+        if case not in CASES:
+            raise PydanticCustomError(
+                "unknown_case",
+                "name one of the firm's cases: {cases}",
+                {"cases": ", ".join(sorted(CASES))},
+            )
+        return case
+
+
+@case.verb(
+    "case request",
+    acts=True,
+    resumes=False,
+    positional=("case",),
+    roles=(OPERATOR,),
+)
+def request(chosen: Requesting, firm: Requests) -> list[RunRequestRecord] | Refusal:
+    """Write a case as a request `run start -` reads.
+
+    Opens the case in the deployment's books, and pins the request to the firm's knowledge as
+    the store now keeps it. The request names its key, so a request sent twice starts one run."""
+    found = firm.requested(chosen.store, chosen.case, queue=chosen.queue)
+    return found if isinstance(found, Refusal) else [found]

@@ -28,15 +28,16 @@ A transition that loses the chain to others as many times as its `draws` allow i
 from collections.abc import Callable, Mapping
 from datetime import date
 from enum import StrEnum
+from functools import partial
 from typing import Annotated, Any, assert_never
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
-from effective.api import Effect, claim_ledger, read_ledger
-from effective.handlers.base import content_digest
+from effective.api import Effect
 from effective.keys import Index, Key, Subject, compose_key
 from effective.ops import LedgerRow
 
+from ..revisions import Revision, landed, latest
 from .contract import Cents
 
 DELEGATION = "delegation"
@@ -76,9 +77,7 @@ class ContendedDelegation(BaseModel):
     attempts: int
 
 
-class Delegation(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class Delegation(Revision):
     id: str
     holder: str
     grantor: str
@@ -94,10 +93,6 @@ class Delegation(BaseModel):
     """What the latest use refunded, in cents."""
     by: str
     note: str
-
-    @property
-    def digest(self) -> str:
-        return content_digest(self.model_dump(mode="json"))
 
     def _next(self, by: str, note: str, **changes: Any) -> Delegation:
         return self.model_copy(
@@ -133,11 +128,6 @@ def revision_of(id: str, revision: int) -> Key:
     return compose_key(t"delegation:{Subject(id)},rev={Index(revision):default=0}")
 
 
-def _loaded(row: dict[str, Any]) -> Delegation:
-    fields = Delegation.model_fields
-    return Delegation.model_validate({k: v for k, v in row.items() if k in fields})
-
-
 class StaleDelegation(BaseModel):
     """A revision another transition claimed first: it landed nothing."""
 
@@ -150,17 +140,14 @@ type Write = Callable[[Delegation], Effect[Delegation | StaleDelegation]]
 
 def written(delegation: Delegation) -> Effect[Delegation | StaleDelegation]:
     """Claim `delegation`'s revision: it lands, or another transition holds it."""
-    held = yield from claim_ledger(
-        LedgerRow(
-            event_id=revision_of(delegation.id, delegation.revision),
-            kind=DELEGATION,
-            digest=delegation.digest,
-            **delegation.model_dump(mode="json"),
-        )
+    row = LedgerRow(
+        event_id=revision_of(delegation.id, delegation.revision),
+        kind=DELEGATION,
+        digest=delegation.digest,
+        **delegation.model_dump(mode="json"),
     )
-    if held.get("digest") == delegation.digest:
-        return delegation
-    return StaleDelegation(tried=delegation, held=_loaded(held))
+    held = yield from landed(delegation, row)
+    return delegation if held is delegation else StaleDelegation(tried=delegation, held=held)
 
 
 def issued(
@@ -175,14 +162,8 @@ def issued(
 
 
 def head(id: str) -> Effect[Delegation | None]:
-    latest: Delegation | None = None
-    while (
-        row := (
-            yield from read_ledger(revision_of(id, 0 if latest is None else latest.revision + 1))
-        )
-    ) is not None:
-        latest = _loaded(row)
-    return latest
+    """The delegation's latest revision, read upward from the first."""
+    return (yield from latest(Delegation, partial(revision_of, id)))
 
 
 def moved(

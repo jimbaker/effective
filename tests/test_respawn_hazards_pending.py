@@ -10,7 +10,7 @@ namespace separates two generations of one run, is
 import uuid
 
 import pytest
-from _authority import ruled
+from _authority import decided
 from _durable import absurd, pg_ready
 
 from effective.budget import budget_grant_name
@@ -22,7 +22,7 @@ def test_absurd_events_alias_across_tasks_sharing_a_composed_name():
     """Absurd events alias across tasks that compose the same name.
 
     Absurd events are queue-global and immutable: `emit_event` allows exactly one
-    NULL->payload transition per name, ever (`infra/absurd/absurd.sql:1832-1841`), and a
+    NULL->payload transition per name, ever (`engines/absurd_schema/absurd.sql:1832-1841`), and a
     *fresh* await is answered instantly from the cached payload. The substrate's own
     authority names embed the run id plus a counter that restarts whenever a new handler is
     constructed (`DurableHandler._trips = 0`, `handlers/durable.py:758`; composed at
@@ -60,9 +60,9 @@ def test_absurd_events_alias_across_tasks_sharing_a_composed_name():
     generation_0 = spawn(0)
     app.work_batch()  # runs, then parks on `name`
     # The engine refuses a bare payload on an authority name, so the human answers with a
-    # ruling, and the raw await below receives its stored shape.
-    stored = {"__ruling__": {"by": "test", "answer": {"add_dollars": 25.0}}}
-    app.emit_event(grant, ruled({"add_dollars": 25.0}))  # the human answers GENERATION 0
+    # decision, and the raw await below receives its stored shape.
+    stored = {"__decision__": {"by": "test", "answer": {"add_dollars": 25.0}}}
+    app.emit_event(grant, decided({"add_dollars": 25.0}))  # the human answers GENERATION 0
     result_0 = app.run_until_result(generation_0)
     assert result_0 is not None
     assert result_0.state == "completed"

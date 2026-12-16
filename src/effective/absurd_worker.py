@@ -13,10 +13,11 @@ from absurd_sdk import Absurd, CancelledTask, FailedTask, SuspendTask
 
 import effective.pgkeys  # noqa: F401  (registers the `Key` psycopg dumper)
 from effective.bridge_absurd import end_attempts_at_this_run
+from effective.decision import wire_payload
 from effective.engines.absurd import sdk_claim
 from effective.handlers.base import failing_leaf
 from effective.ops import DONE_EVENT_PARAM, noted
-from effective.ruling import wire_payload
+from effective.postgres import checked
 from effective.spawning import failure_answer
 
 
@@ -49,7 +50,7 @@ def absurd_worker(
     """An Absurd app whose task runs fail for good the way the embedded engine's do. Every process
     that works a queue builds its app here."""
     return Absurd(
-        dsn,
+        checked(dsn),
         queue_name=queue_name,
         default_max_attempts=default_max_attempts,
         hooks={"wrap_task_execution": fail_terminally},

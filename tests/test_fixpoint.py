@@ -17,7 +17,7 @@ from typing import Any, assert_never
 from uuid import uuid4
 
 import pytest
-from _authority import ruled
+from _authority import decided
 from _conformance import Fault, FaultPosition, private
 from _shapes import (
     ENGINE_DEPTH,
@@ -295,7 +295,7 @@ def test_a_depth_grant_park_through_run_id_extends_the_steps(backend):
     assert str(parked.wake_event) == park.stored()
 
     backend.emit_event(
-        outcome.task, Key.parse(parked.wake_event), ruled(Grant(add_depth=3).model_dump())
+        outcome.task, Key.parse(parked.wake_event), decided(Grant(add_depth=3).model_dump())
     )
     snap = backend.run_until_result(outcome.task)
     assert snap.state == "completed", snap
@@ -390,7 +390,9 @@ def test_a_ceiling_reached_on_the_last_permitted_step_is_governed(backend):
     assert snap.state not in ("completed", "failed"), snap
     (parked,) = backend.parked(task)
     assert str(parked.wake_event) == depth_grant_name(run_id, depth=3, generation=0).stored()
-    backend.emit_event(task, Key.parse(parked.wake_event), ruled(Grant(add_depth=1).model_dump()))
+    backend.emit_event(
+        task, Key.parse(parked.wake_event), decided(Grant(add_depth=1).model_dump())
+    )
     snap = backend.run_until_result(task)
     assert snap.state == "completed", snap
     assert snap.result == ["exhausted", 8, "governed"]

@@ -28,7 +28,7 @@ install:
 # database. Tests spread one at a time, except a file marked with an `xdist_group`, which shares
 # state across its tests and runs on one worker.
 test: key-registry
-    DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily"
+    DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily and not claude"
 
 # Pytest on the given files or node ids, against the test Postgres, without coverage:
 # `just pytest tests/test_root_scope.py`. The run a reviewer or a single-file check uses.
@@ -38,7 +38,7 @@ pytest *ARGS:
 # Infra-free tests only, skipping every Postgres test: the override `EFFECTIVE_SKIP_PG` gives,
 # for a run the user has said may go without the reference engine.
 test-fast: key-registry
-    EFFECTIVE_SKIP_PG=1 DATABASE_URL="postgresql://dead:dead@127.0.0.1:1/dead" uv run pytest -q -n auto --no-cov -m "not odoo and not tavily"
+    EFFECTIVE_SKIP_PG=1 DATABASE_URL="postgresql://dead:dead@127.0.0.1:1/dead" uv run pytest -q -n auto --no-cov -m "not odoo and not tavily and not claude"
 
 # The durable lane alone.
 pgt-test:
@@ -128,7 +128,7 @@ cov:
     just pgt-up
     if [ "$ours" = 1 ]; then trap 'just pgt-down' EXIT; fi
     DATABASE_URL="{{PG_URL}}" \
-        uv run pytest -q -n auto --dist loadgroup --cov-fail-under=90 --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily"
+        uv run pytest -q -n auto --dist loadgroup --cov-fail-under=90 --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily and not claude"
 
 # Per-test coverage contexts, for asking which test covers a line
 cov-contexts *ARGS:
@@ -143,23 +143,27 @@ cov-contexts *ARGS:
     if [ "$ours" = 1 ]; then trap 'just pgt-down' EXIT; fi
     COVERAGE_FILE=.coverage-contexts COVERAGE_CORE=pytrace \
     DATABASE_URL="{{PG_URL}}" \
-        uv run pytest -q --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily" \
+        uv run pytest -q --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily and not claude" \
             --cov=effective --cov=agent --cov-context=test --cov-report= "$@"
     echo "wrote .coverage-contexts; query it with scripts/cov_contexts.py"
 
 # --- examples ---
 
 # The terminal run viewer, on a demo run
-tui-demo *args:
+tui-demo *args: key-registry
     uv run python examples/tui_demo.py "$@"
 
 # The terminal run viewer
-tui *args:
+tui *args: key-registry
     uv run python -m tui "$@"
 
-# The run dashboard demo
+# The agent firm's operating pages over Bob's case, in `build/firm`
 dashboard *ARGS:
-    uv run python examples/dashboard_demo.py "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p build/firm && cd build/firm
+    [ -e firm.db ] || uv run firm case request sla-cap --store firm.db | uv run firm run start - --store firm.db
+    uv run firm serve --store firm.db "$@"
 
 # --- graph layout (elkjs, sandboxed) ---
 
@@ -338,6 +342,11 @@ odoo-test:
 tavily-test:
     EFFECTIVE_SKIP_PG=1 uv run pytest -q --no-cov -m tavily -p no:randomly tests/test_tavily_live.py
 
+# Every test marked `claude`, which asks `claude -p` to read a few short pages, for a cent or so at
+# list price: run it when deep research's prompt for its reader, or the model that reads, changes
+claude-test:
+    EFFECTIVE_SKIP_PG=1 uv run pytest -q --no-cov -m claude -p no:randomly tests/test_deep_research_reader_live.py
+
 # The agent firm's evidence from a checkout: the services first, then the example, every suite the
 # firm's claims cite with Postgres and Odoo required, and both formal lanes. A skipped test fails
 # it. Once per machine before it: `just formal-setup` and `just formal-image`.
@@ -346,7 +355,7 @@ evidence:
     set -euo pipefail
     just pgt-up
     just odoo-up
-    uv run python -m examples.agentfirm sla-cap
+    (cd "$(mktemp -d)" && PATH="{{justfile_directory()}}/.venv/bin:$PATH" bash "{{justfile_directory()}}/src/examples/agentfirm/resolve.sh")
     uv run python -m examples.agentfirm.gaps
     mkdir -p build
     EFFECTIVE_REQUIRE_ODOO=1 DATABASE_URL="{{PG_URL}}" uv run pytest \
@@ -367,7 +376,7 @@ evidence:
 # server's 200 connections, which twenty free-threaded workers can exceed.
 test-free-threaded: key-registry
     UV_PROJECT_ENVIRONMENT=build/venv-ftt uv sync --quiet --frozen --python "cpython-$(cut -d+ -f1 .python-version)+freethreaded" --no-default-groups --group free-threaded
-    EFFECTIVE_PYTHON_BUILD=freethreaded EFFECTIVE_GIL_FREE=1 PYTHON_GIL=0 PSYCOPG_IMPL=python DATABASE_URL="{{PG_URL}}" build/venv-ftt/bin/python scripts/gil_free_pytest.py -q -n 12 --dist loadgroup --no-cov -p no:cacheprovider -m "not odoo and not tavily"
+    EFFECTIVE_PYTHON_BUILD=freethreaded EFFECTIVE_GIL_FREE=1 PYTHON_GIL=0 PSYCOPG_IMPL=python DATABASE_URL="{{PG_URL}}" build/venv-ftt/bin/python scripts/gil_free_pytest.py -q -n 12 --dist loadgroup --no-cov -p no:cacheprovider -m "not odoo and not tavily and not claude"
 
 # The race suites on a free-threaded CPython, failing if the GIL comes back on. The venv holds the
 # core, the `judge` extra and the `race` group, whole, so the import census runs against what a

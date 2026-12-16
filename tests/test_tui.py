@@ -33,7 +33,7 @@ from effective.cost import MeteredInterpreter, Usage
 from effective.engines.sqlite import SqliteApp, SqliteLedger
 from effective.handlers.base import op_key
 from effective.handlers.durable import DurableHandler
-from effective.keys import Name
+from effective.keys import Key, Name
 from effective.ops import StoreArtifact
 from effective.react import react_key
 from effective.runs import RunState
@@ -522,61 +522,56 @@ def test_the_results_join_is_narrowed_to_the_nodes_actually_drawn(store):
     assert len(unrolled.results) > len(projected.results)
 
 
-def test_a_REFUSED_command_keeps_what_was_typed(store):
-    """The second drive's cost, pinned.
-
-    A driver answering faster than the drain advances finds `parks` momentarily empty; the command
-    is refused, and clearing the input first meant the payload it refused was already gone. Three
-    answers were lost that way with only a toast to say so, and retyping a long JSON answer is the
-    most expensive thing this surface can ask for.
-    """
+def test_a_refused_command_keeps_what_was_typed(store):
+    """A refused command stays on the line to be corrected; one that acted clears it."""
 
     async def drive():
         app = RunViewApp(store)
         async with app.run_test() as pilot:
             await _mounted(app, pilot)
             field = app.query_one("#input", Input)
-            assert app.parks == ()  # a completed run parks on nothing
 
-            field.value = 'answer {"verdict": "approved"}'
+            field.value = "open 99"
             await pilot.press(":")
             await field.action_submit()
             await pilot.pause()
-            assert field.value == 'answer {"verdict": "approved"}'
+            assert field.value == "open 99"
 
             field.value = "help"
             await field.action_submit()
             await pilot.pause()
-            assert field.value == ""  # a command that ACTED clears
+            assert field.value == ""
 
     asyncio.run(drive())
 
 
-def test_opening_another_run_cannot_answer_the_previous_ones_park(store, monkeypatch):
-    """`answer` reads `self.parks[0]`, and between an `open` and the refresh that completes it
-    those parks belong to the run just left. Refusing in that window is the same
-    "refused rather than routed" rule the machine's own transition follows."""
-    from effective.parked import ParkedTask
+def test_the_view_answers_no_wait(tmp_path):
+    """`answer` is no command, so the run it names still waits and its store holds no event."""
+    db = tmp_path / "waiting.db"
+    app = SqliteApp(str(db))
+
+    @app.register_task("waiting")
+    def task(params, ctx):
+        return DurableHandler(ctx, Deployment()).run(
+            lambda: await_event(Key.parse("review:r1"), dict)
+        )
+
+    app.run_until_result(app.spawn("waiting", {}))
+    app.close()
 
     async def drive():
-        app = RunViewApp(store)
-        delivered = _deliveries(app, monkeypatch)
-        async with app.run_test() as pilot:
-            await _mounted(app, pilot)
-            app.parks = (
-                ParkedTask(
-                    task_id=runread.runs(store)[0].task_id,
-                    task_name="other",
-                    wake_event="review:r-other",
-                    params={},
-                    state="parked",
-                ),
-            )
-            assert app._open("0") is True
-            assert app.parks == ()
-            await until(pilot, lambda: app._refresh_seq in delivered)
+        view = RunViewApp(db)
+        async with view.run_test() as pilot:
+            await _mounted(view, pilot)
+            field = view.query_one("#input", Input)
+            field.value = 'answer {"ok": true}'
+            await field.action_submit()
+            await pilot.pause()
+            assert field.value == 'answer {"ok": true}'
 
     asyncio.run(drive())
+    (run,) = runread.runs(db)
+    assert (run.state, runread.delivered(db, "review:r1")) == (RunState.PARKED, None)
 
 
 def test_a_multi_line_result_is_readable_rather_than_escaped_onto_one_line(store):
@@ -684,12 +679,6 @@ def test_a_read_that_lands_late_does_not_replace_the_run_opened_after_it(tmp_pat
             await until(pilot, lambda: stale in delivered)
             assert (app.task_id, app.parks[0].task_id) == (second, second)
 
-            assert app._command(["answer", "{}"])
-            await until(pilot, lambda: runread.parks(db, second) == ())
-            await until(pilot, lambda: app._refresh_seq in delivered)
-            assert [p.task_id for p in runread.parks(db, first)] == [first]
-            assert runread.parks(db, second) == ()
-
     try:
         asyncio.run(drive())
     finally:
@@ -745,21 +734,6 @@ def test_a_read_that_lands_during_shutdown_draws_nothing(tmp_path, monkeypatch):
 
     seq, delivered = asyncio.run(drive())
     assert seq not in delivered
-
-
-def test_an_answer_refuses_a_park_from_another_run(tmp_path):
-    db = tmp_path / "parks.db"
-    first, second = _parked_store(db, ["r-first", "r-second"])
-
-    async def drive():
-        app = RunViewApp(db, second)
-        async with app.run_test() as pilot:
-            await _mounted(app, pilot)
-            app.parks = tuple(runread.parks(db, first))
-            assert app._command(["answer", "{}"]) is False
-            assert [p.task_id for p in runread.parks(db, first)] == [first]
-
-    asyncio.run(drive())
 
 
 def test_a_refresh_is_refused_off_the_ui_thread(store):

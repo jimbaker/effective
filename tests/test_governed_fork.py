@@ -2,7 +2,7 @@
 
 A run's gate comes from its registration, which can change while the run is parked, and a fork
 task is registered apart from its base, so it knows neither the base's policies nor the run its
-gate's asks were written under. A run records both on its tape when it is admitted, or that it
+gate's requests were written under. A run records both on its tape when it is admitted, or that it
 was admitted ungoverned: its resume reads the record back, and a fork's seed carries it, so the
 fork parks where its base did.
 
@@ -20,6 +20,7 @@ from _conformance import PG_DSN, Fault, SqliteBackend
 from effective.api import append_ledger, await_event, gather
 from effective.checkpoints import Checkpoint
 from effective.cost import FEATURES_PARAM, Feature, MeteredInterpreter, Usage
+from effective.decision import decided_answer
 from effective.engines import sqlite as sqlite_engine
 from effective.engines.sqlite import SqliteLedger
 from effective.fork import fork_seed, run_fork
@@ -27,15 +28,14 @@ from effective.handlers.durable import GOVERNED, fork_event_name
 from effective.keys import Key, Name, Segment, compose_key
 from effective.ops import GOVERNANCE_PARAM, ROOT_PARAM, LedgerRow
 from effective.parked import answer, revoke
-from effective.permission import Governance, MandateConfig, bindings
-from effective.ruling import ruled_answer
+from effective.permission import ApprovalPolicy, Governance, bindings
 
-WRITE_OFF = MandateConfig(
+WRITE_OFF = ApprovalPolicy(
     policy="approve-write-off",
     row="write-off",
     prompt="approve this write-off?",
     measure="amount",
-    rulers={"controller": 1000},
+    approvers={"controller": 1000},
     terms=("amount",),
 )
 OFFICE = Governance(gate="office", policies=(WRITE_OFF,))
@@ -59,8 +59,8 @@ def _writes_off(_params: Any):
 
 def _approve(backend, task_id, effect: Segment, policy: str = "approve-write-off") -> None:
     (parked,) = backend.parked(task_id)
-    ruling = {"answers": {policy: {"decision": "approve", "effect": effect}}}
-    answer(backend.engine, parked, ruling, by=CONTROLLER)
+    resolution = {"answers": {policy: {"decision": "approve", "effect": effect}}}
+    answer(backend.engine, parked, resolution, by=CONTROLLER)
 
 
 def _hypothetical(backend, run_id: str) -> Any:
@@ -81,7 +81,7 @@ def in_process():
 
 def _fork_of_an_approved_run(backend, own: Governance | None, policy: str = "approve-write-off"):
     """A run that parked on its write-off and was approved, and a fork of it registered at the
-    ask; returns the fork's name, its run, and the approval's effect."""
+    request; returns the fork's name, its run, and the approval's effect."""
     token = uuid4().hex[:8]
     base_run, child_run = f"run-{token}", f"fork-{token}"
     base = f"office-{token}"
@@ -96,8 +96,8 @@ def _fork_of_an_approved_run(backend, own: Governance | None, policy: str = "app
     recorded = [
         Checkpoint(key, state) for key, state in backend.checkpoint_states(base_id).items()
     ]
-    asks = next(c.key for c in recorded if "approval_asked" in str(c.state))
-    seed = fork_seed(recorded, through=asks.stored())
+    requested = next(c.key for c in recorded if "approval_requested" in str(c.state))
+    seed = fork_seed(recorded, through=requested.stored())
 
     def forked(_params: dict[str, Any], ctx: Any) -> Any:
         ledger = _hypothetical(backend, child_run)
@@ -110,7 +110,7 @@ def _fork_of_an_approved_run(backend, own: Governance | None, policy: str = "app
                 hypothetical_ledger=ledger,
                 domain=_domain(),
                 forked_from=base_run,
-                forked_at_event=asks.stored(),
+                forked_at_event=requested.stored(),
                 fork_point=Key.parse(asked.wake_event),
                 delta=None,
                 base_params=backend.params(base_id),
@@ -142,9 +142,9 @@ def test_a_fork_of_a_governed_run_parks_where_its_base_did(rooted, held, policy)
 
 
 def test_a_forks_prefix_park_is_bound_from_its_bases_rows(rooted):
-    """A fork seeded through its base's ask writes no ask of its own, so a ruler reads what its
-    park binds from the base's rows. They name the park as the gate asked it, without the fork's
-    rename of its wake event."""
+    """A fork seeded through its base's request writes no request of its own, so an approver reads
+    what its park binds from the base's rows. They name the park as the gate asked it, without the
+    fork's rename of its wake event."""
     fork, child_run, effect = _fork_of_an_approved_run(rooted, OFFICE)
     fork_id = rooted.spawn(fork, child_run)
     rooted.run_until_result(fork_id)
@@ -176,7 +176,7 @@ def test_a_resumed_run_is_governed_by_what_it_recorded_at_admission(in_process):
     in_process.run_until_result(task_id)
     (asked,) = in_process.parked(task_id)
     effect = bindings(in_process.ledger_payloads(run), asked.wake_event)["approve-write-off"]
-    audited = WRITE_OFF.model_copy(update={"rulers": {"auditor": 1000}})
+    audited = WRITE_OFF.model_copy(update={"approvers": {"auditor": 1000}})
     regoverned = Governance(gate="office", policies=(audited,))
     in_process.register(name, _writes_off, _domain(), Fault(), (), governance=regoverned)
     _approve(in_process, task_id, effect)
@@ -185,10 +185,10 @@ def test_a_resumed_run_is_governed_by_what_it_recorded_at_admission(in_process):
 
 @pytest.mark.parametrize(
     ("decision", "heard"),
-    [("approve", "written off"), ("deny", "Refused")],
-    ids=["approve", "deny"],
+    [("approve", "written off"), ("reject", "Refused")],
+    ids=["approve", "reject"],
 )
-def test_a_run_whose_gate_is_unregistered_while_it_waits_keeps_the_ask(
+def test_a_run_whose_gate_is_unregistered_while_it_waits_keeps_the_request(
     in_process, decision, heard
 ):
     token = uuid4().hex[:8]
@@ -199,8 +199,8 @@ def test_a_run_whose_gate_is_unregistered_while_it_waits_keeps_the_ask(
     (asked,) = in_process.parked(task_id)
     effect = bindings(in_process.ledger_payloads(run), asked.wake_event)["approve-write-off"]
     in_process.register(name, _writes_off, _domain(), Fault(), ())
-    ruling = {"answers": {"approve-write-off": {"decision": decision, "effect": effect}}}
-    answer(in_process.engine, asked, ruling, by=CONTROLLER)
+    resolution = {"answers": {"approve-write-off": {"decision": decision, "effect": effect}}}
+    answer(in_process.engine, asked, resolution, by=CONTROLLER)
     snap = in_process.run_until_result(task_id)
     assert heard in str(snap.result or snap.failure), snap
 
@@ -321,10 +321,11 @@ def _decides_an_amount_then_writes_it_off():
     return written
 
 
-def test_a_forks_tail_park_is_bound_from_its_own_ask_over_its_bases(rooted):
+def test_a_forks_tail_park_is_bound_from_its_own_request_over_its_bases(rooted):
     """A fork's tail asks under the park name its base asked under, about its own effect: a
     write-off of 700 where the base wrote off 500. With the base's rows first and the fork's own
-    after them, the latest ask is the fork's, and a ruling on what it binds completes the fork."""
+    after them, the latest request is the fork's, and a decision on what it binds completes the
+    fork."""
     token = uuid4().hex[:8]
     base_run, child_run = f"run-{token}", f"fork-{token}"
     rooted.register(
@@ -459,7 +460,7 @@ def test_a_fork_past_an_approval_replays_its_bases_check(in_process):
     park = Key.parse(parked.wake_event)
     child_park = fork_event_name(child_run, park)
     approval = {"answers": {p: {"decision": "approve", "effect": e} for p, e in effects.items()}}
-    in_process.engine.emit_event(child_park, ruled_answer(child_park, approval, by=CONTROLLER))
+    in_process.engine.emit_event(child_park, decided_answer(child_park, approval, by=CONTROLLER))
 
     def forked(_params: dict[str, Any], ctx: Any) -> Any:
         return run_fork(

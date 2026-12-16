@@ -41,6 +41,25 @@ def amount(cents: Cents) -> Decimal:
     return Decimal((held.sign, held.digits, -2))
 
 
+class FractionalCents(ValueError):
+    """An amount `of` a document or a case that is not a whole number of cents."""
+
+    def __init__(self, of: str, dollars: Decimal) -> None:
+        super().__init__(of, dollars)
+        self.of, self.dollars = of, dollars
+
+    def __str__(self) -> str:
+        return f"{self.of} holds {self.dollars} dollars, not a whole number of cents"
+
+
+def cents_of(of: str, dollars: Decimal) -> Cents:
+    """The cents whose `amount` is `dollars`, an amount the books or a case hold for `of`."""
+    cents = int(dollars * 100)
+    if amount(cents) != dollars:
+        raise FractionalCents(of, dollars)
+    return cents
+
+
 class Tier(BaseModel):
     model_config = ConfigDict(frozen=True)
 

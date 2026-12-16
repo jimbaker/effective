@@ -1,4 +1,5 @@
 import Effective.Config
+import Effective.ConfigFamily
 import Effective.ConfigValue
 import Vectors.Json
 
@@ -14,7 +15,9 @@ The Python conformance test (`tests/test_config_conformance.py`) runs the live
 declared, or bound with a history, so clashes, mistyped layers, undeclared names, prefix
 collisions and history merges all occur. The `value` rows encode nested values in several field
 orders with `tag` (`Effective/ConfigValue.lean`), a secret reference among them, and the `join`
-rows bind one name to two values.
+rows bind one name to two values. The `over_family` rows apply layers to a base with a family
+(`Effective/ConfigFamily.lean`): members added and rebound, a member at another schema or two
+segments below, and a change declaring a family the base lacks.
 
 Every config a row starts from names each path once, and `main` refuses to emit a row that does
 not: `lookupF` reads the first of two entries for one name, where the Python decoder refuses the
@@ -257,9 +260,64 @@ def joins : List Row :=
     joinRow (.str "1") (.str "01"),
     joinRow (.bool true) (.bool false) ]
 
+/-! ## Families -/
+
+abbrev F := FFamilies Sch
+
+def familiesJson (f : F) : String :=
+  arr (f.map fun (p, s) => obj [kv "name" (name p), kv "schema" (schJson s)])
+
+/-- A family table and a config Python's constructor admits together: each name a path of valid
+    segments, named once in either, and a name the prefix of another only as a family is of a
+    member one segment below it, at its members' schema (`FWF`). -/
+def famAdmissible (fam : F) (c : C) : Bool :=
+  let names := c.map (·.1) ++ fam.map (·.1)
+  decide names.Nodup && names.all pathOk &&
+    names.all fun p => names.all fun q => p == q || !p.isPrefixOf q ||
+      (q.length == p.length + 1 && (lookupFam fam p).isSome &&
+        lookupFam fam p == (lookupF c q).map (·.schema))
+
+/-- Updates in turn over a base with families: each change brings its own families, and the
+    base's stay. -/
+def overFamChain (fam : F) (base : C) : List (Layer × F × C) → Outcome Sch Val
+  | [] => .ok base
+  | (l, fc, c) :: rest => (overFamF admitsV fam fc l base c).bind (overFamChain fam · rest)
+
+structure FamilyRow where
+  json : String
+  pairs : List (F × C)
+
+def familyRow (fam : F) (base : C) (updates : List (Layer × F × C)) : FamilyRow :=
+  ⟨obj [kv "op" (str "over_family"), kv "families" (familiesJson fam),
+    kv "base" (configJson base),
+    kv "updates" (arr (updates.map fun (l, fc, c) =>
+      obj [kv "layer" (str l), kv "families" (familiesJson fc), kv "change" (configJson c)])),
+    kv "outcome" (outcomeJson (overFamChain fam base updates))],
+    (fam, base) :: updates.map fun (_, fc, c) => (fc, c)⟩
+
+def ax : Path := ["a", "x"]
+def ay : Path := ["a", "y"]
+def fam0 : F := [(["a"], .int)]
+
+def families : List FamilyRow :=
+  [ familyRow fam0 [] [("L", [], [(ax, int1)])],
+    familyRow fam0 [(ax, bound .int (.int 1) ["L"])] [("M", [], [(ay, int2)])],
+    familyRow fam0 [] [("L", [], [(ax, bound .optInt .null)])],
+    familyRow fam0 [] [("L", [], [(["a", "x", "y"], int1)])],
+    familyRow fam0 [] [("L", [(["b"], .int)], [])],
+    familyRow fam0 [] [("L", [(["a"], .optInt)], [])],
+    familyRow fam0 [] [("L", [(["a"], .int)], [(ax, int1), (ay, int2)])],
+    familyRow fam0 [(["c"], int1)] [("L", [], [(ax, int1)]), ("M", [], [(ax, int2), (ay, int1)])],
+    familyRow fam0 [] [("L", [(["b"], .int)], [(["c"], int1)])],
+    familyRow fam0 [] [("L", [], [(ax, decl .int)])],
+    familyRow fam0 [] [("L", [], [])],
+    familyRow [] [(["a"], int1)] [("L", [], [(["a"], int2)])] ]
+
 def main : IO Unit := do
   let rows := pairs ++ triples ++ multiBoth ++ overs ++ chains ++ multiOver ++ withins ++
     canonicals ++ records ++ values ++ joins
   if let some row := rows.find? (fun r => !(r.inputs.all admissible && r.heads.all pathOk)) then
     throw (IO.userError s!"a row starts from a config Python cannot hold: {row.json}")
-  IO.println (Vectors.Json.rows (rows.map ("  " ++ ·.json)))
+  if let some row := families.find? (fun r => !r.pairs.all fun (f, c) => famAdmissible f c) then
+    throw (IO.userError s!"a row starts from a config Python cannot hold: {row.json}")
+  IO.println (Vectors.Json.rows ((rows.map (·.json) ++ families.map (·.json)).map ("  " ++ ·)))

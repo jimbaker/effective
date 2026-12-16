@@ -42,6 +42,7 @@ An agent reads the code in front of it. The checks hold the rules that live else
 | a workflow is deterministic between yields | an I/O or `random` import, or the common spellings of a clock call | `python -m effective.lint`; `open`, `print` and an aliased clock pass it, as [`docs/first-workflow.md`](first-workflow.md) says |
 | an op's recorded result fits its type | a changed result type that an earlier recording does not fit | a durable resume, which refuses the recorded value; an in-memory replay serves it unchecked, and serves the recorded result for a changed prompt or argument too |
 | a run survives a crash anywhere | a side effect outside an op, which runs again on resume | a crash-after-each-op test that observes the side effect |
+| a deadline or a sleep fires when it should | a test that waits in real time, or one that patches the engine's clock and misses the commands that read it | the commands run inside `with HeldClock() as clock:`, which every store they open reads; [time and other nondeterminism](../wiki/concepts/testing.md#time-sleeps-and-other-nondeterminism) gives each source and how a test supplies it |
 | the code is typed as it claims | an unchecked `Any` crossing a seam | a type checker such as `ty` |
 
 A failing check gives the agent a reproduction, and the agent fixes it. When the check is right, a

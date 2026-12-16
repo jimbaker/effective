@@ -87,10 +87,10 @@ included, so a tool whose receiver dedupes on it performs the action once across
 
 Cascade outcomes reach the code as ordinary Python: a denial re-enters the sandbox as
 `PermissionError`, which the code may catch and route around; an escalation parks the task
-durably between two segments on the human tier's `AwaitEvent`, with functions already run and the
+durably between two segments on the gate's `AwaitEvent`, with functions already run and the
 world untouched. Inside a `gather` each branch parks on its own qualified approval event
 (`effective.api.qualified_event_name`), so two gated branches need two approvals. On the durable
-engine event names are global, so a human tier names its approval event with the run id in it.
+engine event names are global, so a gate names its park with the run id in it.
 A run requesting more than `MAX_ACTIONS` (64) actions fails as a runaway loop.
 
 Op granularity is what makes an action expressible (recorded, gated, deniable) rather than

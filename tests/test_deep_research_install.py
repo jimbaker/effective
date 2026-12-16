@@ -1,11 +1,12 @@
 """The `deep-research` command, installed from effective's built wheel into a fresh environment
-with uv, runs its offline demo; the wheel carries no other example.
+with uv, researches offline in Kestrel; the wheel carries no other example.
 
 The environment takes the locked versions of the core and the `research` extra
 (`uv export --frozen`), then the wheel itself, so the run resolves nothing the lock does not
 hold. It reads the package index for whatever uv's cache lacks."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -48,9 +49,13 @@ def installed(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def test_the_installed_command_researches_kestrel_offline(installed: Path, tmp_path: Path):
+    (kestrel,) = installed.glob("lib/*/site-packages/examples/deep_research/deploy/kestrel.yaml")
+    command = installed / "bin" / "deep-research"
+    asking = ["Kestrel probe", "launch=the year the Kestrel probe launched"]
     ran = subprocess.run(
-        [installed / "bin" / "deep-research", "demo", "--format", "json"],
+        [command, "research", *asking, "--format", "json"],
         cwd=tmp_path,
+        env={**os.environ, "RESEARCH_CONFIG": str(kestrel)},
         check=True,
         capture_output=True,
         text=True,

@@ -1,7 +1,9 @@
 """A deployment's YAML files and a program's choices as layers over one base.
 
-    deployed = reduce(file_layer, [Path("deploy/base.yaml"), Path("deploy/prod.yaml")], ORDERS)
-    next_run = layered(deployed, {"workflows": {"orders": {"gate": 25}}}, layer="api:019c")
+    BASE_YAML, PROD_YAML = Path("deploy/base.yaml"), Path("deploy/prod.yaml")
+    layers = reduce(file_layer, [BASE_YAML, PROD_YAML], ORDERS)
+    deployment = deployed(ORDERS, Orders, variable="ORDERS_CONFIG", default=[BASE_YAML])
+    next_run = layered(layers, {"workflows": {"orders": {"gate": 25}}}, layer="api:019c")
 
 A config is a stack of layers over a base, and the last layer that sets a name wins (`over`), so
 a deployment's files supply defaults and a program that builds the next run's config overrides
@@ -22,15 +24,21 @@ mapping, and an include of an absolute path; a layer that spells one name twice,
 dotted, is a `NameCollision`. A file that includes itself, directly or through others, is
 `IncludeCycle`.
 
-The host reads config files before it starts a run.
+The host reads config files before it starts a run. `deployment_layers` reads the files an
+environment variable names, separated by `:` and layered in order, or a default list when the
+variable is unset or names none, so a host is pointed at its files the same way wherever it runs;
+`deployed` resolves them as the deployment's model. A host that records which deployment a run
+was started under takes the layers' digest (`effective.config.digest`).
 """
 
-from collections.abc import Mapping
+import os
+from collections.abc import Mapping, Sequence
+from functools import reduce
 from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
 from effective.config.combinator import (
     Config,
@@ -38,6 +46,7 @@ from effective.config.combinator import (
     Undeclared,
     over_bindings,
     path,
+    resolve,
 )
 from effective.refusals import CompositionRefused
 
@@ -73,8 +82,10 @@ class IncludeCycle(CompositionRefused):
 
 
 def layered(base: Config, tree: Mapping[str, Any], *, layer: str) -> Config:
-    """`base` with the values `tree` holds, by nested key path, as the layer `layer`."""
-    declared = set(base.schemas)
+    """`base` with the values `tree` holds, by nested key path, as the layer `layer`. A family's
+    member is set by its own key (`secrets.stores.openai`) or among the family's map."""
+    families = set(base.families)
+    declared = set(base.schemas) | families
     prefixes = {at[:end] for at in declared for end in range(1, len(at))}
     found: dict[str, Any] = {}
     undeclared: list[tuple[str, ...]] = []
@@ -84,8 +95,10 @@ def layered(base: Config, tree: Mapping[str, Any], *, layer: str) -> Config:
             if not isinstance(key, str):
                 raise NameCollision((*at, repr(key)))
             name = (*at, *path(key))
-            match name in declared, name in prefixes, raw:
-                case True, _, _ if (dotted := ".".join(name)) in found:
+            dotted = ".".join(name)
+            settable = name in declared or name[:-1] in families
+            match settable, name in prefixes, raw:
+                case True, _, _ if dotted in found:
                     raise NameCollision(name)
                 case True, _, _:
                     found[dotted] = raw
@@ -103,6 +116,32 @@ def layered(base: Config, tree: Mapping[str, Any], *, layer: str) -> Config:
 def file_layer(base: Config, path: Path) -> Config:
     """`base` with the values the YAML file at `path` holds, as the layer named by `path`."""
     return layered(base, _MAPPING.validate_python(_read(path, ())), layer=str(path))
+
+
+def deployment_layers(
+    base: Config,
+    *,
+    variable: str,
+    default: Sequence[Path],
+    environ: Mapping[str, str] = os.environ,
+) -> Config:
+    """`base` with the files `environ[variable]` names, separated by `:`, layered over it in
+    order, or the files `default` names when it names none."""
+    named = [Path(name) for name in environ.get(variable, "").split(":") if name]
+    return reduce(file_layer, named or default, base)
+
+
+def deployed[M: BaseModel](
+    base: Config,
+    model: type[M],
+    *,
+    variable: str,
+    default: Sequence[Path],
+    environ: Mapping[str, str] = os.environ,
+) -> M:
+    """The deployment `deployment_layers` reads, resolved as `model`."""
+    layers = deployment_layers(base, variable=variable, default=default, environ=environ)
+    return resolve(layers, model)
 
 
 def _read(path: Path, reading: tuple[Path, ...]) -> Any:

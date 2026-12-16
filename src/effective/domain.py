@@ -12,7 +12,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 from effective.config.secrets import SecretRecorded, held
+from effective.digest import _refuse_iterators
 from effective.keys import Key
+from effective.markdown import plain
 
 
 class AsksModel:
@@ -44,6 +46,9 @@ class CallTool[T]:
     name: str
     result_schema: type[T]  # required, like AskLLM.response_schema (no `object` sentinel)
     args: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        _refuse_iterators(self.args, plain(t"the tool call {self.name!r}"), "args")
 
 
 class WireChoice(BaseModel):

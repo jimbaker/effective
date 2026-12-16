@@ -79,6 +79,9 @@ DESIGNATED: frozenset[tuple[str, str]] = frozenset(
         # an HTTP Authorization header: its scheme is a closed choice and its credentials one
         # value, so the header is decided before these bytes are composed
         ("src/effective/interpreters/web.py", "Authorization.render"),
+        # a Cloud Trace label filter: its key is a closed choice and its value one checked to need
+        # no quoting, so the filter is decided before these bytes are composed
+        ("src/effective/cloud_trace.py", "LabelFilter.render"),
         ("src/effective/judgment.py", "_element_instructions"),
         ("src/effective/judgment.py", "_cited"),
         # the markdown processor: every cell is rendered and escaped before a row joins them, a

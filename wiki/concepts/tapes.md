@@ -69,7 +69,7 @@ give:
 |---|---|
 | ledger | a partial order, with the recorded sequence one linear extension of it. `seq` is the stored order and **not** commit order |
 | checkpoints | the same quotient under a gather, asserted over `checkpoint_keys` rather than over rows |
-| telemetry | **none.** `span_id` is a hash rather than an ordinal and collides by construction; emission order is the only order there is |
+| telemetry | **none.** `span_id` is a hash rather than an ordinal; emission order is the only order there is |
 
 So: **the join is safe and the folds are not.** Joining on an address is order-free, which is why
 the address was the right mechanism; folding is where the law bites, and last-write-wins over a

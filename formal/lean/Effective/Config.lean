@@ -9,8 +9,7 @@ import Mathlib.Data.String.Basic
 `effective.config.combinator` composes configs top down: `union`, modeled here as `both`, is a
 compatible union, `over` an ordered update checked against the base's declarations, `within` a
 prefix, and the canonical form (the digest's input) the bound names and values in sorted order.
-This file models that algebra and proves the laws `docs/config-combinator-design.md`
-(effective-workspace) states.
+This file models that algebra and proves its laws.
 
 A config is a function from paths to an optional entry: the declared schema, and, when bound,
 the value with its history of layers. Schemas and values are abstract types with decidable

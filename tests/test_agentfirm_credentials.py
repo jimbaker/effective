@@ -13,9 +13,10 @@ from typing import Any
 from xmlrpc.server import SimpleXMLRPCRequestHandler, SimpleXMLRPCServer
 
 import pytest
+from _odoo import environ_credentials
 
 from effective.config.secrets import Secret, SecretRef
-from examples.agentfirm.erp.odoo import ODOO_PASSWORD, XmlRpc, environ_credentials
+from examples.agentfirm.erp.odoo import ODOO_PASSWORD, XmlRpc
 from examples.agentfirm.erp.port import Unknown
 
 CANARY = "canary-51c0de"

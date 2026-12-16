@@ -38,8 +38,7 @@ An entry is named by the id its adapter gives it, or by the id of a document the
 as an invoice or a payment. An issued invoice is held by its document id from then on: the document
 is claimed before the key, so of two keys issuing one document one lands and the other is
 `Refused`, and a key reused for another document is `Refused` as a key naming another entry. An
-issue's customer is one the books already hold an invoice for: issuing an invoice creates no
-customer.
+issue's customer is one the books already hold: issuing an invoice creates no customer.
 """
 
 from decimal import Decimal
@@ -59,7 +58,8 @@ class Kind(StrEnum):
 
 
 class Entry(BaseModel):
-    """A posted entry on a customer's account. A reversal names the entry it reverses."""
+    """A posted entry on a customer's account. A reversal names the entry it reverses, and a credit
+    memo the invoice it was posted for, whether or not it is applied to it."""
 
     id: str
     kind: Kind
@@ -67,6 +67,9 @@ class Entry(BaseModel):
     period: str
     reason: str
     reverses: str | None = None
+    invoice: str | None = Field(default=None, exclude_if=lambda invoice: invoice is None)
+    """Left out when there is none, so a statement recorded before entries had it keeps its
+    digest."""
 
 
 class Found(StrEnum):
@@ -187,6 +190,10 @@ class Retired(BaseModel):
     entry: str | None
     standing: bool
     found: Found
+
+
+NOTHING_TO_MATCH = "the entry had nothing left to apply, or the invoice owed nothing"
+"""Why an application is refused that the books would otherwise take."""
 
 
 class Refused(BaseModel):

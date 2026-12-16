@@ -102,7 +102,7 @@ def probe_prompt[T](
 
 
 def should_grant(prompt: GrantPrompt, threshold: float) -> bool:
-    """The rule tier: grant iff the probe's quality gain clears `threshold`. (The `human` tier
+    """The rule tier: grant iff the probe's quality gain clears `threshold`. (A person
     reads the same prompt and decides; `should_grant` is the auto-answerer for the DoE.)"""
     return prompt.marginal_quality >= threshold
 

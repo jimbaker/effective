@@ -1,21 +1,27 @@
-"""Kestrel, a fictional world the research runs in offline: a probe, four pages on `.example`
-hosts, the searches that find them, what a reader reads on each, and what a reconciler judges
-of each quote. `World` answers every op a run asks from these tables, so a run needs no key, no
-network and no spend; `examples/research_tape.py` researches in it.
+"""Kestrel, a fictional world the research runs in offline: two probes, the pages about them on
+`.example` hosts, the searches that find them, what a reader reads on each, and what a reconciler
+judges of each quote. `World` answers every op a run asks from these tables, so a run needs no key,
+network, or spend; `examples/research_tape.py` researches in it.
 
-| page  | says                                                                    |
-|-------|-------------------------------------------------------------------------|
-| news  | the launch, 2031, and the operator, the Orbital Survey Agency            |
-| agency| the operator                                                            |
-| blog  | a myth that it launched in 2029, and an operator quote not on the page  |
-| wiki  | the launch, 2031                                                        |
+| page   | says                                                                   |
+|--------|------------------------------------------------------------------------|
+| news   | the launch, 2031, and the operator, the Orbital Survey Agency          |
+| agency | the operator                                                           |
+| blog   | a myth that it launched in 2029, and an operator quote not on the page |
+| wiki   | the launch, 2031                                                       |
+
+Those four are about the Kestrel probe, whose facts settle. Two more are about the Merlin probe,
+whose facts do not: they give different launch years, and one alone names the operator.
 """
 
+from collections.abc import Sequence
 from typing import Any, assert_never
 
 from effective.cost import Dollars, MeteredInterpreter, Usage
 from effective.domain import Answers, AskLLM, CallTool, DomainOp, Judge
 from effective.interpreters.web import Fetched, Hit, Page, Searched
+from effective.layers import DomainLayer
+from examples.deep_research.grouping import Grouping
 from examples.deep_research.judging import RECONCILER, Support
 from examples.deep_research.research import Claim, Next, Read
 
@@ -28,22 +34,33 @@ NEWS = "https://news.example/kestrel"
 AGENCY = "https://agency.example/missions/kestrel"
 BLOG = "https://blog.example/kestrel-myths"
 WIKI = "https://wiki.example/Kestrel"
+MERLIN, MERLIN_NEWS = "https://wiki.example/Merlin", "https://news.example/merlin"
 
 PAGES = {
     NEWS: "The Kestrel probe launched in 2031. It is run by the Orbital Survey Agency.",
     AGENCY: "Kestrel is operated by the Orbital Survey Agency from its northern station.",
     BLOG: "A popular myth says Kestrel launched in 2029, years before its real flight.",
     WIKI: "Kestrel is a survey probe. Launched: 2031. Operator: Orbital Survey Agency.",
+    MERLIN_NEWS: "The Merlin probe launched in 2034, and has been silent since.",
+    MERLIN: "Merlin is a relay probe. Launched: 2036. Operator: the Harbor Institute.",
 }
 
 LAUNCH_SEED = "Kestrel probe the year the Kestrel probe launched"
 OPERATOR_SEED = "Kestrel probe the agency that operates the Kestrel probe"
 SUGGESTED = "Kestrel launch date encyclopedia"
 
+PROBES = ("Kestrel probe", "Merlin probe")
+FACTS = {"launch": "the year it launched", "operator": "the agency that operates it"}
+"""The probes, and facts to ask of both."""
+
 SEARCHES = {
     LAUNCH_SEED: [BLOG, NEWS],
     OPERATOR_SEED: [AGENCY, NEWS],
     SUGGESTED: [WIKI],
+    "Kestrel probe the year it launched": [BLOG, NEWS],
+    "Kestrel probe the agency that operates it": [AGENCY, NEWS],
+    "Merlin probe the year it launched": [MERLIN_NEWS, MERLIN],
+    "Merlin probe the agency that operates it": [MERLIN],
 }
 
 
@@ -52,11 +69,16 @@ def refutes(query: str) -> bool:
     return "2029" in query and "2031" in query
 
 
+def claim(cell: str, value: str, quote: str, about: str = "Kestrel probe") -> Claim:
+    """A claim of what the page it is read on is about."""
+    return Claim(cell=cell, about=about, researched=True, value=value, quote=quote)
+
+
 READS = {
     NEWS: Read(
         claims=[
-            Claim(cell="launch", value="2031", quote="launched in 2031"),
-            Claim(
+            claim(cell="launch", value="2031", quote="launched in 2031"),
+            claim(
                 cell="operator", value="Orbital Survey Agency", quote="the Orbital Survey Agency"
             ),
         ],
@@ -64,7 +86,7 @@ READS = {
     ),
     AGENCY: Read(
         claims=[
-            Claim(
+            claim(
                 cell="operator",
                 value="Orbital Survey Agency",
                 quote="operated by the Orbital Survey Agency",
@@ -74,14 +96,37 @@ READS = {
     ),
     BLOG: Read(
         claims=[
-            Claim(cell="launch", value="2029", quote="Kestrel launched in 2029"),
-            Claim(
+            claim(cell="launch", value="2029", quote="Kestrel launched in 2029"),
+            claim(
                 cell="operator", value="Deep Space Office", quote="run by the Deep Space Office"
             ),
         ],
         leads=[Next(cell="operator", query=SUGGESTED)],
     ),
-    WIKI: Read(claims=[Claim(cell="launch", value="2031", quote="Launched: 2031")], leads=[]),
+    WIKI: Read(claims=[claim(cell="launch", value="2031", quote="Launched: 2031")], leads=[]),
+    MERLIN_NEWS: Read(
+        claims=[
+            claim(
+                cell="launch",
+                value="2034",
+                quote="Merlin probe launched in 2034",
+                about="Merlin probe",
+            )
+        ],
+        leads=[],
+    ),
+    MERLIN: Read(
+        claims=[
+            claim(cell="launch", value="2036", quote="Launched: 2036", about="Merlin probe"),
+            claim(
+                cell="operator",
+                value="Harbor Institute",
+                quote="the Harbor Institute",
+                about="Merlin probe",
+            ),
+        ],
+        leads=[],
+    ),
 }
 
 
@@ -161,6 +206,9 @@ SUPPORTED = {
     "operated by the Orbital Survey Agency": ("yes", "Orbital Survey Agency"),
     "Kestrel launched in 2029": ("no", ""),
     "Launched: 2031": ("yes", "2031"),
+    "Merlin probe launched in 2034": ("yes", "2034"),
+    "Launched: 2036": ("yes", "2036"),
+    "the Harbor Institute": ("yes", "Harbor Institute"),
 }
 """The verdict and value the fake reconciler gives each quote on its page. The blog's 2029 is a
 myth the blog debunks; the judgment sees only the quote, so the "no" here is supplied, and the
@@ -178,6 +226,8 @@ class Reconciling(World):
         """A judgment of the longest `SUPPORTED` quote the prompt holds; any other ask is read."""
         if op.model != RECONCILER:
             return super().ask(op)
+        if op.response_schema is Grouping:
+            return Grouping(entities=[])  # each value keeps the group it is in
         quote = max((q for q in SUPPORTED if _mentions(op.messages, q)), key=len)
         self.judged.append(quote)
         verdict, value = SUPPORTED[quote]
@@ -185,17 +235,23 @@ class Reconciling(World):
 
 
 PRICE = 0.01
-"""What the demo says each read, score and judgment costs, so a budget in dollars has something
-to stop: no call is made, so nothing is charged."""
+"""What each read, score, and judgment says it costs, so a budget in dollars has something to
+stop: no call is made, so nothing is charged."""
 
 
-def interpreter(world: World, price: Dollars = 0.0) -> MeteredInterpreter:
+def interpreter(
+    world: World, price: Dollars = 0.0, domain_layers: Sequence[DomainLayer] = ()
+) -> MeteredInterpreter:
     """`world` answering every op, the reader and the reconciler both, each model answer reporting
-    `price` dollars."""
+    `price` dollars, under `domain_layers`."""
 
     def answer(op: Any) -> tuple[Any, Usage]:
         return world.run(op), Usage(cost=price)
 
     return MeteredInterpreter(
-        llm=answer, tools=world.run, judge=answer, models={RECONCILER: answer}
+        llm=answer,
+        tools=world.run,
+        judge=answer,
+        models={RECONCILER: answer},
+        domain_layers=domain_layers,
     )

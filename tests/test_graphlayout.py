@@ -511,3 +511,23 @@ def test_kind_is_carried_by_shape_so_hue_stays_free_for_state():
         svg = to_svg(graph, _fake_geometry(graph))
         shapes[kind] = "polygon" if "<polygon" in svg else "rect"
     assert shapes == {"step": "rect", "artifact": "polygon", "await": "polygon"}
+
+
+@pytest.mark.parametrize("renderer", ["svg", "mermaid", "text"])
+def test_a_twenty_microsecond_step_reads_as_such_in_every_renderer(renderer):
+    """Each renderer writes a node's time through `format_duration`, so a step shorter than a
+    millisecond shows its microseconds, never `0ms`."""
+    from dataclasses import replace
+
+    from effective.graph.view import to_mermaid, to_text
+
+    plain = from_keys("r1", ["step;tool:read"])
+    timed = replace(plain, nodes=tuple(replace(n, duration_ns=20_000) for n in plain.nodes))
+    drawn = {
+        "svg": lambda: to_svg(prepare(timed), _fake_geometry(prepare(timed))),
+        "mermaid": lambda: to_mermaid(timed),
+        "text": lambda: to_text(timed),
+    }[renderer]()
+
+    assert "20µs" in drawn
+    assert "0ms" not in drawn

@@ -206,7 +206,7 @@ principal who holds it after `p` escalates. The buck stops at a principal with `
 point of escalation. A request can be ruled on when escalation reaches a fixed point and the
 principal there may rule.
 
-Quint's authority model has the credit's proposer, two rulers, and limits that the firm may change.
+Quint's authority model has the credit's proposer, two approvers, and limits that the firm may change.
 It defines `up` and `mayRule` and checks three facts of them:
 
 ```
@@ -238,9 +238,9 @@ this principal may rule. Each hypothesis excludes one way for a request to go un
 
 | hypothesis | without it | in Lean | a design that breaks it in Quint |
 |---|---|---|---|
-| `climbs` | the request circulates | `circulates`: two principals who escalate to each other have no fixed point | `acyclic: false`: the top ruler escalates down |
-| `keeps` | the request can reach nobody | `ruled_or_unheld`: it ends with a principal who may rule, or with nobody | `topCovers: false`: the top ruler's limit is below the credit |
-| `covers` | it can rest with a principal who may not rule | | `yields: false`: the top ruler keeps a request over its limit |
+| `climbs` | the request circulates | `circulates`: two principals who escalate to each other have no fixed point | `acyclic: false`: the top approver escalates down |
+| `keeps` | the request can reach nobody | `ruled_or_unheld`: it ends with a principal who may rule, or with nobody | `topCovers: false`: the top approver's limit is below the credit |
+| `covers` | it can rest with a principal who may not rule | | `yields: false`: the top approver keeps a request over its limit |
 
 The theorem says where escalation leads, and a request gets there when principals act on it. Quint
 states their acting as fairness: if a holder that can rule or escalate eventually does one of them,
@@ -266,7 +266,7 @@ error to be recorded:
 ### Books and authority as separate models
 
 What a clearing may record depends on the ERP, and who may approve it depends on principals and
-limits. The books model therefore lets a principal approve or deny any request at any time. Every
+limits. The books model therefore lets a principal approve or reject any request at any time. Every
 run that escalation permits is among those it explores, so its invariants hold whatever the rule of
 authority. The authority model, freed of the ERP, has 167 states.
 

@@ -24,11 +24,11 @@ from uuid import UUID
 from effective.budget import BUDGET_GRANT_LIKE, Grant, names_a_budget_grant
 from effective.checkpoints import dense_key, is_step_checkpoint
 from effective.cost import refuse_an_unread_format
+from effective.decision import answer_of
 from effective.engines.sqlite import read_json, read_sqlite_params
 from effective.fork import Bridged
 from effective.keys import FramePosition, Key
 from effective.parked import read_sqlite_parked_conn
-from effective.ruling import answer_of
 from effective.sql import bind
 
 
@@ -71,10 +71,14 @@ def export_measured_prefix(
     # in the name IS the scope"*). This read narrowed by task until the delivery-parity change, and
     # that predicate was never what made it correct: `names_a_budget_grant` parses the run
     # coordinate out of the NAME, which is the narrowing that works on an engine whose events are
-    # queue-global. Dropping it here first is deliberate — it is green against the addressed schema
-    # too, so the port lands as its own commit rather than riding the delivery change.
+    # shared across a queue's tasks. The QUEUE is the task's own: a grant is delivered on the
+    # queue its run waits on, and a run of the same id on another queue is another run.
     grant_rows = conn.execute(
-        *bind(t"SELECT name, payload FROM events WHERE name LIKE {BUDGET_GRANT_LIKE}")
+        *bind(
+            t"SELECT name, payload FROM events "
+            t"WHERE queue = (SELECT queue FROM tasks WHERE task_id = {task_id}) "
+            t"AND name LIKE {BUDGET_GRANT_LIKE}"
+        )
     ).fetchall()
     for name, payload in grant_rows:
         # `Key.parse` — the read side, the same cast the Absurd twin makes for the same reason.
@@ -106,5 +110,8 @@ def park_name(
     at 0.23 ms for a hundred and 2.4 ms for a thousand. Fine for the one-task question the fork
     probe asks, and a thing to change rather than to call per child across a fan-out."""
     wanted = str(task_id)  # both sides are a `UUID`, so the spellings cannot disagree
-    answerable = read_sqlite_parked_conn(conn, clock=clock)
+    row = conn.execute(*bind(t"SELECT queue FROM tasks WHERE task_id = {task_id}")).fetchone()
+    if row is None:
+        return None
+    answerable = read_sqlite_parked_conn(conn, clock=clock, queue=row[0])
     return next((p.wake_event for p in answerable if str(p.task_id) == wanted), None)

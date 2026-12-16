@@ -21,6 +21,8 @@ from effective.config.combinator import (
     from_json,
     given,
     list_of,
+    map_of,
+    one_of,
     optional,
     over,
     record,
@@ -255,6 +257,8 @@ SCHEMAS = [
     optional(INT),
     list_of(optional(STR)),
     record(p=INT, q=list_of(record(r=SECRET))),
+    map_of(record(r=INT)),
+    one_of("kind", {"a": record(), "b-c": record(r=map_of(STR))}),
 ]
 
 
@@ -265,7 +269,15 @@ def test_a_schema_reads_back_as_spelled(schema):
 
 @pytest.mark.parametrize(
     "spelling",
-    ["integer", {"optional": "x"}, {"tuple": "int"}, 1, {"optional": "int", "list": "str"}],
+    [
+        "integer",
+        {"optional": "x"},
+        {"tuple": "int"},
+        1,
+        {"optional": "int", "list": "str"},
+        {"one_of": {"tag": "kind", "cases": {"a": "int"}}},
+        {"one_of": {"tag": "kind", "cases": {}, "extra": 1}},
+    ],
 )
 def test_an_unknown_spelling_is_refused(spelling):
     with pytest.raises(ValueError, match="no schema"):

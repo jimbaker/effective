@@ -12,8 +12,8 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from _authority import ruled
-from _conformance import Approval, Fault, private
+from _authority import approving, decided, escalating
+from _conformance import Fault, private
 
 from effective.api import append_ledger, call_tool, gather, scoped, step
 from effective.budget import Grant, MeasuredBudget, depth_grant_name
@@ -21,12 +21,11 @@ from effective.combinators import Answered, Deeper, Level, descend
 from effective.cost import Usage
 from effective.domain import CallTool, DomainOp
 from effective.fork import OpIndex, fork_at, measured_drive, replay_prefix
-from effective.handlers.base import TraceEntry, op_key
+from effective.handlers.base import TraceEntry
 from effective.handlers.durable import DurableHandler
 from effective.handlers.recording import RecordingHandler, Suspended
-from effective.keys import Index, Key, Run, Segment, compose_key
-from effective.ops import LedgerRow, Step
-from effective.permission import APPROVE, Allow, Escalate, cascade, human, rules
+from effective.keys import Index, Key, Run, compose_key
+from effective.ops import LedgerRow
 
 ROUND = compose_key(t"round")
 OUTER = compose_key(t"outer")
@@ -73,45 +72,27 @@ def test_two_appends_of_one_event_id_in_a_scope_entered_twice_are_refused(backen
     assert backend.failure_kind(snapshot) == "PlacedWriterCollision"
 
 
-def _gate_act(op):
-    if isinstance(op, Step) and isinstance(op.op, CallTool) and op.op.name == "act":
-        return Escalate("needs a ruling")
-    return Allow()
-
-
 def test_one_approval_settles_one_scope_entry(backend):
-    """Each entry's gated op parks for its own approval; one ruling runs one op."""
-    run_id, task, domain = str(uuid4()), private("approve"), Counting()
-    gate = cascade(
-        [
-            rules(_gate_act),
-            human(
-                Approval,
-                event_name=lambda op: compose_key(
-                    # lint: terminal-hole: `op_key` returns a `Key`, spliced by induction.
-                    t"{APPROVE}:{Segment(run_id)};{op_key(op):domain=identity}"
-                ),
-            ),
-        ]
-    )
+    """Each entry's gated op parks for its own approval; one decision runs one op."""
+    run_id, task, domain, held = str(uuid4()), private("approve"), Counting(), []
 
     def body():
         (acted,) = yield from gather([lambda: call_tool("act", {}, int)])
         return acted
 
-    backend.register(task, twice(body), domain, Fault(), (gate,))
+    backend.register(task, twice(body), domain, Fault(), (escalating("act", run_id, held),))
     task_id = backend.spawn(task, run_id)
     backend.run_until_result(task_id)
     (first,) = backend.parked(task_id)
 
-    backend.emit_event(task_id, Key.parse(first.wake_event), ruled({"decision": "approve"}))
+    backend.emit_event(task_id, Key.parse(first.wake_event), approving(held[-1]))
     snapshot = backend.run_until_result(task_id)
     assert snapshot.state != "completed", snapshot
     assert domain.calls == ["act"]
     (second,) = backend.parked(task_id)
     assert second.wake_event != first.wake_event
 
-    backend.emit_event(task_id, Key.parse(second.wake_event), ruled({"decision": "approve"}))
+    backend.emit_event(task_id, Key.parse(second.wake_event), approving(held[-1]))
     snapshot = backend.run_until_result(task_id)
     assert snapshot.state == "completed", snapshot
     assert domain.calls == ["act", "act"]
@@ -136,13 +117,13 @@ def test_a_grant_park_in_a_scope_entered_twice_is_asked_twice(backend):
     backend.run_until_result(task_id)
     (first,) = backend.parked(task_id)
 
-    backend.emit_event(task_id, Key.parse(first.wake_event), ruled({"add_depth": 0}))
+    backend.emit_event(task_id, Key.parse(first.wake_event), decided({"add_depth": 0}))
     snapshot = backend.run_until_result(task_id)
     assert snapshot.state != "completed", snapshot
     (second,) = backend.parked(task_id)
     assert second.wake_event != first.wake_event
 
-    backend.emit_event(task_id, Key.parse(second.wake_event), ruled({"add_depth": 0}))
+    backend.emit_event(task_id, Key.parse(second.wake_event), decided({"add_depth": 0}))
     snapshot = backend.run_until_result(task_id)
     assert snapshot.state == "completed", snapshot
     assert snapshot.result == ["ctx", "ctx"]

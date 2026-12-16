@@ -7,7 +7,7 @@ next claim.
 | the revocation                                        | the op                               |
 |-------------------------------------------------------|--------------------------------------|
 | none                                                  | runs                                 |
-| emitted after the ruling, before the gate checked     | is refused as `Revoked`, with reason |
+| emitted after the decision, before the gate checked   | is refused as `Revoked`, with reason |
 | emitted before the park was approved                  | is refused once it is approved       |
 | emitted after the gate checked, before the op ran     | runs: the check answered on the      |
 |                                                       | claim before                         |
@@ -36,10 +36,11 @@ from test_conformance import _drain_past_reparks
 from effective.api import append_ledger, await_event, gather
 from effective.checkpoints import is_engine_internal
 from effective.cost import MeteredInterpreter, Usage
+from effective.decision import ApprovalDecision
 from effective.engines import sqlite as sqlite_engine
 from effective.govern import (
     REVOKED,
-    Ask,
+    ApprovalRequest,
     GateState,
     NoGatePark,
     Park,
@@ -52,16 +53,15 @@ from effective.handlers.durable import GOVERNED, DurableHandler, gather_prefix
 from effective.interpreters.tools import make_tool_runner
 from effective.keys import Key, Name, Segment, compose_key
 from effective.ops import FEATURES_PARAM, AppendLedgerRow, LedgerRow
-from effective.parked import ParkedTask, answer, revoke, ruled_answer
-from effective.permission import Governance, MandateConfig, Unregistered, _approval_row, bindings
-from effective.ruling import AuthorityRuling
+from effective.parked import ParkedTask, answer, decided_answer, revoke
+from effective.permission import ApprovalPolicy, Governance, Unregistered, _approval_row, bindings
 
-WRITE_OFF = MandateConfig(
+WRITE_OFF = ApprovalPolicy(
     policy="approve-write-off",
     row="write-off",
     prompt="approve this write-off?",
     measure="amount",
-    rulers={"controller": 1000, "cfo": 1000},
+    approvers={"controller": 1000, "cfo": 1000},
     terms=("amount",),
 )
 OFFICE = Governance(gate="office", policies=(WRITE_OFF,))
@@ -172,9 +172,9 @@ def in_process():
 
 
 @pytest.mark.parametrize(("revoker", "ends"), [("cfo", "Revoked"), ("auditor", "written off")])
-def test_only_a_ruler_the_root_registers_can_revoke(in_process, revoker, ends):
-    """A revocation is a ruling, so on a store with a root its emitter must be a ruler the root
-    in force registers, as for any ruling (`refuse_an_unregistered_ruler`)."""
+def test_only_an_approver_the_root_registers_can_revoke(in_process, revoker, ends):
+    """A revocation is a decision, so on a store with a root its emitter must be an approver the
+    root in force registers, as for any decision (`refuse_an_unregistered_approver`)."""
     in_process.engine.set_root(OFFICE, by="operator")
     task, run = _parked_for_approval(in_process, _writes_off, governance=None)
     park = _approve(in_process, run, task)
@@ -202,8 +202,8 @@ def test_a_run_whose_handler_holds_no_ledger_runs_its_approved_op(in_process):
     in_process.run_until_result(task)
     (asked,) = in_process.parked(task)
     states = in_process.checkpoint_states(task)
-    (ask,) = [state for key, state in states.items() if "approval-asked" in key.stored()]
-    approval = {pol: {"decision": "approve", "effect": d} for pol, d in ask["binds"].items()}
+    (request,) = [state for key, state in states.items() if "approval-requested" in key.stored()]
+    approval = {pol: {"decision": "approve", "effect": d} for pol, d in request["binds"].items()}
     answer(in_process.engine, asked, {"answers": approval}, by=CONTROLLER)
     snap = in_process.run_until_result(task)
     assert (snap.state, snap.result) == ("completed", "written off"), snap
@@ -238,7 +238,7 @@ def test_a_revocation_emitted_after_the_gate_checked_is_too_late(held_backend):
     backend, clock = held_backend
     task, run = _parked_for_approval(backend, _writes_off)
     park = _approve(backend, run, task)
-    backend.app.work_batch()  # the ruling is read and the check suspends
+    backend.app.work_batch()  # the decision is read and the check suspends
     snap = backend.engine.fetch_task_result(task)
     assert snap is not None
     assert snap.state != "completed", snap
@@ -251,13 +251,13 @@ def test_a_revocation_emitted_after_the_gate_checked_is_too_late(held_backend):
 @pytest.mark.parametrize("revoked", ["first", "second"])
 def test_a_revocation_of_either_of_two_parks_refuses_the_op(in_process, revoked):
     """The gate checks once for each park the op was let through on: an approval beyond its
-    ruler's limit parks again for another ruler, and revoking either park refuses the op."""
-    limited = MandateConfig(
+    approver's limit parks again for another approver, and revoking either park refuses the op."""
+    limited = ApprovalPolicy(
         policy="approve-write-off",
         row="write-off",
         prompt="approve this write-off?",
         measure="amount",
-        rulers={"controller": 100, "cfo": 1000},
+        approvers={"controller": 100, "cfo": 1000},
         terms=("amount",),
     )
     task, run = _parked_for_approval(
@@ -282,10 +282,13 @@ def test_a_revocation_of_either_of_two_parks_refuses_the_op(in_process, revoked)
 def test_a_revoked_refusal_names_each_policy_that_asked_and_the_revoker(answer_given, reason):
     op = AppendLedgerRow(row=LedgerRow(event_id=Key.parse("write-off-row:w0"), kind="write-off"))
     parked = Park(
-        asks=(Ask(policy="approve-write-off", prompt="?"), Ask(policy="budget", prompt="?"))
+        requests=(
+            ApprovalRequest("approve-write-off", "?"),
+            ApprovalRequest("budget", "?"),
+        )
     )
     with pytest.raises(Revoked) as raised:
-        refuse_a_revoked_approval(op, parked, AuthorityRuling(CFO, answer_given))
+        refuse_a_revoked_approval(op, parked, ApprovalDecision(CFO, answer_given))
     assert [(r.policy, r.reason, r.by) for r in raised.value.refusals] == [
         ("approve-write-off", reason, CFO),
         ("budget", reason, CFO),
@@ -465,11 +468,11 @@ def written_off(i: int) -> LedgerRow:
 
 
 class RevocationRun:
-    """The adapter for `revocation.qnt`: its two approved ops, each a write-off under the
-    office's mandate, outside a gather or as a gather's two branches, on an engine whose ctx
-    holds the walk at each step's call. Both approvals are emitted before the first claim, so
-    neither op parks for its approval, and the model's start is that claim, held at the checks
-    its walk reaches.
+    """The adapter for `revocation.qnt`: its two approved ops, each a write-off under the office's
+    approval policy, outside a gather or as a gather's two branches, on an engine whose ctx holds
+    the walk at each step's call. Both approvals are emitted before the first claim, so neither op
+    parks for its approval, and the model's start is that claim, held at the checks its walk
+    reaches.
 
     - `emit(i)`: op i's revocation is emitted. An event is the engine's: the tape gains nothing.
     - `check(i)`, `record(i)`, `runOp(i)`: the held call is released, and the walk runs to its next
@@ -482,13 +485,13 @@ class RevocationRun:
     - `crash`: every held thread dies, and the retry's claim is held at its checks.
 
     The tape is projected by what each checkpoint is, named exactly: the admission, each op's
-    approval ask and ruling, each check's recorded answer, and each op's write-off; any other is
-    itself, so it fails the comparison. The approvals land on the first claim's walk to the op,
-    which the model leaves out. Off the tape: the engine's attempt count, one more than the
-    model's deaths, since a death that lands before anything is recorded shows nowhere else;
-    where the walk is held; and the task's state, `completed` with each op's answer once the walk
-    is over. A check outside a gather that parks leaves the task waiting, though no reader lists
-    it parked: its deadline is past, so the task is claimable at once."""
+    approval request and decision, each check's recorded answer, and each op's write-off; any other
+    is itself, so it fails the comparison. The approvals land on the first claim's walk to the op,
+    which the model leaves out. Off the tape: the engine's attempt count, one more than the model's
+    deaths, since a death that lands before anything is recorded shows nowhere else; where the walk
+    is held; and the task's state, `completed` with each op's answer once the walk is over. A check
+    outside a gather that parks leaves the task waiting, though no reader lists it parked: its
+    deadline is past, so the task is claimable at once."""
 
     MODEL: ClassVar[str]
     IN_BRANCH: ClassVar[bool]
@@ -559,7 +562,9 @@ class RevocationRun:
         for o, park in zip(ops, parks, strict=True):
             approval = {"approve-write-off": {"decision": "approve", "effect": effect_digest(o)}}
             backend.emit_event(
-                self.task, park, ruled_answer(park.stored(), {"answers": approval}, by=CONTROLLER)
+                self.task,
+                park,
+                decided_answer(park.stored(), {"answers": approval}, by=CONTROLLER),
             )
         self._claim()
 
@@ -573,7 +578,7 @@ class RevocationRun:
             )
             kinds[step.stored()] = ("wrote off", i)
             kinds[record] = ("checked", i)
-            for kind in ("asked", "ruled"):
+            for kind in ("requested", "decided"):
                 row = _approval_row(kind, placed)
                 # lint: terminal-hole -- `row` is a `Key`, the approval row's event id
                 kinds[compose_key(t"ledger;{row:domain=address}").prefixed(frame_i).stored()] = (
@@ -592,7 +597,7 @@ class RevocationRun:
             case "emit":
                 event = self.revocations[i]
                 self.backend.emit_event(
-                    self.task, event, ruled_answer(event.stored(), {"reason": "fraud"}, by=CFO)
+                    self.task, event, decided_answer(event.stored(), {"reason": "fraud"}, by=CFO)
                 )
             case "check" | "record" | "runOp":
                 self.conductor.release((action, i))
@@ -630,7 +635,7 @@ class RevocationRun:
         for i in (0, 1):
             if i not in self.reached and self._walked(state, i):
                 self.reached.add(i)
-                segment[("asked", i)] = segment[("ruled", i)] = None
+                segment[("requested", i)] = segment[("decided", i)] = None
             recorded = state["slot"][i] in ("arrived", "expired")
             if step.action in {("check", i), ("record", i)} and recorded and i not in self.checked:
                 self.checked.add(i)

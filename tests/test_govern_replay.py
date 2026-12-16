@@ -10,9 +10,9 @@ from typing import Any
 import _itf as itf
 import _replay
 import pytest
-from _authority import ruled
+from _authority import answering, decided, settling
 from _conformance import Fault
-from _steps import called_step
+from _steps import called, called_step
 
 from effective import permission
 from effective.api import call_tool
@@ -20,10 +20,11 @@ from effective.checkpoints import is_engine_internal
 from effective.cost import marked
 from effective.domain import CallTool, DomainOp
 from effective.govern import (
-    Ask,
+    ApprovalRequest,
     GateState,
     Proceed,
     Refused,
+    Unbound,
     govern,
     park,
     run_answers_for,
@@ -60,7 +61,7 @@ def budget(op: WorkflowOp, state: GateState) -> Any:
     """The accumulator: proceeds once the run's grants total `NEED`."""
     if not gated(op) or sum(a["grant"] for a in run_answers_for(state, "budget")) >= NEED:
         return Proceed()
-    return park(Ask("budget", "grant more?"))
+    return park(ApprovalRequest("budget", "grant more?"))
 
 
 def approval(op: WorkflowOp, state: GateState) -> Any:
@@ -70,12 +71,21 @@ def approval(op: WorkflowOp, state: GateState) -> Any:
     return permission.as_policy([lambda _op: Escalate()])(op, state)
 
 
+def why(refused: Refused) -> str:
+    """The model's word for a refusal: a decision on another effect, a policy's own refusal, or
+    `max_passes` reached, which no policy gives."""
+    if isinstance(refused, Unbound):
+        return "unbound"
+    return "reject" if refused.refusals else "passes"
+
+
 class GovernRun:
     """The adapter for `govern_park.qnt`: its workflow on an engine, stepped as the model steps.
 
-    - `answer(grant, approve)`: a ruling is emitted under the name the engine reports the task
-      parked on, granting `grant` and approving or denying. An event is the engine's, not the
-      run's, so the tape gains nothing.
+    - `answer(grant, approve, bound)`: a decision is emitted under the name the engine reports the
+      task parked on, granting `grant` and approving or rejecting, on the op's effect when `bound`
+      and else on another call's. An event is the engine's, not the run's, so the tape gains
+      nothing.
     - `claim`: one claim of the task. It appends each op the claim runs, holding the effect's
       value, which counts its runs, and the first claim also its admission record
       (`GOVERNED`), which the model leaves out.
@@ -92,8 +102,8 @@ class GovernRun:
             for k in OPS:
                 try:
                     yield from call_tool(TOOL, {}, int)
-                except Refused:
-                    return {"refused": k}
+                except Refused as refused:
+                    return {"refused": k, "why": why(refused)}
             return {"done": list(OPS)}
 
         self.effects = Payments()
@@ -118,14 +128,18 @@ class GovernRun:
         ).park_name.stored()
 
     def step(self, step: _replay.Step) -> None:
-        action, grant, approve = step.action
+        action, grant, approve, bound = step.action
         match action:
             case "answer":
                 [parked] = self.backend.parked(self.task)
-                decision = "approve" if approve else "deny"
-                ruling = {"budget": {"grant": grant}, "permission": {"decision": decision}}
+                decision = "approve" if approve else "reject"
+                on = called(TOOL, {} if bound else {"to": "another payee"})
+                resolution = {
+                    "budget": answering(on, grant=grant),
+                    "permission": settling(on, decision),
+                }
                 self.backend.emit_event(
-                    self.task, Key.parse(parked.wake_event), ruled({"answers": ruling})
+                    self.task, Key.parse(parked.wake_event), decided({"answers": resolution})
                 )
             case "claim":
                 self.backend.engine.work_batch()
@@ -163,7 +177,7 @@ class GovernRun:
             case "done":
                 result: Any = {"done": list(OPS)}
             case "refused":
-                result = {"refused": state["refusedAt"]}
+                result = {"refused": state["refusedAt"], "why": state["refusal"]}
             case _:
                 result = None
         waiting = state["waitingAs"]

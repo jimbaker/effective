@@ -526,13 +526,13 @@ def test_recurse_with_parking_leaves_serializes_wakes_through_the_scopes():
     """The retracted caveat, pinned (V1): recurse leaves may park durably; two
     parked leaves resume lowest-first, each on its fully-qualified event —
     the gather prefix composed with the combinator's own `rec:{i}` frame. The leaf awaits a
-    PLAIN `ruling`; both frames are applied by the handler."""
+    PLAIN `decision`; both frames are applied by the handler."""
 
     def parking_leaf(chunk):
         if chunk == "a":
             return (yield from _op("leaf", chunk=chunk))
-        ruling = yield from await_event("ruling", str)
-        return f"{chunk}+{ruling}"
+        decision = yield from await_event("decision", str)
+        return f"{chunk}+{decision}"
 
     handler = RecordingHandler(
         responses={
@@ -548,10 +548,10 @@ def test_recurse_with_parking_leaves_serializes_wakes_through_the_scopes():
 
     parked = handler.run(wf)
     assert isinstance(parked, Suspended)
-    assert parked.awaiting.stored() == "gather:0,1;rec:1;ruling"
+    assert parked.awaiting.stored() == "gather:0,1;rec:1;decision"
     parked = parked.resume("ok1")
     assert isinstance(parked, Suspended)
-    assert parked.awaiting.stored() == "gather:0,2;rec:2;ruling"
+    assert parked.awaiting.stored() == "gather:0,2;rec:2;decision"
     assert parked.resume("ok2") == "ABC"
 
 

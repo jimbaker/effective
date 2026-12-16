@@ -245,6 +245,15 @@ def test_selection_and_projection_compose_in_either_order():
     assert {n.key for n in fold_then_filter.nodes} == {n.key for n in filter_then_fold.nodes}
 
 
+def test_a_fold_after_a_filter_still_says_what_the_filter_hid():
+    """Reddens when: the fold rebuilds the graph without the filter's `hidden`, so the drawing
+    stops saying where the nodes it left out went."""
+    graph = from_keys(cart.ORDER_ID, cart_tape())
+    filtered = restrict(graph, lambda node: kind_of(node.key) == "ledger")
+    assert filtered.hidden
+    assert project(filtered).hidden == filtered.hidden
+
+
 def test_a_filtered_view_shows_fewer_FACTS_and_that_is_the_difference_from_a_fold():
     """The one promise selection does NOT make. π is `executions`-invariant — fewer nodes, never
     fewer facts, because it re-groups every node. Selection removes rows, so its `executions` is

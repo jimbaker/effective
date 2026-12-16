@@ -57,9 +57,9 @@ type Dollars = float
 class RecordedFormat(StrEnum):
     """The version of a run's recorded format, marked at spawn in its params.
 
-    | version | a step's key names    | a model call's step records | an authority answer |
-    |---------|-----------------------|-----------------------------|---------------------|
-    | `V1`    | its op's kind         | `{result, usage}`           | a ruling            |
+    | version | a step's key names | a model call's step records | an authority answer |
+    |---------|--------------------|-----------------------------|---------------------|
+    | `V1`    | its op's kind      | `{result, usage}`           | a decision          |
     """
 
     V1 = "v1"
@@ -96,14 +96,14 @@ class Feature(StrEnum):
     before it, and a run is read `over` that, so a run whose params bind none replays as it was
     written. A name this release does not declare is `UnreadFeatures`.
 
-    | feature               | a run that has it                                                 |
-    |-----------------------|-------------------------------------------------------------------|
-    | `BUDGET_SHARES`       | holds each branch to its `govern.Share` of the measured budget    |
-    | `ROUTED_ANSWERS`      | files a ruling's answers only under the policies that asked       |
-    | `RECORDED_GOVERNANCE` | records its gate when admitted, and is governed by that record    |
-    | `ROOT_SCOPE`          | is governed by the root its store stamped at its insert, as well  |
-    | `PENDING_ASKS`        | leaves an ask a ruling did not answer waiting for its own ruler   |
-    | `REVOCATION`          | refuses an approved op whose approval was revoked before it ran   |
+    | feature               | a run that has it                                                  |
+    |-----------------------|--------------------------------------------------------------------|
+    | `BUDGET_SHARES`       | holds each branch to its `govern.Share` of the measured budget     |
+    | `ROUTED_ANSWERS`      | files a decision's answers only under the policies that asked      |
+    | `RECORDED_GOVERNANCE` | records its gate when admitted, and is governed by that record     |
+    | `ROOT_SCOPE`          | is governed by the root its store stamped at its insert, as well   |
+    | `PENDING_REQUESTS`    | leaves a request no decision answered waiting for its own approver |
+    | `REVOCATION`          | refuses an approved op whose approval was revoked before it ran    |
 
     A run with `BUDGET_SHARES` also counts in its meter the spend of a round that raised: a
     gather's with no branch parked, and a race's once all its branches have ended, which an
@@ -115,7 +115,7 @@ class Feature(StrEnum):
     ROUTED_ANSWERS = "governance.routed_answers"
     RECORDED_GOVERNANCE = "governance.recorded"
     ROOT_SCOPE = "governance.root"
-    PENDING_ASKS = "governance.pending_asks"
+    PENDING_REQUESTS = "governance.pending_requests"
     REVOCATION = "governance.revocation"
 
     @classmethod

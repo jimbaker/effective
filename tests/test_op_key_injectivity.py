@@ -234,7 +234,7 @@ def test_every_shipping_compose_key_template_still_composes():
 # delivers an answer to the wrong question.
 #
 # Nothing FENCES it. A Step's key begins with the `step` arm, and no substrate key does, so an
-# author's `approve;ledger;reviewed:m1` is refused as a Step name rather than read as the
+# author's `govern:g,r1;ledger;reviewed:m1` is refused as a Step name rather than read as the
 # approval's key. The regions are disjoint because of their SHAPE, not because a tuple
 # enumerated them, which is the separation-logic claim this repo makes in prose holding in the
 # code. A list of forbidden names is bounded by what it enumerates; an arm term is bounded by
@@ -244,7 +244,7 @@ def test_every_shipping_compose_key_template_still_composes():
 @pytest.mark.parametrize(
     "name",
     [
-        "approve;ledger;reviewed:m1",  # the human-tier approval event for another op
+        "govern:g,r1;ledger;reviewed:m1",  # a gate's approval of another op
         "budget-grant:r1,0",  # the measured trip's grant
         "fork:cf-a;review:m1",  # a fork child's event world
         "hyp:cf-a;reviewed:m1",  # a fork child's lineage-scoped ledger id
@@ -346,7 +346,7 @@ def test_every_shipping_namespace_is_registered_with_its_producing_site():
 
     shapes, _ = _registry()
     keymap = KeyMap.from_shapes(shapes)
-    for tag in ("event", "ledger", "artifact", "sleep", "approve", "govern", "fork", "hyp"):
+    for tag in ("event", "ledger", "artifact", "sleep", "govern", "fork", "hyp"):
         assert tag in keymap.variants, f"{tag!r} is not registered"
         assert all(":" in v.site for v in keymap.variants[tag])  # file:line
         assert any(v.fields for v in keymap.variants[tag]), f"{tag!r} registered no fields"
@@ -406,10 +406,9 @@ def test_the_occurrence_suffix_is_decoded_as_its_own_coordinate_not_swallowed():
     """`Key.occurrence`'s `#N` is appended AFTER composition, so no registered variant knows
     about it, and a trailing hole would absorb it in silence.
 
-    That decode reports the op of `explain('approve;r1:tool:charge_card#2')` as
-    `'r1:tool:charge_card#2'`, naming the wrong op for exactly the keys the coordinate exists to
-    disambiguate, and it never raises. The source map is the first rung of the operator's
-    diagnosis ladder, and a wrong answer there is worse than no answer.
+    That decode folds the `#2` into the op, naming the wrong op for exactly the keys the
+    coordinate exists to disambiguate, and it never raises. The source map is the first rung of
+    the operator's diagnosis ladder, and a wrong answer there is worse than no answer.
 
     Pinned on BOTH producers of the suffix, because one rule covers them: the engines append it
     to a repeated `Step` name and the substrate to a repeated authority name."""
@@ -417,15 +416,15 @@ def test_the_occurrence_suffix_is_decoded_as_its_own_coordinate_not_swallowed():
 
     keymap = KeyMap.from_shapes(_registry()[0])
 
-    approve = keymap.explain("approve;r1;tool:charge_card#2")
-    assert approve.bindings["placed_key(op)"] == "r1;tool:charge_card", approve.bindings
-    assert approve.occurrence == 2
+    asked = keymap.explain("govern:g,r1;step;tool:charge_card#2")
+    assert asked.bindings["op_key"] == "step;tool:charge_card", asked.bindings
+    assert asked.occurrence == 2
     # `key` echoes the caller verbatim: a name pasted off a checkpoint row comes back as pasted.
-    assert approve.key == "approve;r1;tool:charge_card#2"
+    assert asked.key == "govern:g,r1;step;tool:charge_card#2"
 
     # Unsuffixed is the first occurrence and reports nothing — `Key.occurrence` is the identity
     # at n <= 1, so there is no suffix to read and none to invent.
-    assert keymap.explain("approve;r1;tool:charge_card").occurrence is None
+    assert keymap.explain("govern:g,r1;step;tool:charge_card").occurrence is None
 
     # Multi-digit, so the pattern is not "one trailing character". Composed rather than spelled,
     # and asserted as a PROPERTY rather than a shape: what this test owns is that the suffix is
@@ -926,15 +925,15 @@ def test_kind_of_reads_through_frames():
 def test_an_author_may_not_park_on_a_substrate_authority_name():
     """An author may not name an await after something the substrate parks on. Absurd delivers
     events by name, first-emit-wins across the whole queue, so an unguarded
-    `await_event("approve;tool:act")` parks on the name the permission layer's `human` tier parks
-    on and consumes the approval meant for the gate.
+    await in the `govern` namespace parks on the name a gate parks on and consumes the approval
+    meant for the gate.
 
     A composed `Key` is trusted because it came from `compose_key` and is registry-visible; that
     is how the substrate's own parks pass, without a trust-by-location rule.
 
     **The await axis is the one that needs this fence, and the asymmetry is worth stating.** A
-    Step is addressed by its op KEY, and the arm wraps that (`step;approve:x` cannot be
-    `approve:x`), so a Step needs no fence at all. An await is addressed by its EVENT NAME, the
+    Step is addressed by its op KEY, and the arm wraps that (`step;govern:x` cannot be
+    `govern:x`), so a Step needs no fence at all. An await is addressed by its EVENT NAME, the
     wire address an emitter delivers to, and the arm term wraps only the checkpoint key
     (`event;{name}`), never the address. So there is nothing structural between an author's
     `await_event("approve:x")` and the gate's park, and `RESERVED_AUTHORITY_TAGS` is the thing
@@ -948,7 +947,7 @@ def test_an_author_may_not_park_on_a_substrate_authority_name():
             # lint: key-composition: the refused name is spelled from each reserved tag in turn
             event_name(f"{reserved}:mine")
         # BOTH spellings, which is what makes this a TAG rather than a prefix: a tuple holding
-        # `"approve:"` goes stale the moment an arm mints `approve;…`, and a fence that holds only
+        # `"govern:"` goes stale the moment an arm mints `govern;…`, and a fence that holds only
         # via a separate `;` refusal is one edit from not holding.
         with pytest.raises(ValueError, match="reserved authority namespace"):
             # lint: key-composition: the refused name is spelled from each reserved tag in turn
@@ -956,18 +955,11 @@ def test_an_author_may_not_park_on_a_substrate_authority_name():
 
     # an author's own subject is untouched
     assert event_name(compose_key(t"review:{Subject('m1')}")).stored() == "review:m1"
-    # The substrate's own, composed — `approve:x`, not `approve;x`. The `:` here is a TAG
-    # separator, not a term separator, and an expected value is exactly where a mechanical rewrite
-    # of one for the other lands unseen: no producer changes, and the assertion still passes.
-    #
-    # **Composed through the `APPROVE` constant, not a bare `t"approve:…"` static.** Both mint the
-    # same bytes, and only the constant carries the `Scope` — which is what separates a
-    # substrate-composed authority key from a `Key.parse`d one at this fence. A literal is a
-    # shortcut that stops modelling production, and `just lint --authority-tags` requires the
-    # constant at every real site.
-    from effective.permission import APPROVE
+    # The substrate's own, composed through the constant that carries the `Scope`, which is what
+    # separates a composed authority key from a parsed one at this fence.
+    from effective.govern import GOVERN
 
-    assert event_name(compose_key(t"{APPROVE}:{Segment('x')}")).stored() == "approve:x"
+    assert event_name(compose_key(t"{GOVERN}:{Segment('x')}")).stored() == "govern:x"
 
 
 # --- namespaces as TAGGED UNIONS: separation as a structural property ----------------------
@@ -1740,10 +1732,10 @@ def test_a_framed_key_decodes_to_its_frame_and_its_inner_identity():
     assert unknown.bindings == {"run_id": "r", "generation": "0", "depth": "1"}
 
     # A frame and an occurrence are both outside the template, and both come off.
-    both = keymap.explain("rec:0;approve;r1;tool:charge_card#2")
+    both = keymap.explain("rec:0;govern:g,r1;step;tool:charge_card#2")
     assert both.occurrence == 2
     assert [atom.key for atom in both.frame] == ["rec:0"]
-    assert both.bindings["placed_key(op)"] == "r1;tool:charge_card"
+    assert both.bindings["op_key"] == "step;tool:charge_card"
 
 
 @pytest.mark.coding
@@ -2337,8 +2329,8 @@ def test_a_Segment_cannot_OPEN_a_key_which_is_where_authority_lives():
     carries no authority to forge. Measured over a 2388-string corpus: 47 texts compose as a
     leading `Tag`, 0 as a leading `Segment`."""
     with pytest.raises(ValueError, match="must begin with a namespace TAG"):
-        compose_key(t"{Segment('approve')}:{1}")
-    assert compose_key(t"{Tag('approve')}:{1}").scope is None, (
+        compose_key(t"{Segment('probe')}:{1}")
+    assert compose_key(t"{Tag('probe')}:{1}").scope is None, (
         "a plain Tag declares no reach, so the leading fence is not what makes authority safe"
     )
 
@@ -2373,11 +2365,11 @@ def test_a_composed_key_KEEPS_the_reach_its_AuthorityTag_declared():
     Deleting it makes every composed authority key report `scope=None`, which reads as *this key
     was not composed from an authority namespace* — the permissive answer, on the axis where
     permissiveness is the whole risk. `ty` cannot see the deletion, so this row is the guard."""
+    from effective.govern import GOVERN
     from effective.keys import Scope
-    from effective.permission import APPROVE
 
-    approved = compose_key(t"{APPROVE}:{Segment('r-1')}")
-    assert approved.scope is Scope.SETTLEMENT, (
+    asked = compose_key(t"{GOVERN}:{Segment('r-1')}")
+    assert asked.scope is Scope.SETTLEMENT, (
         "the leading AuthorityTag's reach must survive composition; None would read as "
         "'not an authority namespace' and every consumer treats that as no constraint"
     )

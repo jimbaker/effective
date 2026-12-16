@@ -113,7 +113,7 @@ def read_run(subject: str) -> Callable[[Ctx[State, CommandRun]], Effect[Any]]:
     """`READ` runs the caller query, THEN parks — so the human inventories with the evidence.
 
     Two ops in one state rather than a state of its own, because the caller list is not a
-    judgment anyone rules on: it is what the next judgment is made against. Splitting it would
+    judgment anyone gives: it is what the next judgment is made against. Splitting it would
     buy an edge in the transition table and a budget line for a lookup."""
 
     def run(ctx: Ctx[State, CommandRun]) -> Effect[Any]:
@@ -161,7 +161,7 @@ def park_run(subject: str, state: State) -> Callable[[Ctx[State, CommandRun]], E
     """A state whose whole body is one park. The human is the worker AND the judge.
 
     Fused by hand rather than through `specs.fuse`, because there is nothing to fuse: a park does
-    not produce evidence for someone else to rule on, it produces the ruling. `specs.fuse` is a
+    not produce evidence for someone else to judge, it produces the judgment. `specs.fuse` is a
     construction an embodiment may decline, and this is an embodiment declining it."""
 
     def run(ctx: Ctx[State, CommandRun]) -> Effect[Any]:

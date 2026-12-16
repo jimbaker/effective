@@ -84,7 +84,7 @@ def test_each_engines_emitter_takes_a_structured_key(backend):
 def test_the_qualifier_takes_text_through_the_await_door_and_a_key_as_it_stands():
     """An emitter wakes substrate parks too, so a parsed authority key passes the qualifier."""
     with pytest.raises(ReservedEventName):
-        qualified_event_name(GatherBranch(0, 1), name="approve")
+        qualified_event_name(GatherBranch(0, 1), name="govern")
     parked = Key.parse("depth-grant:r1,0")
     with pytest.raises(ReservedEventName):
         event_name(parked)
@@ -97,7 +97,7 @@ def test_the_qualifier_takes_text_through_the_await_door_and_a_key_as_it_stands(
     "refusal",
     [
         FormattedEventName("ev:x"),
-        ReservedEventName("approve", parsed=True),
+        ReservedEventName("govern", parsed=True),
         OpIdentityAwaited("x"),
     ],
     ids=lambda refusal: type(refusal).__name__,

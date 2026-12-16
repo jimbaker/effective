@@ -349,7 +349,7 @@ def test_the_machine_terminates_and_appends_once_on_the_same_shape_of_input():
     assert len(handler.ledger) == 2
 
 
-def test_a_RAISING_judge_escapes_the_postamble_and_that_is_UNRULED():
+def test_a_RAISING_judge_escapes_the_postamble_and_that_is_UNDECIDED():
     """The boundary of the unconditional-tail property, pinned so it is a fact rather than a
     docstring claim.
 
@@ -384,5 +384,5 @@ def test_a_RAISING_judge_escapes_the_postamble_and_that_is_UNRULED():
                 Run("raise-2026"), "goal", specs, transition, start=State.FINALIZE, budget=3
             )
         )
-    assert handler.ledger == [], "the postamble ran on an exception — the ruling changed"
+    assert handler.ledger == [], "the postamble ran on an exception — the decision changed"
     assert handler.trace == [], "ops reached the tape before the raise"

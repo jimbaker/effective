@@ -29,7 +29,7 @@ from effective.cost import (
     serve,
 )
 from effective.govern import (
-    Ask,
+    ApprovalRequest,
     GateState,
     Park,
     Policy,
@@ -79,14 +79,13 @@ from effective.permission import (
     Escalate,
     Verdict,
     cascade,
-    human,
     rules,
 )
 
 __all__ = [
     "FORMAT_PARAM",
     "Allow",
-    "Ask",
+    "ApprovalRequest",
     "BudgetExceeded",
     "CostBudget",
     "Deny",
@@ -136,7 +135,6 @@ __all__ = [
     "domain_layer",
     "drive_through",
     "govern",
-    "human",
     "op_key",
     "op_layer",
     "qualified_event_name",

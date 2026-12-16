@@ -53,7 +53,7 @@ class Policy(Protocol):
     def __call__(self, op: WorkflowOp, state: GateState) -> Verdict: ...
 
 def govern(*policies: Policy, gate: str, run_id: str, schema: type = Resolution,
-           announce: Callable[[Park, GateState], WorkflowOp] | None = None,
+           announce: Callable[[Park, GateState, Segment], WorkflowOp] | None = None,
            max_passes: int = DEFAULT_MAX_PASSES) -> OpLayer[Any]: ...
 ```
 
@@ -63,17 +63,17 @@ Per op, the gate folds the verdicts with `combine` and realizes the ruling:
 |---|---|
 | `Proceed` | forwards the op |
 | `Refuse` | raises `Refused` (or `BudgetRefused`, below) |
-| `Park` | yields `announce(park, state)` if given, then one `AwaitEvent` on `state.park_name`, absorbs the `Resolution`, and asks again |
+| `Park` | yields `announce(park, state, effect)` if given, with the digest of the op's effect, then one `AwaitEvent` on `state.park_name`, absorbs the `Resolution`, and asks again |
 
 - **Policies are peers.** `combine` is conjunctive: any `Refuse` refuses, else any `Park` parks,
   else `Proceed`. The ruling is order-free; the fused asks keep argument order so a fused prompt
   reads in assembly order. Tiered escalation inside one policy, such as permission's rules then
   human, is that policy's business (`permission.as_policy`), and `govern` adds no escalation axis.
-- **One park, fused.** Several parking policies fuse their `Ask`s into one `Park`, so the gate
+- **One park, fused.** Several parking policies fuse their `ApprovalRequest`s into one `Park`, so the gate
   yields one `AwaitEvent` and one `Resolution` carries every answer, keyed by policy name. A human
   answers once for one decision, and value-of-information prices the whole gate's counterfactual
   at one point.
-- **An answer reaches only a policy that asked.** The gate files a ruling's answers under the
+- **An answer reaches only a policy that asked.** The gate files a decision's answers under the
   policies whose asks are in the park and drops any other key, so an operator's payload cannot
   grant, stop or approve for a policy that asked nothing. A run whose
   `governance.routed_answers` flag (`cost.Feature`) is unset, as in one spawned before it, files
@@ -158,7 +158,7 @@ hard cap). A factor that offers recourse is a policy.
 | [`formal/lean/Effective/Govern.lean`](../../formal/lean/Effective/Govern.lean) | `combine` as one total function: refuse dominates park, no silent proceed, asks fuse in argument order, an empty refusal still refuses, and `combine_kind_perm_invariant` (the ruling is permutation-invariant, the polarity row of §4) |
 | [`formal/lean/Effective/Decide.lean`](../../formal/lean/Effective/Decide.lean) | permission's cascade: fail-closed, and `suffix_absorbed`, which licenses the driver's short-circuit |
 | [`formal/lean/Effective/EnforceMeasured.lean`](../../formal/lean/Effective/EnforceMeasured.lean) | the run-level overshoot bound `spend ≤ limit + Σgrants + c_max`, with a tightness witness |
-| [`formal/quint/govern_park.qnt`](../../formal/quint/govern_park.qnt) | a gate's park and the replay that reads each ruling back by its name, under an accumulator and an approval |
+| [`formal/quint/govern_park.qnt`](../../formal/quint/govern_park.qnt) | a gate's park and the replay that reads each decision back by its name, under an accumulator and an approval |
 | [`tests/test_govern_conformance.py`](../../tests/test_govern_conformance.py) | the Python `combine` over the Lean model's rows |
 | [`tests/test_govern_durable.py`](../../tests/test_govern_durable.py) | the fused park on Absurd and Postgres, including worker death |
 

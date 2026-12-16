@@ -1,10 +1,9 @@
-"""The Textual app: an output pane, a status line and an input pane over a durable run.
+"""The Textual app: an output pane, a status line and a command line over a durable run.
 
-Active, not a display mode of a shell — the same shape a coding agent's terminal has, because that
-is what a run view is for: you watch a run and you answer it. What makes it safe to be active is
-that the two writes it can make are the two the substrate already sanctioned. Answering a park
-goes through `effective.parked.answer`, which settles the name the reader READ; replaying for the
-decisions pane goes through `ViewingCtx`, which cannot write at all.
+It reads a store and writes nothing to it. Replaying for the decisions pane goes through
+`ViewingCtx`, which cannot write. An approval is decided with `effective approval approve`, a
+budget request is answered with `effective budget grant`, and a plain event is delivered with
+`effective event send`.
 
 **Reads run on thread workers.** Every read here is blocking I/O or CPU — SQLite, then a pure
 projection — and Textual's own guidance is that a blocking API belongs on a thread worker rather
@@ -35,7 +34,6 @@ from textual.widgets.tree import TreeNode
 
 from effective import runread
 from effective.command import Refusal, run
-from effective.engines.sqlite import SqliteApp
 from effective.graph.view import (
     Node,
     RunGraph,
@@ -45,8 +43,7 @@ from effective.graph.view import (
     project,
     to_text,
 )
-from effective.keys import Segment
-from effective.parked import ParkedTask, answer
+from effective.parked import ParkedTask
 from effective.runs import RunStatus
 from effective.runview import RunView, files_line, to_markdown
 
@@ -57,9 +54,6 @@ PROJECTIONS = ("unrolled", "project", "fold")
 survive on purpose: the discovered one is sharper and moves with its data, which is what a
 dashboard wants; the declared one is stable across runs, which is what comparing two runs needs.
 A UI that offered only one would be picking for the reader."""
-
-TUI = Segment("tui")
-"""Who an answer from this surface is recorded as ruling: the surface names no principal."""
 
 
 def _project(graph: RunGraph, mode: str) -> RunGraph:
@@ -76,9 +70,8 @@ def _project(graph: RunGraph, mode: str) -> RunGraph:
 class RunViewApp(App[None]):
     """One store, one run at a time, four panes.
 
-    `db_path` is a SQLite store. `checkpoints` and `parked` ship both engine halves, so widening
-    this to a DSN is a constructor change for those two. It is not done here because `runs()` is
-    SQLite-only, and its Absurd half is open work.
+    `db_path` is a SQLite store. `effective.runread` reads either engine's; the viewer opens only
+    the file.
     """
 
     CSS = """
@@ -125,7 +118,7 @@ class RunViewApp(App[None]):
                 yield Markdown("", id="detail")
                 yield DataTable(id="parks")
         yield Static("", id="status")
-        yield Input(placeholder=": to type  ·  answer <json>  ·  open <n>  ·  help", id="input")
+        yield Input(placeholder=": to type  ·  open <n>  ·  help", id="input")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -284,52 +277,26 @@ class RunViewApp(App[None]):
             self._draw_detail(self.view)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        """The command line. Deliberately small, and `answer` is the only write.
-
-        Answering settles the park's OWN name — `self.parks[…].wake_event`, never a name composed
-        here — because a wake registration carries enclosing frames and an occurrence suffix that
-        no caller can reconstruct. It marks the task claimable and does NOT resume it: a drain
-        still has to run, and this app is not one.
-        """
+        """The command line. Deliberately small, and it writes nothing to the store."""
         # Back to navigation after every command, the way `:` behaves in vim. Staying in the
         # input is the other reasonable choice and it is worse here: the mode becomes STICKY, so
-        # a second `:` is typed as text rather than re-entering — measured under tmux, where
-        # `:answer {...}` after an earlier command submitted the colon and was correctly rejected
-        # as an unknown command. One rule ("`:` always enters, a command always leaves") beats a
+        # a second `:` is typed as text rather than re-entering, and the command is refused as an
+        # unknown one. One rule ("`:` always enters, a command always leaves") beats a
         # mode a reader has to track.
         self.query_one("#tree", Tree).focus()
         accepted = self._command(event.value.strip().split(maxsplit=1))
-        # CLEARED ONLY WHEN THE COMMAND ACTED. Clearing first cost three answers on the second
-        # drive: a driver answering faster than the drain advances finds `parks` momentarily
-        # empty, the command is refused, and the payload it refused is already gone — so the only
-        # trace is a toast that scrolls away. Retyping a long JSON answer is the most expensive
-        # thing this surface can ask for, and it was asking for it on its own rejections.
+        # Cleared only when the command acted, so a refused one can be corrected and sent again.
         if accepted:
             event.input.value = ""
 
     def _command(self, parts: list[str]) -> bool:
-        """Run one command. `True` when it acted, which is what decides whether the input clears.
-
-        A rejection is not a failure of the driver's typing — `nothing is parked` usually means
-        *not yet*, so the payload is worth keeping."""
+        """Run one command. `True` when it acted, which decides whether the input clears."""
         match parts:
-            # The third of three layers: the refresh number drops a stale picture, `_open` empties
-            # the park list, and this refuses a park of another run that reaches it any other way.
-            case ["answer", payload] if self.parks and self.parks[0].task_id == self.task_id:
-                self.answer_park(self.parks[0], payload)
-                return True
-            case ["answer", _] | ["answer"]:
-                self.notify(
-                    "nothing is parked yet — the answer is kept, press enter again after `r`",
-                    severity="warning",
-                )
-                return False
             case ["open", which]:
                 return self._open(which)
             case ["help"] | []:
                 self.notify(
-                    "answer <json> · open <n> · : command · esc back · "
-                    "r refresh · p projection · m markdown"
+                    "open <n> · : command · esc back · r refresh · p projection · m markdown"
                 )
                 return True
             case [unknown, *_]:
@@ -348,33 +315,9 @@ class RunViewApp(App[None]):
         except ValueError, IndexError:
             self.notify(f"no run {which!r} (0..{len(found) - 1})", severity="warning")
             return False
-        # The park list belongs to the run we just LEFT until the refresh lands, and `answer`
-        # reads `self.parks[0]`. Clearing it here makes the window refuse rather than answer the
-        # wrong run's park — the same "refused rather than routed" rule the transition follows.
-        self.parks = ()
         self.selected = None
         self.refresh_view()
         return True
-
-    @work(thread=True)
-    def answer_park(self, park: ParkedTask, payload: str) -> None:
-        """Append the event a parked run is waiting on, then re-read.
-
-        NOT `exclusive`: a write must not be cancelled by a later refresh. `SqliteApp` here opens
-        the store to emit and nothing else — it registers no task, so it cannot claim one, which
-        is what keeps this surface structurally unable to reach the incident that made the drain
-        and the client separate things.
-        """
-        app = SqliteApp(str(self.db_path))
-        try:
-            answer(app, park, json.loads(payload), by=TUI)
-        except json.JSONDecodeError as exc:
-            self._to_ui(self.notify, f"payload is not JSON: {exc}", severity="error")
-            return
-        finally:
-            app.close()
-        self._to_ui(self.notify, f"answered {park.wake_event}")
-        self._to_ui(self.refresh_view)
 
 
 def _label(node: Node) -> str:
@@ -445,7 +388,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def watch(args: Sequence[str]) -> int | Refusal:
     if not args:
-        return Refusal(t"usage: python -m tui <store.db> [task-id]")
+        return Refusal("usage: python -m tui <store.db> [task-id]")
     task = UUID(args[1]) if len(args) > 1 else None
     RunViewApp(args[0], task).run()
     return 0

@@ -1,6 +1,7 @@
 """Judging one claim a reader proposed: does its quote state the value, for the question's own
 subject? Asked of a second model, apart from the model that read the page."""
 
+import unicodedata
 from collections.abc import Mapping
 from enum import StrEnum
 from string.templatelib import Template
@@ -17,7 +18,7 @@ the one that read the page, which the interpreter names."""
 
 
 class Verdict(StrEnum):
-    """Whether a quote states a claim's value: in its own words, in part or by inference, or
+    """Whether a quote answers a cell with a claim's value: yes, with the answer left open, or
     not."""
 
     yes = "yes"
@@ -26,7 +27,8 @@ class Verdict(StrEnum):
 
 
 class Subject(StrEnum):
-    """Whether a quote is about the question's own subject, or something else."""
+    """Whether a quote is about the question's own subject or a part the cell names, or something
+    else."""
 
     main = "main"
     other = "other"
@@ -46,30 +48,40 @@ class Support(BaseModel):
 def judgment(question: str, cell: str, asks: str, claim: Mapping[str, Any]) -> Template:
     """What the model sees of one claim: the cell it is for, the value claimed, and the quote,
     fenced as data because it comes from the open web."""
-    claimed, url, quote = claim["value"], claim["url"], claim["quote"]
+    claimed, url, quote, about = claim["value"], claim["url"], claim["quote"], claim["about"]
     supports, value = Field(Verdict), Field(str)
     subject, reason = Field(Subject), Field(str)
     return t"""You check one claim a reader extracted from a web page, for research on {question}.
 The cell asks: {cell}: {asks}.
-The claimed value, the page's address, and the reader's quote from it:
+The claimed value, the page's address, what the reader says the quote is about, and the reader's
+quote:
 {claimed:data}
 {url:data}
+{about:data}
 {quote:data}
 
-Does the quote state the value, in its own words, for {question}'s cell as asked? Answer "yes" only
-if its words state it; "partly" if it states part of it, states it with a qualification, or lets
-it be inferred (from an install command, a code sample, the page's topic); "no" if it does not, or
-names the value in a sentence about something else: {supports}
+Does the quote answer {question}'s cell with the value? Judge it by what its words mean, as a
+careful reader would, and not by whether they repeat the cell's.
+- "yes": a reader would take the value as the answer from the quote.
+- "partly": the quote names the value and leaves open whether it is the answer. A cell that asks
+  for a default, a first, or a main one is left open by a quote that names one in use, or several
+  alike. A command or a code sample leaves open what the project itself is.
+- "no": the quote does not say it, or says it of something else.
+{supports}
 The value the quote supports, in its shortest canonical form: "yes" or "no" for a yes/no cell, an
 SPDX identifier for a license, a language's name, an organization's name without legal suffixes;
 empty if it supports none: {value}
-Is the quote about {question}'s main project, as the cell asks ("main"), or about something else,
-such as a separate SDK or port, an integration, or another framework ("other")? {subject}
+What is the quote about? "main" if it is {question} itself, its repository, or its company, or a
+part of it that the cell names; "other" if it is a part the cell does not name, such as one of its
+SDKs when the cell asks about the project, or another project or company, or someone's copy or use
+of it. The page's address and the reader's account may say which: {subject}
 Why, in one sentence: {reason}"""
 
 
 def canonical(text: str) -> str:
-    return " ".join(text.lower().strip(" .").split())
+    """The form values are compared in, and reported in: the canonical form of itself, since a
+    claim is counted under it and a cell settled under it."""
+    return " ".join(unicodedata.normalize("NFC", text.lower()).split()).strip(" .")
 
 
 def judge_claim(
@@ -80,10 +92,8 @@ def judge_claim(
     return (yield from ask_llm("judge", prompt.messages, Support, model=RECONCILER))
 
 
-def stated(support: Support | None) -> bool:
+def stated(support: Support) -> bool:
+    """The quote states a value, for the question's own subject."""
     return (
-        support is not None
-        and support.supports == "yes"
-        and support.subject == "main"
-        and bool(canonical(support.value))
+        support.supports == "yes" and support.subject == "main" and bool(canonical(support.value))
     )

@@ -7,7 +7,7 @@ inside the branches, and whether it arrives at once or as the answer to a park."
 from collections.abc import Sequence
 from uuid import uuid4
 
-from _authority import ruled
+from _authority import decided
 from _conformance import Fault, private
 from _shapes import Outcome, governing, no_layers
 from _steps import placed_step
@@ -89,7 +89,7 @@ def test_a_trip_answered_stop_at_a_park_keeps_the_rounds_before_it(backend):
     backend.register(name, search, domain(), Fault(), (), budget_limit=0.0015, on_exhaust="park")
     task = backend.spawn(name, run_id, max_attempts=1)
     assert backend.run_until_result(task).state != "completed"
-    backend.emit_event(task, budget_grant_name(run_id, 0), ruled(Grant(stop=True).model_dump()))
+    backend.emit_event(task, budget_grant_name(run_id, 0), decided(Grant(stop=True).model_dump()))
     snap = backend.run_until_result(task)
     assert snap.state == "completed", snap
     assert snap.result == len(LEAVES)
@@ -152,7 +152,7 @@ def test_a_ceiling_reached_on_the_last_permitted_round_keeps_every_round(backend
     assert outcome.snap.state not in ("completed", "failed"), outcome.snap
     (parked,) = backend.parked(outcome.task)
     backend.emit_event(
-        outcome.task, Key.parse(parked.wake_event), ruled(Grant(add_rounds=1).model_dump())
+        outcome.task, Key.parse(parked.wake_event), decided(Grant(add_rounds=1).model_dump())
     )
     snap = backend.run_until_result(outcome.task)
     assert snap.state == "completed", snap

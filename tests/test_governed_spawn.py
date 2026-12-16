@@ -20,7 +20,7 @@ from effective.interpreters.tools import make_tool_runner, spawn_tool
 from effective.keys import Name, Segment, compose_key
 from effective.ops import LedgerRow
 from effective.parked import answer
-from effective.permission import Governance, MandateConfig, PositiveConfig, bindings
+from effective.permission import ApprovalPolicy, Governance, PositiveConfig, bindings
 from effective.spawning import ChildFailed, ChildRefused, join_answer, spawn_child
 
 POSITIVE = PositiveConfig(policy="positive", rows=frozenset({"payout"}), reason="moves no money")
@@ -82,12 +82,12 @@ def test_a_child_whose_kind_requires_a_policy_its_gate_lacks_is_refused(backend)
     assert "Ungoverned" in snap.result
 
 
-WRITE_OFF = MandateConfig(
+WRITE_OFF = ApprovalPolicy(
     policy="approve-write-off",
     row="write-off",
     prompt="approve this write-off?",
     measure="amount",
-    rulers={"controller": 1000},
+    approvers={"controller": 1000},
     terms=("amount",),
 )
 
@@ -104,9 +104,10 @@ def _writes_off(_params: Any):
 
 
 @pytest.mark.parametrize(
-    ("decision", "heard"), [("approve", "written off"), ("deny", "refused: Refused: not approved")]
+    ("decision", "heard"),
+    [("approve", "written off"), ("reject", "refused: Refused: not approved")],
 )
-def test_a_child_asks_its_write_off_of_the_mandate_its_parent_pinned(backend, decision, heard):
+def test_a_child_asks_its_write_off_of_the_policy_its_parent_pinned(backend, decision, heard):
     token = uuid4().hex[:8]
     child, parent = f"writer-{token}", f"office-{token}"
     backend.register_child(child, f"run-{token}", _writes_off, _spawning(backend), Fault())
@@ -128,7 +129,7 @@ def test_a_child_asks_its_write_off_of_the_mandate_its_parent_pinned(backend, de
     effect = bindings(backend.ledger_payloads(f"run-{token}"), parked.wake_event)[
         "approve-write-off"
     ]
-    ruling = {"answers": {"approve-write-off": {"decision": decision, "effect": effect}}}
-    answer(backend.engine, parked, ruling, by=Segment("controller"))
+    resolution = {"answers": {"approve-write-off": {"decision": decision, "effect": effect}}}
+    answer(backend.engine, parked, resolution, by=Segment("controller"))
     backend.run_until_result(child_id)
     assert backend.run_until_result(task_id).result.startswith(heard)

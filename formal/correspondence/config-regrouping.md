@@ -12,10 +12,10 @@ it has a right identity, no left identity, and is not associative. "Equal" here 
 the result is defined and, when it is, every name's schema, value, and history of layers.
 
 **Example.** In the agent-firm example
-([`src/examples/agentfirm/README.md`](../../src/examples/agentfirm/README.md)), `FIRM` binds
-`critic` to `True`. `NO_CRITIC = cfg.over(FIRM, cfg.given("critic", False), layer="no-critic")`
+([`src/examples/agentfirm/README.md`](../../src/examples/agentfirm/README.md)), `DEPLOYMENT` binds
+`critic` to `True`. `NO_CRITIC = cfg.over(DEPLOYMENT, cfg.given("critic", False), layer="no-critic")`
 updates it, and the history records the layer: `cfg.history(NO_CRITIC, 'critic') ==
-('no-critic',)`. Composing instead, `cfg.union(FIRM, cfg.given("critic", False))` refuses with
+('no-critic',)`. Composing instead, `cfg.union(DEPLOYMENT, cfg.given("critic", False))` refuses with
 `Conflict`: `union` combines parts that agree, and these two bind one name to two values.
 
 **Statement.** A config is a function $c : \mathsf{Path} \to \mathsf{Entry}_\varepsilon$, where
@@ -104,13 +104,29 @@ record's fields sorted. So values that encode alike are one value up to field or
 `tagBare_collides` is the design without the secret's tag: a reference and a record of its fields
 encode alike.
 
+**Families.** A name declared at `map_of(...)` is a *family*: the names one segment below it are
+its members, each declared at the family's members' schema when a layer first binds it. A family
+is no entry. Beside a config $c$ sits a table $F$ from a family's path to its members' schema,
+and the pair is well-formed, $\mathsf{FWF}(F, c)$, when no path is both an entry and a family and
+a declared path is a proper prefix of another only as a family is of an entry one segment below
+it, at its members' schema. With no families, $\mathsf{FWF}$ is $\mathsf{WF}$. `over` with
+families refuses a change that declares a family the base lacks, or declares at another schema;
+otherwise it first declares, unbound, each name the change declares that a family of the base
+admits, then applies the pointwise update. That first step and the update each keep the pair
+well-formed, and one such `over` is the pointwise `over` on its expanded base, so a law above about
+one `over` holds of it there. A law about two updates does not carry over, since the first can
+declare a member that changes how the second expands the base: disjoint updates of one family can
+fail to commute (`test_disjoint_family_updates_can_depend_on_their_order`).
+
 **Anchors.** `formal/lean/Effective/Config.lean`: the laws above, `within_both` (a prefix
 distributes over `both`, the Lean model's name for Python's `union`), and `canonical_perm` (the
 digest's input ignores the order names were bound in). `formal/lean/Effective/ConfigRefine.lean`
 proves that the finite evaluator the vectors run (`bothF`, `overF`) computes this algebra, so a
 vector row is the algebra's answer and not only an evaluator's.
 `formal/lean/Effective/ConfigValue.lean`: `tag`, `tag_inj`, `tag_record_perm`, and
-`tag_record_ne_secret`.
+`tag_record_ne_secret`. `formal/lean/Effective/ConfigFamily.lean`: `FWF_none_iff`, `expand_FWF`,
+`overFam_FWF`, `overFam_refuses_family`, and `overFamF_refines`, the last proving that the finite
+evaluator the family rows run computes `overFam`.
 
 **Code.** `union` and `over` in `src/effective/config/combinator.py`, read as `cfg.union` and
 `cfg.over`. The Lean model names the operation `both`, so its theorems are named `both_comm`,
@@ -121,7 +137,10 @@ through the Python, and checks that `union` commutes and that `within` distribut
 two-part rows, and that it groups either way on the three-part rows. Its `join` rows bind one name to
 two values and hold `union` to the model's canonical forms
 (`test_union_joins_the_values_the_model_encodes_alike`). `tests/test_config_laws.py`
-states the laws and non-laws directly, `test_over_is_not_associative` among them.
+states the laws and non-laws directly, `test_over_is_not_associative` among them. The
+`over_family` rows apply layers to a base with a family
+(`test_over_on_a_base_with_families_matches_the_model`), and `tests/test_config_families.py`
+holds `union` with families to both groupings and to the refusals of `FWF`.
 
 **Assumptions.**
 - Values and schemas are abstract types with decidable equality, and "this schema admits this
@@ -147,15 +166,17 @@ refusal's exception instead, one class per kind of refusal.
 **Exclusions.**
 - The laws speak of whether a composition is defined, not of which refusal it raises.
 - The digest's hash function is not modeled.
+- `union` of two configs with families is not modeled. The Python merges the family tables as it
+  merges schemas, one members' schema per family, and checks `FWF` on the result.
 - `resolve`, which builds a model from a config, and the JSON of schemas and values that a record
   holds (`spelled`, `as_json`, and their inverses) are outside the model: `tests/test_config_combinator.py` and
   `tests/test_config_pinned.py` test them.
 
 **Leads to.** Two configs compose under `union` when their shared declarations have equal schemas,
 their shared bindings equal values, and their combined declarations no name a proper prefix of
-another; composing is then commutative and associative with the empty config as unit. That is the
+another, except a family of its members; composing is then commutative and associative with the empty config as unit. That is the
 shape separation logic calls a *separation algebra*, where two heaps compose when they are
 disjoint; `within`, which moves a whole config under a prefix and distributes over `union`, plays
-the frame's part. `docs/effective-101.md` §4.4 gives a related law for workflow frames, where
+the frame's part. `docs/effective-101.md` §5.2 gives a related law for workflow frames, where
 composing workflows concatenates their frame paths. How a config refers to a credential is the
 subject of [`credential-exclusion`](../sketches/credential-exclusion.md).

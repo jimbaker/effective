@@ -19,8 +19,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from _authority import ruled
-from _conformance import Approval, Fault, FaultPosition, private
+from _authority import approving, escalating
+from _conformance import Fault, FaultPosition, private
 from _shapes import Program, Shape, agree, ledger_ids, placed, run, sweep, sweep_pairs
 from pydantic import TypeAdapter
 
@@ -42,12 +42,10 @@ from effective.combinators import (
 )
 from effective.cost import MeteredInterpreter, Usage
 from effective.domain import SPAWN_TOOL, CallTool, DomainOp, SpawnArgs, Spawned, SpawnResult
-from effective.handlers.base import op_key
 from effective.handlers.durable import spawn_done_name
 from effective.interpreters.tools import make_tool_runner, spawn_tool
-from effective.keys import Index, Key, Run, Segment, compose_key
-from effective.ops import DONE_EVENT_PARAM, LedgerRow, Step, Writer
-from effective.permission import APPROVE, Allow, Escalate, cascade, human, rules
+from effective.keys import Index, Key, Run, compose_key
+from effective.ops import DONE_EVENT_PARAM, LedgerRow, Writer
 from effective.spawning import join_answer, spawn_child
 
 pytestmark = pytest.mark.conformance
@@ -486,39 +484,22 @@ def two_rounds(
 SCOPINGS = ["tree_search", "one scope per round"]
 
 
-def _gate_act(op: Any) -> Any:
-    if isinstance(op, Step) and isinstance(op.op, CallTool) and op.op.name == "act":
-        return Escalate("needs a ruling")
-    return Allow()
-
-
 @pytest.mark.parametrize("scoping", SCOPINGS)
 def test_each_round_asks_for_its_own_approval(backend, scoping):
-    run_id, task, tree = str(uuid4()), private("rounds"), Counts()
-    gate = cascade(
-        [
-            rules(_gate_act),
-            human(
-                Approval,
-                event_name=lambda op: compose_key(
-                    # lint: terminal-hole: `op_key` returns a `Key`, spliced by induction.
-                    t"{APPROVE}:{Segment(run_id)};{op_key(op):domain=identity}"
-                ),
-            ),
-        ]
-    )
+    run_id, task, tree, held = str(uuid4()), private("rounds"), Counts(), []
+    gate = escalating("act", run_id, held)
     backend.register(task, two_rounds(acting("act", {}, int), scoping), tree, Fault(), (gate,))
     task_id = backend.spawn(task, run_id)
     backend.run_until_result(task_id)
 
     (first,) = backend.parked(task_id)
-    backend.emit_event(task_id, Key.parse(first.wake_event), ruled({"decision": "approve"}))
+    backend.emit_event(task_id, Key.parse(first.wake_event), approving(held[-1]))
     assert backend.run_until_result(task_id).state != "completed"
     (second,) = backend.parked(task_id)
     assert second.wake_event != first.wake_event
     assert tree.calls == ["act"]
 
-    backend.emit_event(task_id, Key.parse(second.wake_event), ruled({"decision": "approve"}))
+    backend.emit_event(task_id, Key.parse(second.wake_event), approving(held[-1]))
     assert backend.run_until_result(task_id).state == "completed"
     assert tree.calls == ["act", "act"]
 

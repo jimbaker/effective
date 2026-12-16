@@ -481,10 +481,18 @@ class RateLimited(TransientError):
 
     A subclass rather than a peer because it *is* transient; what differs is the safe response.
     Re-firing immediately on a 429 makes the limit worse, so `retry_domain` **re-raises it
-    unless a `backoff` is configured**, so the dangerous combination is unrepresentable."""
+    unless a `backoff` is configured**, so the dangerous combination is unrepresentable. `after`
+    is the wait the service named (an HTTP `Retry-After`), if it named one: the retry waits at
+    least that long, since requests sent while throttled still count against the limit."""
+
+    def __init__(self, *args: object, after: float | None = None) -> None:
+        super().__init__(*args)
+        self.after = after
 
 
-def retry(attempts: int = 2, on: type[Exception] = TransientError) -> OpLayer[Any]:
+def retry(
+    attempts: int = 2, on: type[Exception] | tuple[type[Exception], ...] = TransientError
+) -> OpLayer[Any]:
     """An `@op_layer` that re-forwards its op on a transient failure.
 
     `attempts` retries → `attempts + 1` total tries. The `for` around `yield` is the
@@ -528,13 +536,15 @@ def wait_before_retry(
             return None  # a 429 with nothing to wait with: re-firing at once worsens it
         case _, None:
             return 0.0  # immediate re-fire (the default)
+        case RateLimited(after=named), wait if named is not None:
+            return max(wait(attempt), named)  # never sooner than the service asked
         case _, wait:
             return wait(attempt)
 
 
 def retry_domain(
     attempts: int = 2,
-    on: type[Exception] = TransientError,
+    on: type[Exception] | tuple[type[Exception], ...] = TransientError,
     *,
     backoff: Callable[[int], float] | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -548,7 +558,9 @@ def retry_domain(
     Deliberately a separate `@domain_layer`-decorated def, NOT a factored shared body: the
     layer-authority lint keys on the decorator at the def site, and a domain-seam retry must
     never gain op authority. The 6-line twin is guarded by a cross-seam conformance test.
-    `attempts` retries → `attempts + 1` total tries.
+    `attempts` retries → `attempts + 1` total tries. `on` names the errors it retries, as an
+    `except` clause does: a retry for one service names that service's errors, and leaves another
+    service's to that service's own retries.
 
     **Backoff and 429.** By default there is no delay between attempts, and a `RateLimited`
     (429) is therefore **re-raised unretried**: an immediate re-fire on a rate limit makes the

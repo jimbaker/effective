@@ -7,10 +7,10 @@ deployed worker's gather branches run concurrently over one task connection, as 
 branches in index order.
 
 This is the one module that reaches past the SDK's public surface. The public surface cannot read
-or write a checkpoint without advancing the SDK's per-name step counter, so the sites below use
-the private read and write, the claimed task row, and the queue's tables, at the version pinned in
-`infra/absurd/PIN.txt`. Each private name the module reads is pinned against the installed SDK, so
-an upgrade that moves one fails by name.
+or write a checkpoint without advancing the SDK's per-name step counter, so the sites below use the
+private read and write, the claimed task row, and the queue's tables, at the version pinned in
+`engines/absurd_schema/PIN.txt`. Each private name the module reads is pinned against the installed
+SDK, so an upgrade that moves one fails by name.
 """
 
 import json
@@ -28,6 +28,7 @@ from uuid import UUID
 from pydantic_core import to_jsonable_python
 
 from effective.cost import RecordedFormat, admitted
+from effective.decision import wire_payload
 from effective.engines import (
     CLAIM_TIMEOUT_SECONDS,
     REPARK_MARGIN,
@@ -41,8 +42,17 @@ from effective.handlers.base import Attempt
 from effective.keys import Key
 from effective.ops import DONE_EVENT_PARAM, RunFence, WaitOutcome, emitted_name, settled_wait
 from effective.parked import ParkedTask, read_absurd_parked
-from effective.permission import Governance, RootScope, refuse_an_unregistered_ruler
-from effective.ruling import wire_payload
+from effective.permission import (
+    UNPINNED,
+    Governance,
+    Governing,
+    RootScope,
+    Unpinned,
+    declaring,
+    pinned_at_spawn,
+    refuse_an_unregistered_approver,
+)
+from effective.postgres import connect
 from effective.spawning import cancelled_payload
 
 if TYPE_CHECKING:
@@ -60,8 +70,9 @@ def queue_table(kind: str, queue: str) -> str:
     | `t`  | tasks              |
     | `w`  | waits              |
 
-    The vendored schema spells every one of them `{kind}_{queue}` (`infra/absurd/PIN.txt`), so
-    the convention is written once here rather than at each site that reaches past the SDK.
+    The vendored schema spells every one of them `{kind}_{queue}`
+    (`engines/absurd_schema/PIN.txt`), so the convention is written once here rather than at each
+    site that reaches past the SDK.
     """
     return f"{kind}_{queue}"
 
@@ -182,10 +193,10 @@ def sdk_pin_the_park(sdk: Any, name: Key, deadline: float) -> None:
     ``claim + ceil(deadline - claim)``. Two readers take that instant for the deadline and each
     turns a rounding into an answer.
 
-    | the reader           | what it does with the instant                             |
-    |----------------------|-----------------------------------------------------------|
-    | ``absurd.emit_event``| deletes the waits it has passed, and WAKES the rest        |
-    | ``absurd.claim_task``| claims the run when ``available_at`` arrives              |
+    | the reader            | what it does with the instant                       |
+    |-----------------------|-----------------------------------------------------|
+    | ``absurd.emit_event`` | deletes the waits it has passed, and WAKES the rest |
+    | ``absurd.claim_task`` | claims the run when ``available_at`` arrives        |
 
     So an event landing inside the rounding answers a wait the embedded engine has expired, and
     a wait nothing answers sleeps on past the deadline it named. Both columns carry the same
@@ -346,7 +357,7 @@ def retry_delay(strategy: Any, attempt: int) -> float:
     | strategy      | waits                                                          |
     |---------------|----------------------------------------------------------------|
     | `fixed`       | its base, 60 when absent or null                               |
-    | `exponential` | base * factor ** (attempt - 1), capped at `max_seconds`; the  |
+    | `exponential` | base * factor ** (attempt - 1), capped at `max_seconds`; the   |
     |               | base 30, the factor 2 and the cap a day when absent or null    |
     | anything else | none                                                           |
 
@@ -735,7 +746,7 @@ def _admission(dsn: str) -> tuple[psycopg.Connection[Any], threading.Lock]:
             case (conn, lock) if not conn.closed:
                 return conn, lock
             case _:
-                conn = psycopg.connect(dsn, autocommit=True)
+                conn = connect(dsn, autocommit=True)
                 conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
                 _ADMISSIONS[key] = (conn, threading.Lock())
                 return _ADMISSIONS[key]
@@ -768,26 +779,33 @@ class AbsurdEngine:
         self.queue = queue
         self._reader: psycopg.Connection[Any] | None = None
         self._closed = False
+        self._governing: dict[str, Governing | Unpinned] = {}
 
     def _reads(self) -> psycopg.Connection[Any]:
         """The connection the driver reads the queue's tables on, opened on first use."""
-        import psycopg
 
         if self._closed:
             raise RuntimeError("the engine is closed")
         if self._reader is None:
-            self._reader = psycopg.connect(self.dsn, autocommit=True)
+            self._reader = connect(self.dsn, autocommit=True)
         return self._reader
 
     def register_task(
-        self, name: str, *, default_max_attempts: int | None = None
+        self,
+        name: str,
+        *,
+        default_max_attempts: int | None = None,
+        governance: Governing | Unpinned = UNPINNED,
     ) -> Callable[[TaskFn], TaskFn]:
-        """Register the body of the task `name`. Its result reaches the SDK as plain JSON, through
-        the substrate's one serde policy, inside the attempt."""
+        """Register the body of the task `name`; its spawns are pinned to `governance` when it
+        declares one. Its result reaches the SDK as plain JSON, through the substrate's one serde
+        policy, inside the attempt."""
         register = self.app.register_task(name, default_max_attempts=default_max_attempts)
 
         def deco(fn: TaskFn) -> TaskFn:
-            register(lambda params, ctx: to_jsonable_python(fn(params, ctx)))
+            body = declaring(governance, fn)
+            register(lambda params, ctx: to_jsonable_python(body(params, ctx)))
+            self._governing[name] = governance
             return fn
 
         return deco
@@ -829,7 +847,17 @@ class AbsurdEngine:
                 t"SELECT pg_advisory_xact_lock_shared("
                 t"hashtextextended('effective.root_scope:' || {actual_queue}, 0))"
             )
-            stamped = to_jsonable_python(admitted(params, root=_root_on(conn, actual_queue)))
+            if idempotency_key is not None and (
+                existing := conn.execute(
+                    t"SELECT task_id FROM absurd.{queue_table('t', actual_queue):i} "
+                    t"WHERE idempotency_key = {idempotency_key}"
+                ).fetchone()
+            ):
+                return existing[0]
+            # Pinned once no task holds the key, so a retry resolves nothing; a spawn that races
+            # this one under the key still meets `spawn_task`'s own check.
+            governed = pinned_at_spawn(params, self._governing.get(name, UNPINNED))
+            stamped = to_jsonable_python(admitted(governed, root=_root_on(conn, actual_queue)))
             ((task_id,),) = conn.execute(
                 t"SELECT task_id FROM absurd.spawn_task("
                 t"{actual_queue}, {name}, {Jsonb(stamped)}, {Jsonb(options)})"
@@ -862,12 +890,12 @@ class AbsurdEngine:
             return _root_on(conn, self.queue)
 
     def emit_event(self, name: str | Key, payload: Any) -> None:
-        """Deliver an event from outside a run. A ruling by someone the root in force does not
+        """Deliver an event from outside a run. A decision by someone the root in force does not
         register is `Unregistered`; a revision appended between the read and the emit applies
-        from the next ruling."""
+        from the next decision."""
         wire = emitted_name(name).stored()
         stored = to_jsonable_python(wire_payload(wire, payload))
-        refuse_an_unregistered_ruler(self.root(), payload)
+        refuse_an_unregistered_approver(self.root(), payload)
         self.app.emit_event(wire, stored)
 
     def cancel(self, task_id: UUID) -> None:

@@ -34,6 +34,17 @@ Where an entry says to finish runs before upgrading, finish them under `328e0dd`
   DROP TABLE alembic_version;
   ```
 
+- **A SQLite store keeps its runs, events, and policy revisions by queue.** A store written under
+  `328e0dd` has no `queue` column, and the read-only readers (`effective run list`, the pages) refuse
+  it until it is upgraded. Run `effective store init --store runs.db` once with the store's path;
+  opening the store with the SQLite engine upgrades it too. Its tasks, events, and root revisions
+  join the queue `default`, where a worker continues them.
+- **`effective.runread`'s readers take `store=`, a path or a store's URL, in place of `db_path=`**:
+  `runs`, `tape`, `graph`, `parks`, `status`, `ledger`, and `view`. A positional call is unchanged.
+  Import `read_sqlite_task` from `effective.checkpoints`, `read_sqlite_parked` from
+  `effective.parked`, and `read_sqlite_runs` from `effective.runs`, which `runread` no longer
+  imports.
+
 ### Command lines
 
 - **`config show` and `config check` replace the `--show` flag.** A program wraps its command line
@@ -44,9 +55,240 @@ Where an entry says to finish runs before upgrading, finish them under `328e0dd`
   that does not stop at its config is refused before it runs; a wrapper that hands its line to a
   configured command marks itself with `shows_config`. `command` and `configured` no longer add
   `--show`, so a declared name or an alias may be called `show`. `deep-research run ... --show` is
-  now `deep-research config show run ...`, and `frameworks.py`, `compare.py`, and `reconcile.py`
-  no longer run as programs of their own: their commands are `deep-research track`, `crawl`,
-  `replay`, and `reconcile`.
+  now `deep-research config show research ...`. `cli.SHOW_HELP` is now `cli.CONFIG_HELP`.
+
+### Approvals
+
+- **One word for each part of an approval.** What waits is a request, who may decide is an approver,
+  the answer is a decision, to approve or to reject, and the rule is an approval policy. Rename what
+  you import:
+
+  | was | is |
+  |---|---|
+  | `effective.Ask` and `govern.Ask`, `Park.asks` | `ApprovalRequest`, `Park.requests` |
+  | `permission.ASKED` | `REQUESTED` |
+  | `Feature.PENDING_ASKS` | `Feature.PENDING_REQUESTS` |
+  | `asks` in the agent firm's `Factors` | `requests` |
+  | `effective.ruling`, `ruling.RULING` | `effective.decision`, `decision.DECISION` |
+  | `AuthorityRuling`, `UnruledAnswer` | `ApprovalDecision`, `UndecidedAnswer` |
+  | `ruled_answer`, `ruling_schema`, `split_ruling`, `dump_ruling` | `decided_answer`, `decision_schema`, `split_decision`, `dump_decision` |
+  | `permission.mandate`, `MandateConfig`, `kind: mandate` | `approval_policy`, `ApprovalPolicy`, `kind: approval` |
+  | `unasked`, the largest measure that proceeds | `threshold`, the smallest that needs approval |
+  | `rulers`, in a policy and in `GateState` | `approvers` |
+  | `permission.ruled`, `RULED`, `govern(ruled=)` | `decided`, `DECIDED`, `govern(decided=)` |
+  | `ruler_of`, `rulers_for`, `run_rulers_for` | `approver_of`, `approvers_for`, `run_approvers_for` |
+  | `GateState.run_rulers`, `Governance.rulers()` | `GateState.run_approvers`, `Governance.approvers()` |
+  | `NotARulerTable`, `refuse_an_unregistered_ruler`, `refuse_an_unbound_ruling` | `NotAnApproverTable`, `refuse_an_unregistered_approver`, `refuse_an_unbound_decision`, which takes the effect's digest as its third argument: `(op, parked, effect, resolution, by)` |
+  | `BEYOND_EVERY_MANDATE`, `PROPOSERS_RULING`, `UNNAMED_RULING`, `BEYOND_THE_RULERS` | `BEYOND_EVERY_LIMIT`, `PROPOSERS_DECISION`, `UNNAMED_DECISION`, `BEYOND_THE_APPROVERS` |
+  | `permission.effect_digest`, `permission.effect_of` | `effective.handlers.base.effect_digest`, `effect_of` |
+  | the agent firm's `Factors.rulers`, `settle.Denied.ruler`, and `ruler` in a write-off breach | `Factors.approvers`, `settle.Denied.approver`, and `approver` |
+  | the launch example's `Ruling` and `Launch.ruling` | `Decision` and `Launch.decision` |
+  | the lint gate `ruling-mint`, `lint.check_ruling_mint_file`, and its finding `ruling-minted-outside-the-answer` | `decision-mint`, `check_decision_mint_file`, and `decision-minted-outside-the-answer` |
+
+- **A policy states the amount that needs approval.** Under `threshold: 100.00`, a row under $100.00
+  that satisfies `within` proceeds. Any other is asked of an approver whose limit covers it, and
+  refused when none does. `unasked`, a whole number, named the largest measure that proceeded, and
+  a threshold may be a decimal. The default is `0`, under which a row measuring zero needs approval
+  too; `unasked` defaulted to `0`, and let that row through.
+- **The stored names of approval requests, decisions, policies, and run features change.** Finish outstanding runs before upgrading, or rewrite
+  these stored names, since a run recorded under the old ones does not replay. A pinned `unasked`
+  becomes `threshold` one above it: a policy that measured cents with `unasked: 9999` let amounts
+  through $99.99 proceed, and `threshold: 10000` asks from $100.00; `unasked: 0` becomes
+  `threshold: 1`. Rewrite a store whose finished runs
+  you still read, too: a reader that selects `approval_decided` rows passes over the old ones.
+  A store's own policy is read at every spawn: before admitting new runs, install a root policy of
+  `kind: approval` on each affected queue with `engine.set_root(governance, by=...)`. Earlier
+  revisions still hold the old policy, which this release cannot read. Keep the old store and read
+  its history under `328e0dd`, or copy the history and approval rows into a new store, converting
+  the names and thresholds in the table below as you copy them.
+
+  | where | was | is |
+  |---|---|---|
+  | a request's ledger row | kind `approval_asked`, field `ask`, id `approval-asked:` | kind `approval_requested`, field `request`, id `approval-requested:` |
+  | a decision's ledger row | kind `approval_ruled`, field `ruler`, id `approval-ruled:` | kind `approval_decided`, field `approver`, id `approval-decided:` |
+  | a delivered decision | `__ruling__` | `__decision__` |
+  | a request parked again | `ruler` in its detail | `approver` |
+  | a pinned policy | `kind: mandate`, `rulers`, `unasked` | `kind: approval`, `approvers`, `threshold` |
+  | a run's features, whether or not it asks for approval | `governance.pending_asks` | `governance.pending_requests` |
+
+- **An answer to a `permission.as_policy` request names the effect it approves.** The request now
+  binds its op's effect, as an `approval_policy`'s does. Pass `announce=permission.announced` to
+  `govern`, and `effective approval list` lists the request, with the digest in each
+  `ApprovalRecord`'s `binds` by policy name, and `approval approve` and `approval reject` settle
+  it. A caller that answers the park itself, through `parked.answer`, sends each policy's answer under the
+  policy's name, `permission` unless `as_policy` was given another, and names who decided in `by`:
+
+  ```python
+  effect = approval.binds["permission"]  # approval: an ApprovalRecord from operating.approvals
+  answers = {"permission": {"decision": "approve", "effect": effect}}
+  answer(engine, park, {"answers": answers}, by=approver)
+  ```
+
+  An answer that names no effect, or another, is refused as `govern.Unbound`. A rejection's words go
+  under `reason`, not `rationale`, and without one the refusal says `not approved`. Finish
+  every run that has made an `as_policy` request under the release that recorded it. On replay the
+  gate checks even an answer the run has read, and rewriting the stored names gives the request no
+  binding and the answer no effect.
+- **The gate binds every approval request to the effect of the op it holds.** `ApprovalRequest` has
+  no `binds`: drop the argument. An answer to a request names that effect's digest under `effect`,
+  or is refused as `govern.Unbound`; `effective approval` sends it. A policy whose one answer
+  covers later ops still reads `run_answers_for`, and its answer names the op it was asked at. An
+  `announce` of your own takes the digest as a third argument, `(park, state, effect)`. Finish
+  every run that has made a request that bound nothing under the release that recorded it: on
+  replay the gate checks even an answer the run has read.
+- **A ledger row with a field named `keys` can be approved.** Showing its effect raised `TypeError`.
+- **An approval holds when its run resumes.** A tool's result, or a ledger row, reaches the run
+  that records it as a replay reads it: `-0.0` as `0.0`, `1e16` as an integer, and an object's
+  keys in the store's order, shorter first, so a list made of its keys is the same on every attempt.
+  A run begun under `328e0dd` can build a different list of keys on replay, and its approval then
+  names a different digest. Under `328e0dd`, replay could change the digest of an op that used a
+  list of those keys or held a set in a dataclass, and the gate then refused the recorded approval
+  as `govern.Unbound`. Finish every run that asked for approval of such an op
+  under the release that recorded it: a replay checks the approval even after the op has run.
+- **An approval of a wait covers its event, addressing, deadline, and schema.** The request showed
+  none of them, so an approval of one wait held for another. A sleep's end is shown in UTC, as a
+  wait's deadline is. Finish every run that asked for approval of a wait, or of a sleep whose end is
+  given in another zone, under the release that recorded it: its approval names no effect of this
+  one.
+- **A `Key` that no schema types is written as its stored text**, as in a bare `dict` or a field
+  typed `Any`. It was written as its internals, which no reader could parse back. A digest or a
+  stored value that held one changes, and with it the id of an artifact. Finish every run that
+  stored such an artifact under the release that began it: resumed under this one, it stores the
+  artifact again under another id.
+- **A tool call or an artifact holding an iterator is refused where it is made**, as
+  `CompositionRefused`, which says where the iterator is and what to pass. Showing a call to an
+  approver used the iterator up, and so did a first try, so the tool ran on nothing and reported
+  success. Pass `list(...)` of it, or an open file's path
+  ([Effective 101, §3.1](effective-101.md#31-pass-a-tool-what-can-be-read-more-than-once)). A gate
+  that asks for approval refuses any other op holding one, as `UnshowableEffect`.
+- **`effective.human` and `permission.human` are gone**, with `approval_name`, `names_an_approval`, `APPROVE`, and
+  `HUMAN_SCOPE`. It asked a person "approve?" and named no effect, so its answer bound nothing. Put
+  the cascade in a gate, `govern(permission.as_policy(tiers), announce=permission.announced, ...)`:
+  a tier that escalates asks with the op's effect, and the announcement records the request, which
+  `effective approval list` and `approve` read. A gate over ledger rows takes `approval_policy`
+  instead. A scope may now open with `approve`. Finish a run waiting on the old request under the
+  release that recorded it.
+- **`effective.dashboard` and the terminal viewer show a run and no longer answer it.** Their forms
+  sent the JSON an operator typed. Answer an approval with `effective approval approve` or the
+  operating pages, which send the digest of the effect the request names, and a budget request with `effective budget
+  grant`; deliver a plain event with `effective event send`. `DASHBOARD` and `DEFAULT_PAYLOAD` are
+  gone.
+
+### Operating a system
+
+- **`effective` operates the runs in a store, from the command line, over HTTP, and on pages.** Its
+  nouns are `run`, `approval`, `event`, `ledger`, `policy`, `budget`, `queue`, and `store`, each
+  with its verbs (`effective --help`). A command prints its records as Markdown on a terminal and
+  as JSON on a pipe, so
+  `effective approval list --store runs.db | effective approval approve - --store runs.db --by controller`
+  submits an approval from `controller` for each request it lists. Each decision record reports in
+  `took_effect` whether the answer on file is that submission: a request answered meanwhile keeps
+  its first answer. A system is declared once, as an `effective.operating_api.System` of nouns,
+  verbs, views, and pages: `SYSTEM.commands(register)` mounts it on a program's command line, and
+  the `serve` command `effective.serving.serving(..., system=SYSTEM)` builds answers the same verbs
+  over HTTP and on pages, for the people a deployment's roles admit. [Operating](operating.md) is
+  the guide; the agent firm's `firm` and deep research's `deep-research` are systems built on it.
+
+### Testing
+
+- **A test holds the clock with `effective.testing.HeldClock`.** Inside `with HeldClock() as
+  clock:`, every SQLite store the operating commands open (start, send, work, and the park readers)
+  decides about time by `clock`, and `clock.advance(timedelta(...))` moves it. Enter the scope
+  before opening the store, and advance the clock to a deadline in place of waiting for it, or of
+  setting `engine.clock` by hand; [time and other nondeterminism](../wiki/concepts/testing.md#time-sleeps-and-other-nondeterminism)
+  gives each source and how a test supplies it. Inside the scope, the operating commands refuse a
+  Postgres store, which reads its server's clock.
+
+### Examples
+
+- **The examples run as scripts over the shared commands.** `firm case request CASE --store firm.db`
+  writes a case as a run request, and `firm run start - --store firm.db` starts it; a saved request
+  sent twice starts one run, and [`resolve.sh`](../src/examples/agentfirm/resolve.sh) is the
+  walkthrough. For the offline demonstration, replace `deep-research demo` with
+  [`kestrel.sh`](../src/examples/deep_research/kestrel.sh), or set
+  `RESEARCH_CONFIG` to `deploy/kestrel.yaml`, whose `world: kestrel` answers offline.
+- **The agent firm settles a case one way.** `python -m examples.agentfirm` is gone, and so is the
+  round-based `resolve.resolve` with `admitted`, `approved`, `Denied`, `Stopped`, and `Stage`:
+
+  | was | is |
+  |---|---|
+  | `python -m examples.agentfirm sla-cap` | `resolve.sh` |
+  | `python -m examples.agentfirm CASE` | `firm case request CASE --store firm.db \| firm run start - --store firm.db`, then `firm worker start --store firm.db --until-empty` |
+  | `--odoo` | the layer `deploy/odoo.yaml`: `books: {kind: odoo, ...}` in the deployment |
+  | `--no-critic`, `--budget` | `critic` and `budget` in the deployment's YAML, the files `FIRM_CONFIG` names in order |
+  | `--approvers controller`, each with a limit of 5,000,000 cents | `approvers: [{name: controller, limit: 50000}]`, each limit in dollars |
+  | `resolve.resolve_cash` | `resolve.resolve` |
+  | `Manifest.round`, `Factors.round` | `books`, whose knowledge of the firm the run pins, `main` in a deployment |
+  | `Manifest.settlement`, optional, and `Manifest.settled()` | `settlement`, required |
+  | `erp.odoo.seed`, `XmlRpc.from_env`, `environ_credentials` | `OdooErp.open(case)`, and the deployment's `books` and `operating.stores` |
+
+  An idempotency key now belongs to the Odoo books it was used in, when they have a name. Finish
+  the runs on named books before upgrading: an unfinished one would post again what it had posted.
+- **The agent firm's decision is scored apart from its books**: `score.decided` beside
+  `score.scored`. The books' score counts the credits standing for the case's own invoice, without
+  another invoice's credit or a write-off, and a case no model was asked about has no decision to
+  score. A credit memo posted by an earlier release names no invoice in the books, so it is not
+  counted: score a run begun and finished under one release. A run whose `Settlement.enforce_entitlement` is off credits what the models
+  decided, for an experiment; the approval and the amount deducted still bound it. Only tasks
+  registered with `experiment=True` run one.
+- **The agent firm refuses a filing whose claim disagrees with its own records**: another customer,
+  service, period, or invoice than its contract, its telemetry, and its billing name, more than was
+  deducted, or a payee the contract does not list. A case whose contract is with another customer
+  than its invoice bills is refused too. A filing recorded with such a claim is refused
+  when its run is read again.
+- **The agent firm records the unapplied part of a credit or a discount**, as it recorded unapplied
+  cash, as `unapplied` in a posted credit's row, a discount's answer, and `Settled`, and shows it on the
+  invoice's page. A row recorded earlier reads as leaving nothing over, whatever it left. An approved
+  credit whose invoice was paid in full while it waited now stands whole on the customer's account, as
+  does an early payment discount whose customer paid the full amount; before, the credit's memo was
+  posted and reversed at every attempt, and the discount's was reversed and the discount refused.
+- **The agent firm's store belongs to one set of books.** The first to use it holds it for its books, and
+  `case request`, `run start`, and a worker, a server's included, are refused under a deployment
+  with other books. Give each deployment a store of its own.
+- **Deep research runs one way.** The deployment supplies the credentials and selects the services:
+  the world, the search API, the reader, and the reconciler. A run records the ones it was given,
+  so a worker can refuse a run asked of others. `research` starts every run on the queue
+  `default`; the pages use the queue `serve` was given, `default` unless `--queue` names another:
+
+  | was | is |
+  |---|---|
+  | `--model`, `--search`, `--searches`, `--held`, `--reconcile`, `--dir` | `model`, `search`, `searches`, `held`, `reconcile`, and `dir` in the YAML `RESEARCH_CONFIG` names |
+  | a task named `research:` and the digest of its answering settings | a task named `research` on the queue `default` |
+  | `records/RUN_ID/record.json` | the run in the store, and its spans in `spans.jsonl`; the report names the budget that refused it in `refused` |
+  | `deep-research track NAME...`, for the framework comparison | [`frameworks.sh`](../src/examples/deep_research/frameworks.sh) |
+  | `deep-research track NAME...`, for other subjects | `deep-research question request NAME... --fact name="..." \| deep-research run start - --store DIR/runs.db`, then `deep-research worker start --store DIR/runs.db --until-empty` and `deep-research question compare --store DIR/runs.db --wide` |
+  | `deep-research crawl` | `deep-research research ... --steps 3 --pick everything --no-until-settled`, under the layers `deploy/local.yaml` and `deploy/crawl.yaml`, which `RESEARCH_CONFIG` names in order |
+  | `deep-research replay` | `python -m examples.deep_research.policies QUESTION NAME="..." --truth NAME=VALUE`, with the crawl's question, cells, and deployment, `reconcile: null`, and one `--truth` for each cell to score |
+  | `frameworks.py`, `tracked.py`, `compare.py` | `examples/configured_research.py`, and `policies.py` |
+
+  Finish queued research and reconciliation runs under `328e0dd`: this release's worker registers
+  `research`, and leaves a task under an earlier name unclaimed. Kept searches and fetched pages are
+  reused. The reader's prompt and answer schema changed, so a live run reads those pages again, and
+  a corpus is rebuilt before comparing policies with this release. A store answers from one world, that of the first deployment to use it after
+  the upgrade, and refuses another's. A run is refused, before it asks anything, by a worker whose
+  world, search API, or models are not the ones it was asked of: ask it again there.
+- **Deep research holds a quote to whole words of its page.** "31" no longer quotes a page that says
+  2031, nor "30" one that says -30 or 30%, so a fact settled on such a quote no longer settles. A
+  run that a budget stopped asks for no grouping, and says the budget stopped it. A cell named
+  twice, a question with no subject or no cell, and a run of no steps are refused.
+- **Deep research counts corroborating sites by registrable domain.** Two pages on different
+  subdomains of one site are one source, so a fact that rested on those two pages alone stays
+  unsettled.
+- **Every credential store treats an empty value as none**: an empty variable, in the environment or
+  a `.env` file, an empty file, and an empty cloud secret each raise `Unresolved`, and the
+  environment's names the variable.
+- **Deep research groups contested values during the run.** `reconcile.py`, which judged and grouped
+  the claims of a saved report, is gone: set `reconcile: gpt-6-luna` in the deployment. Each claim is judged as
+  it is read, and when the search ends the spellings of each value still contested are grouped. A
+  grouping the model changes at every round leaves the spellings apart, where the old command
+  settled on the last one. Each claim in a report says which value it counts for, as `counted`.
+- **Both examples serve a home page at `/`.** The firm's shows what waits, what failed, what is
+  owed, and where each invoice stands, and it serves a page for each invoice and one where an approver
+  decides; deep research's shows each question with its answers, and serves a form to ask one, a page for
+  each question, and one that compares the subjects asked for the same facts. Its report gains
+  `cost`, the dollars the run's model calls reported. A person needs the verbs the page reads: in a
+  deployment file of your own for the firm, give one who signs in as an `operator` the role
+  `auditor` too, as `deploy/local.yaml` does for `ops`.
 
 ## 2026-11-29, since `1b03450`
 

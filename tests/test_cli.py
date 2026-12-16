@@ -6,7 +6,7 @@ from string.templatelib import Template
 from typing import Any, Literal, Self
 
 import pytest
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from effective.cli import (
     CommandCollision,
@@ -31,6 +31,7 @@ from effective.config.combinator import (
     given,
     history,
     list_of,
+    map_of,
     optional,
     over,
     record,
@@ -181,18 +182,68 @@ def test_a_refusal_is_a_refusal(argv, says):
     assert says in hole(refused)
 
 
-def test_a_hole_the_command_line_leaves_is_refused():
-    refused = firm([], config=union(FIRM, declare("region", STR)))
+class Regional(Firm):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+    region: str
+    """The region the books are kept in."""
+
+
+def test_a_hole_the_command_line_leaves_is_refused_naming_its_flag_and_its_help():
+    main = command(union(FIRM, declare("region", STR)), Regional, lambda resolved: None)
+    refused = main([])
     assert isinstance(refused, Refusal)
-    assert "unbound region" in hole(refused)
+    assert isinstance(refused.text, Template)
+    assert markdown(refused.text) == "set --region: The region the books are kept in."
+
+
+class Undescribed(BaseModel):
+    region: str
+    zone: str
+
+
+def test_each_flag_the_command_line_must_set_is_refused_in_its_own_paragraph():
+    main = command(union(declare("region", STR), declare("zone", STR)), Undescribed, print)
+    refused = main([])
+    assert isinstance(refused, Refusal)
+    assert isinstance(refused.text, Template)
+    assert markdown(refused.text) == "set --region\n\nset --zone"
+
+
+class Flagged(BaseModel):
+    flags: dict[str, str]
+
+
+@pytest.mark.parametrize(
+    ("config", "shown"),
+    [
+        (declare("flags", map_of(STR)), "Default: {}."),
+        (given("flags", {"a": "alpha"}, map_of(STR)), 'Default: {"a": "alpha"}.'),
+    ],
+)
+def test_help_shows_a_family_s_members_as_its_default(capsys, monkeypatch, config, shown):
+    monkeypatch.setenv("COLUMNS", "200")
+    command(config, Flagged, print)(["--help"])
+    shown_by = {
+        line.split()[1]: line for line in capsys.readouterr().out.splitlines() if "--" in line
+    }
+    line = shown_by["--flags"]
+    assert shown in line
+    assert "Required." not in line
+
+
+def test_help_marks_a_flag_the_command_line_must_set(capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "200")  # each flag's help on one line
+    main = command(union(FIRM, declare("region", STR)), Regional, lambda resolved: None)
+    main(["--help"])
+    shown = {
+        line.split()[1]: line for line in capsys.readouterr().out.splitlines() if "--" in line
+    }
+    assert "Required." in shown["--region"]
+    assert "Required." not in shown["--erp"]
 
 
 def test_a_hole_the_command_line_fills_resolves():
     holed = union(FIRM, declare("region", STR))
-
-    class Regional(Firm):
-        region: str
-
     main = command(holed, Regional, lambda resolved: Report(t"{resolved.region}"))
     said = main(["--region", "eu"])
     assert isinstance(said, Report)

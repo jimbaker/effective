@@ -1,5 +1,5 @@
 """The paper's month on the scripted Odoo, for the suites that settle it: Bob's invoice and
-payment, a gate holding Alice's mandate, and settlements run as tasks, each by its own
+payment, a gate holding Alice's policy, and settlements run as tasks, each by its own
 executor, with the engine's clock held on the day Bob paid."""
 
 import json
@@ -22,7 +22,6 @@ from effective.keys import Segment
 from effective.ledgerread import sqlite_payloads
 from effective.parked import answer
 from effective.permission import bindings
-from examples.agentfirm.ar import Round
 from examples.agentfirm.assembly import Policies, operations, register
 from examples.agentfirm.cases import SLA_CAP, Case
 from examples.agentfirm.erp.port import (
@@ -63,7 +62,7 @@ BOB = Billed(
 )
 PAID = Remittance(payment="PAY-BOB-70", amount=7_000_000, received=date(2026, 9, 28), advice="")
 POLICIES = Policies(credit={ALICE: 5_000_000}, write_off={ALICE: 5_000_000})
-"""Alice's mandate: she approves a credit or a write-off up to $50,000."""
+"""Alice's limit: she approves a credit or a write-off up to $50,000."""
 SUPERVISION = Supervision(
     ladder=("collections", "collections-lead"), grace_days=14, offer_days=3, watches=8
 )
@@ -132,7 +131,7 @@ class RejectingFirstApply:
 
 @dataclass
 class Month:
-    """The paper's books on the scripted Odoo, a gate with Alice's mandate, and settlements
+    """The paper's books on the scripted Odoo, a gate with Alice's policy, and settlements
     run as tasks, each by its own executor."""
 
     sqlite_app: Callable[..., SqliteApp]
@@ -146,6 +145,8 @@ class Month:
     """The firm's model and its critic, as `World` takes them, for a resolution."""
     supervision: Supervision = SUPERVISION
     """How a resolution's obligation is supervised."""
+    policies: Policies = POLICIES
+    """Who approves the firm's credits and write-offs, and up to how much."""
 
     def __post_init__(self) -> None:
         self.clock = HeldClock(datetime(2026, 9, 28, tzinfo=UTC))
@@ -180,8 +181,10 @@ class Month:
         def ledger(run: str) -> nullcontext[SqliteLedger]:
             return nullcontext(SqliteLedger(self.app.conn, run, self.app.write_lock))
 
-        gate = register(self.app, ledger, self.world, POLICIES, self.layers)
-        self.registered = lambda: register(self.app, ledger, self.world, POLICIES, self.layers)
+        self.registered = lambda: register(
+            self.app, ledger, self.world, self.policies, self.layers
+        )
+        gate = self.registered()
 
         def task(params: dict[str, Any], ctx: Any) -> Any:
             ledger = SqliteLedger(self.app.conn, str(ctx.task_id), self.app.write_lock)
@@ -247,7 +250,7 @@ class Month:
         """`case` resolved by `executor` as a task, with the world's models deciding."""
         manifest = Manifest(
             case=case,
-            round=Round("paper"),
+            books="paper",
             critic=critic,
             knowledge=Pinned(height=0, digest=NO_RULES.digest),
             code="tests",
@@ -272,13 +275,13 @@ class Month:
         )
         return handler.run(lambda: settle_cash(request, settlement))
 
-    def rule(self, task: UUID, decision: str, ruler: str = ALICE) -> None:
+    def decide(self, task: UUID, decision: str, approver: str = ALICE) -> None:
         (park,) = [p for p in self.app.parked() if p.task_id == task]
         effect = bindings(sqlite_payloads(self.app.conn, str(task)), park.wake_event)
-        ruling = {
+        resolution = {
             "answers": {APPROVE_CREDIT: {"decision": decision, "effect": effect[APPROVE_CREDIT]}}
         }
-        answer(self.app, park, ruling, by=Segment(ruler))
+        answer(self.app, park, resolution, by=Segment(approver))
         self.app.run_until_result(task)
 
     def result(self, task: UUID) -> Any:

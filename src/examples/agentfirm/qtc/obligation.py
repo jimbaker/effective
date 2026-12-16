@@ -16,7 +16,7 @@ ledger.
 | `declined`    | offered     | open        | the supervisor, on expiry or bad reply |            |
 | `discharged`  | open        | discharged  | the accountable office                 | money owed |
 | `reopened`    | discharged  | open        | the office that discharged it          | none owed  |
-| `writing_off` | open        | writing-off | the accountable office, ruled on       |            |
+| `writing_off` | open        | writing-off | the accountable office, approved       |            |
 | `held_again`  | writing-off | writing-off | the accountable office                 |            |
 | `written_off` | writing-off | written-off | the accountable office                 | money owed |
 | `taken_back`  | writing-off | open        | the accountable office                 |            |
@@ -41,16 +41,17 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import date
 from enum import StrEnum
+from functools import partial
 from typing import Annotated, Any, assert_never
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
-from effective.api import Effect, claim_ledger, read_ledger
+from effective.api import Effect
 from effective.graph.view import Link
-from effective.handlers.base import content_digest
 from effective.keys import Index, Key, Subject, compose_key
 from effective.ops import LedgerRow
 
+from ..revisions import Revision, landed, latest, loaded
 from ..sla.contract import Cents, amount
 
 OBLIGATION = "obligation"
@@ -88,9 +89,7 @@ class IllegalTransition(ValueError):
         return f"{self.by} may not make {self.id} {self.transition} while {self.state}: {self.bar}"
 
 
-class Obligation(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class Obligation(Revision):
     id: str
     subject: str
     """The record whose condition discharges it, such as an invoice."""
@@ -115,12 +114,8 @@ class Obligation(BaseModel):
     by: str
     """Who made this revision."""
     note: str
-    detail: dict[str, str] = {}
+    detail: dict[str, str] = Field(default_factory=dict)
     """What this revision's note refers to, such as the payment it applied."""
-
-    @property
-    def digest(self) -> str:
-        return content_digest(self.model_dump(mode="json"))
 
     def _next(self, by: str, note: str, detail: dict[str, str], **changes: Any) -> Obligation:
         """The next revision, validated as the first is."""
@@ -297,34 +292,21 @@ class StaleObligation(BaseModel):
 
 def written(obligation: Obligation) -> Effect[Obligation | StaleObligation]:
     """Claim `obligation`'s revision on the ledger: it lands, or another transition holds it."""
-    held = yield from claim_ledger(_row(obligation))
-    if held.get("digest") == obligation.digest:
-        return obligation
-    return StaleObligation(tried=obligation, held=_loaded(held))
-
-
-def _loaded(row: Mapping[str, Any]) -> Obligation:
-    fields = Obligation.model_fields
-    return Obligation.model_validate({k: v for k, v in row.items() if k in fields})
+    held = yield from landed(obligation, _row(obligation))
+    return obligation if held is obligation else StaleObligation(tried=obligation, held=held)
 
 
 def head(id: str) -> Effect[Obligation | None]:
     """The obligation's latest revision, read upward from the first."""
-    first = yield from read_ledger(revision_of(id, 0))
-    return None if first is None else (yield from current(_loaded(first)))
+    return (yield from latest(Obligation, partial(revision_of, id)))
 
 
 def current(obligation: Obligation) -> Effect[Obligation]:
-    """`obligation`'s latest revision, read upward from it to the first revision not yet written.
-    Each revision is claimed once and never changes, so the chain below a revision already held
-    needs no second read: against a ledger nobody is writing, this finds the revision `head` finds.
-    While another task appends, either walk returns the latest revision it saw."""
-    latest = obligation
-    while (
-        row := (yield from read_ledger(revision_of(latest.id, latest.revision + 1)))
-    ) is not None:
-        latest = _loaded(row)
-    return latest
+    """`obligation`'s latest revision, read upward from it: the chain below a revision already
+    held needs no second read."""
+    after = partial(revision_of, obligation.id)
+    moved: Obligation | None = yield from latest(Obligation, after, obligation.revision + 1)
+    return obligation if moved is None else moved
 
 
 def settled(obligation: Obligation) -> bool:
@@ -343,7 +325,7 @@ def chains(rows: Iterable[Mapping[str, Any]]) -> dict[str, list[Obligation]]:
     held: dict[str, list[Obligation]] = defaultdict(list)
     for row in rows:
         if row.get("kind") == OBLIGATION:
-            held[str(row["id"])].append(_loaded(row))
+            held[str(row["id"])].append(loaded(Obligation, row))
     return {id: sorted(revisions, key=lambda o: o.revision) for id, revisions in held.items()}
 
 

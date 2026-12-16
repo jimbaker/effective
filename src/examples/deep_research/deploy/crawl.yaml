@@ -1,0 +1,8 @@
+# A corpus for comparing policies (`policies.py`), over `local.yaml`:
+#
+#   RESEARCH_CONFIG=deploy/local.yaml:deploy/crawl.yaml
+#
+# Its searches, pages, readings, and judgments are kept apart from those of other runs, and a crawl
+# may send more searches than a run that stops once its cells settle.
+dir: .corpus
+searches: 60

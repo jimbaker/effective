@@ -70,7 +70,7 @@ def test_one_term_may_mix_roles():
     """The reason the declaration is per coordinate rather than per tag.
 
     Production's own case is `govern` (`src/effective/govern.py:239`), whose single term carries a
-    gate's name, a run identity and two indices, so no per-tag table can rule on it. This invents
+    gate's name, a run identity and two indices, so no per-tag table can judge it. This invents
     its own tag: a second shape under a production namespace is invisible to `--key-registry`, and
     writing that namespace's template here would be the same borrow one layer over, which
     `just key-check` reads as prose."""

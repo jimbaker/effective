@@ -1,7 +1,8 @@
 """Knowledge and a critic, two by two, as an instrument check on both engines: four runs, one per
 combination of snapshot (with the SLA rule or without) and critic (present or absent), each in a
 world and books of its own. The interaction is how much more the critic moves the outcome with the
-rule held than without.
+rule held than without. The outcome is the models' decision, scored against the contract's credit:
+the contract credits $12,000 in every arm, so the books tell no two arms apart.
 
 The worlds are scripted, so any interaction is what a script put there: these pins test the
 instrument, never complementarity.
@@ -12,27 +13,27 @@ instrument, never complementarity.
 | additive effects             | the rule and the critic each taking $6,000 off measures none  |
 | swapped labels flip the sign | labeling the snapshot without the rule treated flips the sign |
 | a missing outcome is refused | a dropped, doubled or stray outcome is refused, and named     |
-| read off the books           | an interaction reads 0 off completion, $18,000 off the books  |
+| read off the decision        | an interaction reads $18,000 there, and 0 off the books       |
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
 import pytest
-from _firm import briefed, manifest, resolved
+from _cash import admission, admitted, briefed, fresh
 
 from effective.cost import Usage
-from examples.agentfirm.ar import Round
 from examples.agentfirm.cases import SLA_CAP
 from examples.agentfirm.engage import CritiqueWire, Proposal
 from examples.agentfirm.factors import interaction
 from examples.agentfirm.knowledge import NO_RULES, WITH_SLA_RULE, Pinned
 from examples.agentfirm.manifest import Manifest
-from examples.agentfirm.score import scored
+from examples.agentfirm.score import decided, scored
 
-KNOWN, RULED = (
+KNOWN, DECIDED = (
     Pinned(height=0, digest=NO_RULES.digest),
     Pinned(height=1, digest=WITH_SLA_RULE.digest),
 )
@@ -42,8 +43,15 @@ type Credit = Callable[[bool], int]
 """What a model answers, by whether its brief holds the SLA rule."""
 
 
-def _world(proposes: Credit, critiques: Credit):
-    firm = briefed()
+@pytest.fixture
+def engine(backend):
+    """`backend`, with an obligation's supervisor registered as a task that does nothing."""
+    backend.register_body("collect", lambda params, ctx: None)
+    return backend
+
+
+def _world(engine, case, proposes: Credit, critiques: Credit):
+    world = briefed(engine, [case]).world
 
     def proposer(op: Any) -> Any:
         credit = proposes("POL-SLA-1" in str(op.messages))
@@ -54,51 +62,68 @@ def _world(proposes: Credit, critiques: Credit):
         critique = {"verdict": "revise", "credit": str(credit), "cites": ["MSA-BOB"]}
         return CritiqueWire.model_validate(critique | {"reason": "r"}), Usage()
 
-    firm.world.llm, firm.world.critic = proposer, critic
-    return firm
+    world.llm, world.critic = proposer, critic
+    return world
 
 
 WORLDS: dict[str, tuple[Credit, Credit]] = {
-    "null": (lambda ruled: 30000, lambda ruled: 12000),
-    "additive": (lambda ruled: 24000 if ruled else 30000, lambda ruled: 18000 if ruled else 24000),
-    "interacting": (lambda ruled: 30000, lambda ruled: 12000 if ruled else 30000),
+    "null": (lambda decided: 30000, lambda decided: 12000),
+    "additive": (
+        lambda decided: 24000 if decided else 30000,
+        lambda decided: 18000 if decided else 24000,
+    ),
+    "interacting": (lambda decided: 30000, lambda decided: 12000 if decided else 30000),
 }
 """Each world's proposer and critic, as the credit each answers with the rule in hand or not."""
 
 
-def _arms(backend, world: str) -> list[tuple[Manifest, Any, Decimal, bool]]:
-    """Each arm's manifest, its result, the outcome read off the books as dollars from the gold
-    credit, and the outcome read off whether its run completed."""
+@dataclass(frozen=True)
+class Arm:
+    """One combination's manifest, and its two scores as dollars from the right credit, negated:
+    the more, the better."""
+
+    manifest: Manifest
+    decision: Decimal
+    books: Decimal
+
+
+def _arms(engine, world: str) -> list[Arm]:
     books, arms = f"x-{uuid4().hex[:8]}", []
-    for pinned in (KNOWN, RULED):
+    for pinned in (KNOWN, DECIDED):
         for critic in (False, True):
-            firm = _world(*WORLDS[world])
-            arm = f"k{pinned.height}a{int(critic)}"
-            admission = manifest(pinned, Round(f"{books}-{arm}"), critic=critic, arm=arm)
-            run = resolved(backend, firm, admission, hypothetical=True)
-            error = scored(SLA_CAP, firm.world.erp).error
-            arms.append((admission, run, -error, run.snapshot.state == "completed"))
+            bob = fresh(SLA_CAP)
+            firm = _world(engine, bob, *WORLDS[world])
+
+            def admit(run, bob=bob, pinned=pinned, critic=critic) -> Manifest:
+                held = admission(bob, f"{books}-{pinned.height}", pinned, run, critic=critic)
+                return held.model_copy(update={"arm": f"k{pinned.height}a{int(critic)}"})
+
+            run = admitted(engine, firm, admit, hypothetical=True)
+            chosen = decided(bob, engine.hypothetical_payloads(run.run_id))
+            assert chosen is not None
+            manifest = Manifest.admitted(run.params)
+            arms.append(Arm(manifest, -chosen.error, -scored(bob, firm.erp).error))
     return arms
 
 
 @pytest.mark.parametrize("world", ["null", "additive"])
-def test_a_world_without_interaction_measures_none(backend, world):
-    arms = _arms(backend, world)
-    assert interaction([(admission, y) for admission, _, y, _ in arms], KNOWN, RULED) == 0
+def test_a_world_without_interaction_measures_none(engine, world):
+    arms = _arms(engine, world)
+    assert interaction([(arm.manifest, arm.decision) for arm in arms], KNOWN, DECIDED) == 0
 
 
-def test_an_interacting_world(backend):
-    arms = _arms(backend, "interacting")
-    books = [(admission, y) for admission, _, y, _ in arms]
-    completed = [(admission, Decimal(done)) for admission, _, _, done in arms]
-    assert interaction(books, KNOWN, RULED) == Decimal(18000)
-    assert interaction(books, RULED, KNOWN) == Decimal(-18000)
-    assert interaction(completed, KNOWN, RULED) == 0
+def test_an_interacting_world(engine):
+    arms = _arms(engine, "interacting")
+    decisions = [(arm.manifest, arm.decision) for arm in arms]
+    books = [(arm.manifest, arm.books) for arm in arms]
+    assert interaction(decisions, KNOWN, DECIDED) == Decimal(18000)
+    assert interaction(decisions, DECIDED, KNOWN) == Decimal(-18000)
+    assert interaction(books, KNOWN, DECIDED) == 0
     with pytest.raises(ValueError, match="no outcome"):
-        interaction(books[1:], KNOWN, RULED)
+        interaction(decisions[1:], KNOWN, DECIDED)
     with pytest.raises(ValueError, match="two outcomes"):
-        interaction([*books, books[0]], KNOWN, RULED)
+        interaction([*decisions, decisions[0]], KNOWN, DECIDED)
     stray = Pinned(height=2, digest="another-snapshot")
-    strays = [(admission.model_copy(update={"knowledge": stray}), y) for admission, y in books]
+    strays = [(admitted.model_copy(update={"knowledge": stray}), y) for admitted, y in decisions]
     with pytest.raises(ValueError, match="neither arm"):
-        interaction(books[2:] + strays[:2], KNOWN, RULED)
+        interaction(decisions[2:] + strays[:2], KNOWN, DECIDED)

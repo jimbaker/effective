@@ -29,12 +29,16 @@ EXTRA_OF: dict[str, str] = {
     "effective.coding.runners": "coding",
     "effective.coding.edits.structural": "coding",
     "effective.interpreters.jev": "judge",
+    "effective.config.gcp": "gcp",
+    "effective.config.aws": "aws",
 }
 """Each module that needs an extra, and the extra."""
 
 PACKAGES_OF: dict[str, tuple[str, ...]] = {
     "coding": ("ast_grep_py",),
     "judge": ("typesafe_sdk",),
+    "gcp": ("google", "google_crc32c"),
+    "aws": ("botocore",),
 }
 """The top-level packages each extra brings, which the subprocess census takes away."""
 

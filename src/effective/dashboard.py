@@ -1,11 +1,7 @@
-"""The local dashboard: see the parked fleet, see one run, answer its park.
-
-**One FastAPI app, one process, one SQLite engine.** A drain is `work_batch` *in a process that
-holds the task registry*: a page host without the registry would claim the answered task, burn an
-attempt per click, and fail the run permanently. `SqliteApp` holds the engine, the registry and
-the connection together, so `dashboard(engine)` takes exactly one argument and answering a park
-resumes it in the same breath. `SqliteApp._claim` also refuses to claim a name it did not
-register, so the engine closes the same hole; this app never opens a second drain path.
+"""The local dashboard: see the parked fleet, and see one run. It reads and answers nothing: an
+approval is decided with `effective approval approve` or on the operating pages
+(`effective.operating_api`), a budget request is answered with `effective budget grant`, and a
+plain event is delivered with `effective event send`.
 
 **Everything here is a composition of existing read functions**: `effective.parked`,
 `effective.checkpoints`, `effective.graph.view` and `effective.graph.layout`. The whole run view
@@ -17,15 +13,9 @@ is two lines:
 so a Shiny app, a card surface or an MCP-app resource reaches the same picture without going
 through anything here.
 
-Hosting it is the engine you already have, plus uvicorn. This module has no entry point, because
-the task registry belongs to the application that defines the workflows::
+This module has no entry point. A host gives it an engine and runs it::
 
-    engine = SqliteApp("engine.db")
-    engine.register_task("intake")(intake)          # your workflows
-    uvicorn.run(dashboard(engine))                  # one process: page + engine + registry
-
-Deliberately absent: any injected-drain or layout-engine seam, an Absurd/Postgres mode,
-JavaScript of any kind, auth, polling. A page load is the refresh.
+    uvicorn.run(dashboard(SqliteApp("engine.db")))
 
 **Route vocabulary: `/tasks/{task_id}`.** The path segment is a *task* id, what both readers are
 keyed by; `run_id` is an application convention living in `tasks.params`, with no column.
@@ -34,24 +24,19 @@ not have, and a pasted `run_id` would 404 with no explanation. The graph is stil
 `RunGraph.run_id` is filled with the task id here.
 """
 
-import json
 from pathlib import Path
 from string.templatelib import Template
-from urllib.parse import parse_qs
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from tdom import Markup, html
 
 from effective.checkpoints import keys, read_sqlite_conn
 from effective.engines.sqlite import SqliteApp, TaskSnapshot
 from effective.graph.layout import GRAPH_CSS, elkjs, prepare, to_svg
 from effective.graph.view import Collision, branch_path, from_keys, ledger_collisions
-from effective.keys import Segment
 from effective.parked import ParkedTask, pending_key, read_sqlite_parked_conn
-from effective.parked import answer as answer_park
 from effective.telemetry import MixedSessions, NotASpanFile, sidecar_measurements
 
 PAGE_CSS = """
@@ -73,23 +58,11 @@ code, .ev-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 .ev-alarm { background: #fdeaea; border-left: 3px solid #b3261e; padding: .7rem .9rem;
             margin: 1rem 0; }
 .ev-alarm-list { margin: -.6rem 0 1rem; padding-left: 2.2rem; }
-form { margin: 1rem 0; }
-textarea { width: 100%; min-height: 4.5rem; font-family: ui-monospace, monospace; font-size: .9em;
-           padding: .5rem; border: 1px solid #b9c4c4; border-radius: 4px; }
-button { margin-top: .6rem; padding: .45rem 1.1rem; font-size: .95rem; cursor: pointer; }
 figure { margin: 1rem 0; overflow-x: auto; }
 """
 """Page chrome only. The graph's own styling is `GRAPH_CSS`, which the fragment expects the host
 page to carry — the contract `effective.graph.layout.svg` states, honoured here rather than
 re-implemented."""
-
-DEFAULT_PAYLOAD = "{}"
-"""What the answer form is pre-filled with. Answer payloads are free-form JSON: the await's own
-`schema` type is not surfaced, so the form is not derived from it."""
-
-DASHBOARD = Segment("dashboard")
-"""Who an answer from this page is recorded as ruling: the page names no principal."""
-
 
 # ── the two pages, as pure functions of what the readers returned ────────────
 
@@ -204,7 +177,7 @@ def run_page(
     svg: str | None,
     collisions: tuple[Collision, ...] = (),
 ) -> str:
-    """One run: its graph, and — when it is parked — the form that answers the park.
+    """One run: its graph, and what it waits on when it is parked.
 
     `svg` is `None` when no layout engine is reachable. The page then says which command builds
     it, because "the graph is missing" with no culprit named is the kind of dead end the DX
@@ -221,14 +194,10 @@ def run_page(
           on anything, so there is nothing to answer.</p>"""
     else:
         action = t"""{_gather_caveat(park)}
-        <h2>Answer the park</h2>
-        <p>Waiting on <code>{park.wake_event}</code> — emitted verbatim, exactly as the run
-          registered it.</p>
-        <form method="post" action="/tasks/{park.task_id}/answer">
-          <label for="payload">Payload (JSON)</label>
-          <textarea id="payload" name="payload">{DEFAULT_PAYLOAD}</textarea>
-          <button type="submit">Emit and drain</button>
-        </form>"""
+        <h2>What it waits on</h2>
+        <p><code>{park.wake_event}</code></p>
+        <p>Decide an approval with <code>effective approval approve</code>; answer any other wait
+          with <code>effective event send</code>.</p>"""
     return _page(
         f"Run {task_id}",
         t"""<p><a href="/">&larr; parked runs</a></p>
@@ -249,13 +218,11 @@ def _parked(engine: SqliteApp) -> tuple[ParkedTask, ...]:
     """Every parked run, read under the engine's write lock.
 
     **The lock is the point.** These readers take a raw `sqlite3.Connection`, so unlike the
-    engine's own methods they have no way to reach `write_lock` themselves — and both GET routes
-    below are plain `def`, which means FastAPI runs them on the threadpool, concurrently with
-    `POST /answer` draining through `run_in_threadpool`. Two threadpool threads, one connection.
-    Measured at exactly that seam: 149 reader errors over 600 page-loads against a 400-task drain
-    (`InterfaceError`, short row unpacks, a `None` where a name belongs). The drain itself was
-    unharmed and every task completed, so the damage is a 500 on a page load rather than
-    corrupted durable state — which is why this is a bug in the dashboard and not in the engine.
+    engine's own methods they have no way to reach `write_lock` themselves, and both routes below
+    are plain `def`, which means FastAPI runs them on the threadpool, concurrently with each other
+    and with whatever else the host does with the engine. Two threads, one connection: against a
+    400-task drain, 600 page loads met 149 reader errors (`InterfaceError`, short row unpacks, a
+    `None` where a name belongs). The drain was unharmed, so the damage is a 500 on a page load.
 
     A second READ-ONLY connection would be the better answer, and it is what `enable_wal` says
     WAL was turned on to make viable — but it needs a path to reopen, and this module is handed
@@ -267,7 +234,7 @@ def _parked(engine: SqliteApp) -> tuple[ParkedTask, ...]:
     `threading.Lock`, so re-entering it deadlocks.
     """
     with engine.write_lock:
-        return read_sqlite_parked_conn(engine.conn, clock=engine.clock)
+        return read_sqlite_parked_conn(engine.conn, clock=engine.clock, queue=engine.queue)
 
 
 def _park_of(engine: SqliteApp, task_id: UUID) -> ParkedTask | None:
@@ -275,14 +242,9 @@ def _park_of(engine: SqliteApp, task_id: UUID) -> ParkedTask | None:
 
 
 def dashboard(engine: SqliteApp, spans: Path | None = None) -> FastAPI:
-    """The app, over one already-constructed `SqliteApp`: engine, registry and connection.
-
-    There is no drain parameter: the only correct drain is this engine's own `work_batch`, so a
-    parameter for it would be a hook with exactly one legal argument. `spans` is a different
-    shape. Telemetry is the THIRD bookkeeper and lives somewhere else: spans are high-volume and
-    disposable, and their store is open (a JSONL sidecar, Postgres, or a collector; the join is
-    a key either way). The engine cannot know which, because nothing writes spans into it, so
-    the caller supplies the path.
+    """The app, over one already-constructed `SqliteApp`, which it only reads. Spans are kept
+    somewhere else (a JSONL sidecar, Postgres, or a collector), and nothing writes them into the
+    engine, so the caller names their file in `spans`.
 
     With `spans=None` every node renders unmeasured. Pass the span file `otlp_jsonl_sink` wrote
     and the run view gains a cost and a duration per node, read at request time, so a growing
@@ -345,45 +307,7 @@ def dashboard(engine: SqliteApp, spans: Path | None = None) -> FastAPI:
         svg = to_svg(graph, elkjs.layout(graph)) if elkjs.available() else None
         return run_page(task_id, snapshot, park, svg, collisions)
 
-    @app.post("/tasks/{task_id}/answer")
-    async def answer(task_id: UUID, request: Request) -> RedirectResponse:
-        if (park := _park_of(engine, task_id)) is None:
-            raise HTTPException(404, f"task {task_id!r} is not parked on an event")
-        # `parse_qs` rather than FastAPI's `Form(...)`: that one requires `python-multipart`,
-        # which reaches this venv only as a transitive of `shiny` and is not a declared runtime
-        # dependency here. A form body is `application/x-www-form-urlencoded` and the stdlib
-        # parses it — no dependency question to answer.
-        fields = parse_qs((await request.body()).decode())
-        raw = (fields.get("payload") or ["{}"])[0]
-        try:
-            payload = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise HTTPException(400, f"payload is not JSON ({exc}): {raw!r}") from exc
-
-        # Emit on the RAW registration the reader returned — never on a reconstructed name;
-        # then drain, in this process, which holds the registry. Without the drain the click has
-        # no visible consequence: emitting an event does not resume a run.
-        #
-        # **Off the event-loop thread**, for correctness. A workflow is
-        # colorless and the sync/async color lives in the HANDLER: `DurableHandler` runs a
-        # concurrent `gather` through `asyncio.run` (`handlers/durable.py`), which is illegal on a
-        # thread that already has a running loop. Draining directly inside this `async def` fails
-        # every gather-bearing run with "asyncio.run() cannot be called from a running event
-        # loop", silently to the caller, because `work_batch` catches it
-        # and retries the task to death. The two GET routes are plain `def`, so FastAPI already
-        # runs them in the threadpool; this is the same placement, spelled explicitly.
-        def resume() -> None:
-            # `answer(engine, park, …)` rather than `engine.emit_event(task_id, park.wake_event,
-            # …)`: this route already HOLDS the `ParkedTask` the reader returned, so the verb that
-            # takes one is the one to call. It also stops this line from spelling the addressed
-            # engine's 3-argument signature, which the delivery-parity change removes.
-            answer_park(engine, park, payload, by=DASHBOARD)
-            engine.run_until_result(task_id)
-
-        await run_in_threadpool(resume)
-        return RedirectResponse(f"/tasks/{task_id}", status_code=303)
-
     return app
 
 
-__all__ = ["DEFAULT_PAYLOAD", "PAGE_CSS", "dashboard", "fleet_page", "run_page"]
+__all__ = ["PAGE_CSS", "dashboard", "fleet_page", "run_page"]

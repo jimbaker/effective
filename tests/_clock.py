@@ -23,37 +23,26 @@ from typing import Any
 
 import pytest
 
+from effective import testing
 from effective.engines.absurd import AbsurdEngine
 from effective.handlers import base
 
 
-class HeldClock:
+class HeldClock(testing.HeldClock):
+    """`effective.testing.HeldClock`, which also holds the clocks a race and Absurd read."""
+
     def __init__(self, at: dt.datetime) -> None:
-        self._at = at
+        super().__init__(at)
         self._sessions: list[Any] = []
-        self._lock = threading.Lock()
         self._bounded: list[tuple[float, asyncio.AbstractEventLoop, asyncio.Future[None]]] = []
         self._waiting = threading.Condition(self._lock)
         self._read = threading.local()
 
-    @property
-    def at(self) -> dt.datetime:
-        with self._lock:
-            return self._at
-
     def __call__(self) -> float:
         """The instant now, which this thread's next bounded wait counts its timeout from: a race
         reads the clock, then waits `deadline - read` seconds."""
-        self._read.at = now = self.at.timestamp()
+        self._read.at = now = super().__call__()
         return now
-
-    def advance(self, by: dt.timedelta) -> None:
-        with self._lock:
-            self._move(self._at + by)
-
-    def advance_to(self, at: dt.datetime) -> None:
-        with self._lock:
-            self._move(at)
 
     def on_races(self, monkeypatch: pytest.MonkeyPatch) -> HeldClock:
         """Hold a race's clock and its wake: the deadline is read on this clock, and a wait
@@ -145,8 +134,7 @@ class HeldClock:
                     session.execute("SELECT set_config('absurd.fake_now', '', false)")
 
     def _move(self, at: dt.datetime) -> None:
-        assert at >= self._at, f"a held clock moves forward: {at} is before {self._at}"
-        self._at = at
+        super()._move(at)
         for session in self._sessions:
             self._set(session)
         for until, loop, reached in self._bounded:

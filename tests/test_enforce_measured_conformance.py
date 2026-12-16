@@ -25,17 +25,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _authority import ruled
+from _authority import decided
 
 from effective.budget import Grant, MeasuredBudget, budget_grant_name
 from effective.cost import NEWEST_FORMAT, RecordedFormat, Usage, admitted
+from effective.decision import dump_decision
 from effective.domain import AskLLM, DomainOp
 from effective.fork import Cleared, Exceeded, Parked, enforce_measured, trip_at
 from effective.govern import BudgetRefused
 from effective.handlers.durable import DurableHandler
 from effective.keys import Key
 from effective.ops import RecordedValueRejected, Step
-from effective.ruling import dump_ruling
 
 UNIT = 2**-10  # one of the model's units, in dollars
 RUN = "run-c"
@@ -132,9 +132,9 @@ class _GrantCtx:
     def await_event(self, name: Key) -> Any:
         # `.stored()`: `_delivered` doubles for the ENGINE's event store, which is keyed by the
         # wire name, the same text `SdkCtx.await_event` hands the SDK. A grant is stored as the
-        # ruling that delivered it.
+        # decision that delivered it.
         if (wire := name.stored()) in self._delivered:
-            return dump_ruling(ruled(self._delivered[wire]))
+            return dump_decision(decided(self._delivered[wire]))
         raise _Park(wire)
 
     def step(self, name: Key, thunk: Any) -> Any:  # unused by _enforce_measured

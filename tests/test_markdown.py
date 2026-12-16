@@ -2,7 +2,7 @@
 
 import pytest
 
-from effective.markdown import Markdown, markdown, table
+from effective.markdown import Markdown, markdown, plain, table
 
 
 @pytest.mark.parametrize(
@@ -131,3 +131,26 @@ def test_a_code_hole_renders_its_value_verbatim_in_a_code_span(value, rendered):
 def test_a_code_hole_in_a_cell_escapes_only_its_pipe():
     path = "a_b|c"
     assert table(["c"], [[t"{path:code}"]]).splitlines()[2] == "| `a_b\\|c` |"
+
+
+def test_plain_text_formats_each_hole_and_escapes_nothing():
+    invoice, cents = "INV_BOB|*1*", 1200000
+    assert plain(t"a credit of ${cents / 100:,.2f} on {invoice} {t'to {"acct:bob"!r}'}") == (
+        "a credit of $12,000.00 on INV_BOB|*1* to 'acct:bob'"
+    )
+
+
+@pytest.mark.parametrize(
+    "value", ["AT&T &copy; &#169;", "a | b", "*x* <y> [z](w)"], ids=["entities", "pipe", "markup"]
+)
+def test_a_hole_drawn_on_a_terminal_reads_as_given(value):
+    """Rich draws markdown, so a hole's text reads as given only if nothing in it is markup: an
+    entity included, which a renderer would otherwise resolve."""
+    from io import StringIO
+
+    from rich.console import Console
+    from rich.markdown import Markdown as Drawn
+
+    out = StringIO()
+    Console(file=out, width=200, color_system=None).print(Drawn(markdown(t"{value}")))
+    assert out.getvalue().strip() == value

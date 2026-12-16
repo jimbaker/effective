@@ -59,7 +59,7 @@ GATES: tuple[Gate, ...] = (
             "deps",
             "ledger-reads",
             "sql-templates",
-            "ruling-mint",
+            "decision-mint",
             "totality",
             "ordered-arms",
             "totality-escapes",

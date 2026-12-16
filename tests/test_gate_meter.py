@@ -8,7 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from _authority import ruled
+from _authority import decided
 from _steps import placed_step
 
 from effective.api import Effect, ask_llm, call_tool, gather, race
@@ -102,7 +102,7 @@ def test_a_grant_resumes_on_the_spend_the_replay_derives(backend, grants):
         assert backend.checkpoint_keys(task) == ["governed", asked("a"), asked("b")]
         (parked,) = backend.parked(task)
         names.append(parked.wake_event)
-        backend.emit_event(task, Key.parse(parked.wake_event), ruled(granted(dollars)))
+        backend.emit_event(task, Key.parse(parked.wake_event), decided(granted(dollars)))
         snap = backend.run_until_result(task)
     assert snap.state == "completed", snap
     assert backend.checkpoint_keys(task) == ["governed", *(asked(name) for name in "abc")]
@@ -189,7 +189,7 @@ def test_a_share_counts_a_grant_made_before_its_gather(backend):
 
     task, snap = handler_budget(backend, program, 1.5, "park", max_attempts=5)
     (parked,) = backend.parked(task)
-    backend.emit_event(task, Key.parse(parked.wake_event), ruled(granted(3.0)))
+    backend.emit_event(task, Key.parse(parked.wake_event), decided(granted(3.0)))
     snap = backend.run_until_result(task)
     assert snap.state == "completed", snap
     assert snap.result == [1, 1]

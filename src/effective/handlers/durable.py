@@ -71,6 +71,8 @@ from effective.choice import (
 from effective.config.combinator import Config
 from effective.cost import Feature, MeteredDomain, RecordedFormat, Usage, has, marked
 from effective.counterfactual import ForkedDeadline, ForkedPrefixAwait, ForkedSleep
+from effective.decision import load_answer
+from effective.digest import as_stored
 from effective.domain import (
     SPAWN_TOOL,
     AsksModel,
@@ -215,8 +217,16 @@ from effective.ops import (
     refuse_respawn_under_a_rename,
     settled_wait,
 )
-from effective.permission import Governance, RecordedGovernance, Refused, RootScope, conjoined
-from effective.ruling import load_answer
+from effective.permission import (
+    UNPINNED,
+    Governance,
+    RecordedGovernance,
+    Refused,
+    RootScope,
+    Unpinned,
+    conjoined,
+    registered_over,
+)
 from effective.steering import SteeringCtx
 from effective.telemetry import Sink, event
 from effective.viewing import ViewingCtx
@@ -338,8 +348,9 @@ def wake_race_on_event(gather_index: int, branch_index: int, event: Key) -> Key:
     """The `repark` step name for a wake race whose lowest raced branch waits on an EVENT.
 
     The condition is a `Key`, so it extends the sequence as its own term rather than being
-    flattened into a coordinate — an await name may itself be structured (`approve;r1`), and a
-    structured value spliced into a coordinate is the flattening this grammar exists to refuse.
+    flattened into a coordinate — an await name may itself be structured
+    (`govern:g,r1;step;tool:x`), and a structured value spliced into a coordinate is the
+    flattening this grammar exists to refuse.
 
     Carrying the condition is the point: `_join` re-arms only at top level, so a branch's NEXT
     await can race the same gather again, and a name that omitted the condition would find the
@@ -1274,14 +1285,16 @@ def _adapter(schema: type) -> TypeAdapter:
 
 
 def _dump(value: Any) -> Any:
-    """Schema-agnostic: produce JSON-able data for the checkpoint store. Only a `Cancelled` is
-    stored in the shape reserved for a cancel."""
+    """Schema-agnostic: produce JSON-able data for the checkpoint store, each number and each
+    object's members as the store reads them back, so the run that records a value and the run
+    that replays it see one value. Only a `Cancelled` is stored in the shape reserved for a
+    cancel."""
     if isinstance(value, Cancelled):
         return dump_cancelled(value)
     dumped = to_jsonable_python(value)
     if load_cancelled(dumped) is not None:
         raise ReservedShape(type(value).__name__)
-    return dumped
+    return as_stored(dumped)
 
 
 def _load(schema: type, raw: Any) -> Any:
@@ -1298,8 +1311,8 @@ def _load(schema: type, raw: Any) -> Any:
 
 
 def _load_answer(name: Key, schema: type, raw: Any) -> Any:
-    """An event's payload as its await receives it, checked against `schema`: a ruling delivers
-    its answer, or the whole ruling to a schema that asks for one, and an authority park answered
+    """An event's payload as its await receives it, checked against `schema`: a decision delivers
+    its answer, or the whole decision to a schema that asks for one, and an authority park answered
     by anything else ends the run."""
     return load_answer(name, schema, raw, _load)
 
@@ -1400,20 +1413,30 @@ def refuse_an_unrooted_task(spawned: Mapping[str, Any]) -> None:
     _root_of(spawned, Feature.from_params(spawned))
 
 
-def _governance_of(spawned: Mapping[str, Any], built: Governance | None) -> Governance | None:
-    """The gate a new run is admitted under: the one its spawner pinned in the params the store
-    holds, else its registration's, `built`.
+def _pinned(governance: Governance | None) -> dict[str, Any] | None:
+    """`governance` as a spawn pins it."""
+    return None if governance is None else governance.model_dump(mode="json")
+
+
+def _governance_of(
+    spawned: Mapping[str, Any], built: Governance | Unpinned | None
+) -> Governance | None:
+    """The gate a new run is admitted under: the one its spawn pinned in the params the store
+    holds, `None` included; for a run spawned unpinned, the one its body built, `built`, else the
+    one its worker's registration declares, resolved only then.
 
     | the run                    | governed by                                                |
     |----------------------------|------------------------------------------------------------|
     | one that recorded its gate | its record (`governed`); a fork reads its base's           |
-    | a new run                  | this                                                       |
+    | a new run                  | its spawn's pin (`permission.pinned_at_spawn`), else this  |
     | a gather or race branch    | its parent's record (`DurableHandler._child`)              |
     | a respawn's successor      | its predecessor's record, pinned as a spawn pins it        |
     """
-    match spawned.get(GOVERNANCE_PARAM):
+    if GOVERNANCE_PARAM not in spawned:
+        return registered_over(spawned) if built is UNPINNED else built
+    match spawned[GOVERNANCE_PARAM]:
         case None:
-            return built
+            return None
         case pinned:
             return Governance.model_validate(pinned)
 
@@ -1457,7 +1480,7 @@ class DurableHandler:
         stop: Stop = NO_RACE,
         sink: Sink | None = None,
         share: Share = WHOLE,
-        governance: Governance | None = None,
+        governance: Governance | Unpinned | None = UNPINNED,
         gate_run: str | None = None,
         requires: Mapping[str, str] = MappingProxyType({}),
     ) -> None:
@@ -1480,9 +1503,9 @@ class DurableHandler:
         # the grant name is scope-free.
         #
         # **The discriminator, because this is NOT "authority names skip scopes":** an
-        # `approve:{…}:{op_key}` or `govern:{…}:{op_key}` park names an OP OCCURRENCE, and the
+        # `govern:{…};{op_key}` park names an OP OCCURRENCE, and the
         # frame is what keeps one emission from approving a sibling branch (pinned by the
-        # conformance suite's `gather:0:0:{approve}`). Those stay frame-qualified. A name carrying
+        # conformance suite's `gather:0,0;govern:…`). Those stay frame-qualified. A name carrying
         # no op key addresses the run and takes no frames. Ask which one a new authority park is
         # before choosing a ctx for it.
         #
@@ -1608,9 +1631,9 @@ class DurableHandler:
 
         The gate is the handler's own and runs here, after every op layer and once the op is
         placed, so it decides on the op the handler runs, under that op's own placement: an op a
-        layer injects is asked under its own name, and one a layer forwards again under the name
-        it was first asked under. What the gate yields (its ask, its await, its ruling's row)
-        goes to `_handle` directly, read by no layer."""
+        layer injects is asked under its own name, and one a layer forwards again under the name it
+        was first asked under. What the gate yields (its request, its await, and its decision's
+        row) goes to `_handle` directly, read by no layer."""
         if self._run_gate is None:
             return self._handle(op)
         with placement_scope(self._slot(op)):
@@ -1640,8 +1663,8 @@ class DurableHandler:
         return conjoined(self._root_scope, self._own())
 
     def _gate_layer(self) -> OpLayer[Any] | None:
-        """The gate the run's ops pass: its own and its root's policies, writing its asks under
-        its record's run."""
+        """The gate the run's ops pass: its own and its root's policies, writing its requests
+        under its record's run."""
         match self._conjoined(), self._governance:
             case None, _:
                 return None
@@ -1651,7 +1674,7 @@ class DurableHandler:
                 return fused.layer(gate_run)
 
     def _gate_run_named(self) -> str:
-        """The run a gate's asks are written under: the one given, else this task's."""
+        """The run a gate's requests are written under: the one given, else this task's."""
         return self._gate_run or str(self.ctx.task_id)
 
     @property
@@ -1756,11 +1779,11 @@ class DurableHandler:
         should be ONE row (cross-generation idempotency is the feature); this row's subject is
         the boundary itself, so its subject is exactly `(run, generation)`.
 
-        **The chain's result is not on the spawner** (measured): the spawner completes with
-        `next_generation`, and the chain's real value lands in the last task's result row, which
-        no external handle holds. Follow a chain by its `workflow_run_id` in the ledger rather
-        than by the task id you spawned; a chain-done event is the planned repair for the
-        operator surface."""
+        **The chain's result is not on the first task** (measured): that task completes with
+        `next_generation`, and the chain's value lands in the last task's result row. A parent
+        that spawned the chain hears it through the done event each generation passes on, which
+        the last one answers; an operator follows the chain by its `workflow_run_id` in the
+        ledger."""
         # `gen:` is `effective.improve`'s tag at another arity; one tag, one shape.
         # BEFORE the spawn — the whole point of the ordering. See the refusal's docstring for
         # the other half (a branch's `_ChainContinues` would make its barrier abandon the round).
@@ -1783,7 +1806,7 @@ class DurableHandler:
                 {
                     **authored,
                     **answers,
-                    **self._pin(),
+                    GOVERNANCE_PARAM: _pinned(self._own()),
                     GENERATION_PARAM: op.generation,
                     CARRY_PARAM: op.state,
                     # The substrate's own carry, added HERE rather than by the combinator: an
@@ -1793,7 +1816,7 @@ class DurableHandler:
             )
         )
         # The PARENT's queue: a chain working off a non-default queue continues there. Read
-        # privately, and defaulted for engines that have no queues (SQLite).
+        # privately, as Absurd's SDK and the SQLite ctx both keep it as `_queue_name`.
         queue = getattr(self.ctx, "_queue_name", "default")
 
         def enqueue() -> Any:
@@ -2323,7 +2346,7 @@ class DurableHandler:
                 case Parked(name=name):
                     # `_root_ctx`, not `self.ctx`: a measured grant is a RUN-level question, so
                     # its park takes no scope frames — see `_root_ctx` for the discriminator and
-                    # why an `approve:` park is the opposite case.
+                    # why a `govern:` park is the opposite case.
                     grants[name] = _load_answer(name, Grant, self._await_absolute(name))
                 case unreachable:
                     assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
@@ -2568,6 +2591,7 @@ class DurableHandler:
             sink=self._sink,
             budget=self._budget if self._shares else None,
             share=self.share().split(n),
+            governance=None,
         )
         child._grants, child._trips = self._grants, self._trips
         child._governance, child._run_gate = self._governance, self._run_gate
@@ -3030,7 +3054,7 @@ class DurableHandler:
             return _dump(row)
         fence = getattr(self.ctx, "ledger_fence", None)
         held = self.ledger.append(row, writer=writer, fence=fence)
-        return _dump(row) if held is None else dict(held)
+        return _dump(row) if held is None else as_stored(dict(held))
 
     def _read_ledger(self, event_id: Key) -> dict[str, Any] | None:
         """The payload on record under `event_id`, refused without a ledger writer: the rows a
@@ -3038,7 +3062,7 @@ class DurableHandler:
         if self.ledger is None:
             raise UnreadLedger(f"no ledger is held to read {event_id.display()!r}")
         held = self.ledger.read(event_id)
-        return None if held is None else dict(held)
+        return None if held is None else as_stored(dict(held))
 
     def _writer(self, placement: Key) -> Writer | None:
         """WHO is writing: the task, and the op's slot inside it (`_slot`), which for an op a

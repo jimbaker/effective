@@ -17,7 +17,7 @@ Differences from SQLite (each verified against `absurd."*_default"`):
   - park name: the current run's `wake_event` (`r_{queue}`, via `t_{queue}.last_attempt_run`).
 """
 
-from itertools import pairwise
+from itertools import groupby, pairwise
 from typing import Any
 from uuid import UUID
 
@@ -32,11 +32,11 @@ from effective.checkpoints import (
     is_step_checkpoint,
 )
 from effective.cost import refuse_an_unread_format
-from effective.engines.absurd import read_absurd_params
+from effective.decision import answer_of
+from effective.engines.absurd import queue_table, read_absurd_params
 from effective.fork import Bridged
 from effective.keys import FramePosition, Key
 from effective.parked import read_absurd_parked
-from effective.ruling import answer_of
 
 # Queries use PEP 750 t-strings (psycopg ≥ 3.3): `{table:i}` is a safely-quoted identifier,
 # `{value}` a bound parameter — the whole query structure stays inline (no split format()+params).
@@ -185,6 +185,27 @@ def read_absurd_task(
     _refuse_ambiguous_order(kept, task_id, c_tbl, "a fork seed cut between them")
     # `Key.parse` — the Absurd read boundary, the twin of `read_sqlite_conn`'s.
     return tuple(Checkpoint(Key.parse(name), state) for name, state, _ in kept)
+
+
+def read_absurd_keys(
+    conn: psycopg.Connection[Any], *, queue: str = "default"
+) -> dict[UUID, tuple[Key, ...]]:
+    """The keys of every task's committed checkpoints, by task, each task's in the order
+    `read_absurd_task` gives them and refused on the same tie, from one query that reads no
+    state."""
+    c_tbl, r_tbl = queue_table("c", queue), queue_table("r", queue)
+    rows = conn.execute(
+        t"SELECT c.task_id, c.checkpoint_name, coalesce(r.attempt, 0), c.updated_at "
+        t"FROM absurd.{c_tbl:i} c LEFT JOIN absurd.{r_tbl:i} r ON r.run_id = c.owner_run_id "
+        t"WHERE c.status = 'committed' "
+        t"ORDER BY c.task_id, coalesce(r.attempt, 0), c.updated_at, c.checkpoint_name"
+    ).fetchall()
+    found: dict[UUID, tuple[Key, ...]] = {}
+    for task_id, held in groupby(rows, key=lambda row: row[0]):
+        named = [(name, None, (attempt, at)) for _task, name, attempt, at in held]
+        _refuse_ambiguous_order(named, task_id, c_tbl, "the order of its ops")
+        found[task_id] = tuple(Key.parse(name) for name, _state, _at in named)
+    return found
 
 
 def end_attempts_at_this_run(

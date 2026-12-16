@@ -120,7 +120,7 @@ def recurse[C, T](
     namespaces every branch structurally on top of that, so a leaf's key is
     ``gather:{g},{i};rec:{i};…`` — two frames, neither of them authored.
 
-    A ``leaf``/``combine`` may park durably (a ``human`` cascade tier, an
+    A ``leaf``/``combine`` may park durably (a gate's approval, an
     in-branch ``await_event``): the await-in-gather park parks the whole task on
     the branch's fully-qualified event. Emitters must use that qualified name, composed with
     ``effective.api.qualified_event_name``, and the run-id-in-the-name rule still
@@ -232,17 +232,13 @@ def _generation() -> int:
     "two answerers, one park" is the design: they compose the same name by calling the same
     function, and a coordinate only one of them applied would put them back into disagreement.
 
-    The rule generalized past `descend` when `govern:` and `approve:` grew the same coordinate, so
-    the body moved to `ops.current_generation()` and this name is the local spelling of it. Two
-    answerers was already the reason not to inline the read; four is the reason it left this
-    module."""
+    The rule generalized past `descend` when `govern:` grew the same coordinate, so the body
+    lives in `ops.current_generation()` and this name is the local spelling of it."""
     return current_generation()
 
 
 def human_grant(run_id: str, schema: type[Grant] = Grant) -> GrantTier:
-    """A grant tier that parks for a human and returns their ``Grant`` — the
-    ``cascade([human])`` answerer for a budget park, the ``Grant``-typed analog of
-    the permission ``human`` tier (``effective.permission.human``).
+    """A grant tier that parks for a human and returns their ``Grant``.
 
     Parks on ``depth_grant_name(run_id, depth)`` — the *same* name ``descend``'s built-in arm
     composes, which is the point: two answerers, one park. Any enclosing scope or gather branch
@@ -339,7 +335,7 @@ def descend[C, T](
     descent's own scope, NOT inside the level's, so its name does not move as the drill deepens.
 
     On the durable engine event names are GLOBAL, which is what ``run_id`` is for — the same
-    rule as ``human()`` approval events. Every enclosing frame (a ``recurse`` leaf's gather
+    rule as a gate's ``run_id``. Every enclosing frame (a ``recurse`` leaf's gather
     branch, any surrounding ``scoped``) prefixes the name handler-side and is invisible at this
     call site; an emitter composes the qualified form with
     ``effective.api.qualified_event_name``. Without ``run_id`` (or after a 0-level grant) the

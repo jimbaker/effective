@@ -15,7 +15,7 @@ commits to no interpretation of what it yields.
 This note is written to be sufficient for a clean-room reimplementation. It gives the op
 alphabet, the small-step operational semantics the handlers must refine, the identity grammar that
 makes the semantics' side conditions hold, the combinator algebra layered over it, the data-axis
-processor, and the formal estate that checks the whole.
+processor, and the formal models and proofs that check the whole.
 
 **Reading order for a reimplementer:** §2 (ops) → §3 (opsem) → §5 (keys) → §4 (generators) → §6
 (combinators) → §7 (channels) → §9 (formal). §6.6 and §7 are independent of each other.
@@ -745,13 +745,11 @@ available at both. Op-seam retry re-forwards the op at its placement, so the dur
 checkpoint a retried success where its first try would have been; `retry_domain` is its domain
 twin, whose tries are one op to the trace and the ledger.
 
-**`govern` is built, conformance-tested and unadopted**, and a reimplementer should know that
-before copying it. Its *types* are used throughout (`permission.py` and `budget.py` both import
-`Ask`, `GateState`, `Policy`, `park`, `refuse`), but the constructor has one caller in `src/`,
-and production routes through `permission.cascade`. Adoption is a DX question rather
-than a capability one: `cascade` does not carry `govern`'s legibility, and the name is the
-deliverable. What follows is therefore a design that holds, exercised by conformance rather than
-by load.
+**`govern` is reached through one caller**, and a reimplementer should know that before copying
+it. Its *types* are used throughout (`permission.py` imports
+`ApprovalRequest`, `GateState`, `Policy`, `park`, and `refuse`), and the constructor's one caller in `src/` is
+`permission.py`, which builds the layer a run's pinned governance asks for, and which the durable
+handler installs.
 
 **It composes policies as peers, not as a cascade.** Every policy answers the same question about
 one op, and the answers fold:
@@ -760,7 +758,7 @@ $$
 \mathsf{combine}(\vec{v}) =
 \begin{cases}
 \mathsf{Refuse}(\textstyle\bigcup \mathsf{refusals}) & \exists v_i = \mathsf{Refuse} \\
-\mathsf{Park}(\textstyle\bigcup \mathsf{asks}) & \text{else if } \exists v_i = \mathsf{Park} \\
+\mathsf{Park}(\textstyle\bigcup \mathsf{requests}) & \text{else if } \exists v_i = \mathsf{Park} \\
 \mathsf{Proceed} & \text{otherwise}
 \end{cases}
 $$
@@ -1088,7 +1086,7 @@ proof is what turns an intractable check into a button.** Two honest caveats: it
 economics (state explosion is exponential, so the reduction makes the bulk work possible at all),
 and it is a partition, so Lean hands Quint a precondition that shrinks an *independent* search.
 
-### 9.2 The Lean estate
+### 9.2 The Lean proofs
 
 | file | theorems | what they discharge |
 |---|---|---|
@@ -1142,13 +1140,13 @@ Two patterns recur and are worth stealing:
   pass (against the stale file). The drift is silent, and a reimplementation should gate the
   emitted artifact against its source.
 
-### 9.3 The Quint estate
+### 9.3 The Quint models
 
 | model | what it owns |
 |---|---|
 | `gather.qnt` | a gather round and its barrier: each effect once across parks, refusals and retries, the join whole, refusals whole, the wake race free, `noDeadlock`, and fairness-conditional liveness, each with a tooth from a design the code rejects |
 | `budget_confluence.qnt` | a measured budget under gather: each branch held to its share of what the run had left, and the run's next call gated by every dollar the round spent, each with a tooth from a design the code rejects, its schedules replayed on both engines |
-| `govern_park.qnt` | a gate's park, its rulings read back by name on replay: each grant counted at most once, an approval settling its own op, a denial standing and no ruling stranded, each with a tooth from a design the code rejects, and the gate settling under fairness, with its non-vacuity checked |
+| `govern_park.qnt` | a gate's park, its decisions read back by name on replay: each grant counted at most once, an approval settling its own op, a rejection standing, no decision stranded, and an op run only on decisions made for its effect, each with a tooth from a design the code rejects, and the gate settling under fairness, with its non-vacuity checked |
 
 Three kinds of entry are registered and all are enforced: checks that must pass, non-vacuity
 guards that must *fail*, and **teeth**, which flip a toggle and must fail. A tooth is what stops a
@@ -1213,7 +1211,7 @@ leave residual state a later op reads, so the same enabled $c$ answers 1 under $
 The condition is equivalence of the
 residual state under every continuation.
 
-Nothing supplies such a relation. The estate offers a global conservation law instead,
+Nothing supplies such a relation. The Lean proofs offer a global conservation law instead,
 `step_preserves_finalFrom` (`Budget.lean:129-172`), so there is no local-confluence or commutation
 lemma anywhere of the form *these two ops commute*, and a reducer holding only what is proved must
 treat every pair as dependent.

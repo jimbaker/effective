@@ -1,0 +1,15 @@
+# The firm on one machine: its books and spans in the working directory, and four people who
+# operate it. `ops` reads what the auditor does, the approvals waiting among it.
+books: {kind: scripted, at: books.json}
+critic: true
+budget: null
+approvers:
+  - {name: controller, limit: 50000}
+telemetry:
+  sink: {kind: otlp-jsonl, at: spans.jsonl, content: false}
+operating:
+  people:
+    - {name: controller, roles: [approver]}
+    - {name: ops, roles: [operator, auditor]}
+    - {name: auditor, roles: [auditor]}
+    - {name: cfo, roles: [manager]}

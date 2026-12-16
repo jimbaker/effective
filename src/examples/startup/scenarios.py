@@ -131,7 +131,7 @@ SCENARIOS = {
     "launch": Scenario(
         program=partial(launch.launch, CANDIDATE),
         world=lambda: World(llm=lambda prompt: {}, tools=LAUNCH_TOOLS, judge=_readiness),
-        deliver=lambda event: launch.Ruling(ship=False, note="hold until p99 is under budget"),
+        deliver=lambda event: launch.Decision(ship=False, note="hold until p99 is under budget"),
     ),
     "voice": Scenario(
         program=partial(voice.radar, "2026-09-01"),

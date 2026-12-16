@@ -29,6 +29,7 @@ from examples.agentfirm.erp.port import (
     Kind,
     PostMemo,
     Read,
+    Receive,
     Refused,
     Reverse,
     Statement,
@@ -218,6 +219,24 @@ def test_a_compensated_posting_posts_again_in_a_new_generation_and_credits_once(
     ]
 
 
+def test_an_application_refused_for_another_reason_is_undone_though_nothing_is_owed(sqlite_app):
+    """The period is closed, and the invoice is paid: only an ERP with nothing to match leaves the
+    memo standing."""
+    erp = ScriptedOdoo.seeded([SLA_CAP]).erp()
+    paid = Receive(
+        document="PAY-2", customer=SLA_CAP.invoice.customer, amount=SLA_CAP.gap, date=DAY
+    )
+    erp.perform(paid, "late")
+    for at, payment in enumerate((SLA_CAP.payment.id, paid.document)):
+        erp.perform(Apply(entry=payment, invoice=INVOICE), f"apply-{at}")
+    assert erp.residual(INVOICE) == 0
+    books = Books(sqlite_app, erp=Faulty(erp, reject_apply=True))
+    undone = Unposted.model_validate(books.run(lambda: posted(CREDIT, executor="a", token="a")))
+    assert undone.reason == "the invoice is closed for the period"
+    stands = books.run(lambda: posted(CREDIT, executor="a", token="b"))
+    assert CreditPosted.model_validate(stands).unapplied == CREDIT.amount
+
+
 def test_a_compensated_generations_memo_key_is_fenced(sqlite_app):
     books = Books(sqlite_app, Faulty(ScriptedOdoo.seeded([SLA_CAP]).erp(), reject_apply=True))
     books.post()
@@ -396,3 +415,9 @@ def test_the_unapply_a_plan_holds_undoes_the_application_of_the_generation_runni
         case unexpected:
             pytest.fail(repr(unexpected))
     assert Unapply.model_validate(args).undoes == key_of(fact_of(CREDIT, 3, APPLY))
+
+
+def test_a_posting_recorded_before_its_residual_was_kept_is_still_complete():
+    assert posting._answer(2, {"ending": "completed", "memo": "13"}) == posting.CreditPosted(
+        memo="13", generation=2, unapplied=0
+    )

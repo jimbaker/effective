@@ -1,0 +1,89 @@
+/* The served pages, over Oat's variables and elements (`PIN.txt`): Effective's colors, the shell
+   every page shares, and the parts of `effective.page_parts`. A theme, and a page's own style, are
+   in no layer, so each overrides what is here whatever its selector.
+
+   Graphite carries structure. Amber (`--warning`) marks what waits for someone and red
+   (`--danger`) what failed, each beside a word that says so. */
+@layer theme {
+  :root {
+    --background: light-dark(#fff, #161b1d); --foreground: light-dark(#1e2a2e, #dfe6e7);
+    --card: light-dark(#fff, #1e2a2e); --card-foreground: var(--foreground);
+    --primary: light-dark(#24333a, #b9c6c2); --primary-foreground: light-dark(#fff, #161b1d);
+    --secondary: light-dark(#e9eeee, #26343a); --secondary-foreground: var(--foreground);
+    --muted: light-dark(#e9eeee, #26343a); --muted-foreground: light-dark(#4b5a5f, #9fb0b2);
+    --accent: light-dark(#f7f9f9, #26343a); --border: light-dark(#dde3e3, #33403f); --input: light-dark(#879599, #68797f);
+    --link: light-dark(#2a5d6e, #8cc4d6); --warning: light-dark(#a35f00, #d9a03a); --danger: light-dark(#96261c, #f09a92);
+    --ring: light-dark(#5f8a44, #94b56e); --band: light-dark(#f7f9f9, #1e2a2e); --band-foreground: var(--foreground);
+  }
+}
+
+@layer pages {
+  body { margin: 0; min-height: 100vh; }
+  body > header { background: var(--band); color: var(--band-foreground); }
+  body > header > div, main, body > footer { max-width: 72rem; margin: 0 auto; padding-inline: var(--space-4); }
+  body > header > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-6); padding-block: var(--space-3); }
+  main:focus { outline: none; }
+  .home { display: flex; align-items: center; gap: var(--space-2); font-weight: 600; color: inherit; text-decoration: none; }
+  .home svg { fill: currentColor; height: 2.25rem; width: auto; }
+  nav { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-5); font-size: var(--text-7); }
+  nav a { color: inherit; text-decoration: none; padding-block: var(--space-1); border-bottom: 2px solid transparent; }
+  nav a:hover, nav a[aria-current] { color: inherit; border-color: currentColor; }
+  main { padding-block: var(--space-8) var(--space-12); }
+  body > footer { color: var(--muted-foreground); font-size: var(--text-8); padding-block: var(--space-4); border-top: 1px solid var(--border); }
+  h1 { margin-top: 0; text-wrap: balance; }
+  h2 { font-size: var(--text-3); margin: 0 0 var(--space-3); }
+  h3 { font-size: var(--text-6); margin: 0 0 var(--space-2); }
+  main section { margin-block: var(--space-10) 0; }
+  main section section { margin-block: 0; }
+  main a { color: var(--link); text-decoration: underline; text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, var(--link), transparent 55%); }
+  main a:hover { text-decoration-color: currentColor; }
+  main a.button { color: var(--foreground); background: transparent; border-color: var(--border); text-decoration: none; }
+  main > section:not(.bars) > ul { list-style: none; padding: 0; }
+  main > section:not(.bars) > ul > li { padding-block: var(--space-2); margin: 0;
+    border-bottom: 1px solid var(--border); }
+  fieldset { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3);
+    border: 1px solid var(--border); border-radius: var(--radius-medium);
+    padding: var(--space-4); margin: var(--space-4) 0; }
+  fieldset > label { flex: 1 1 14rem; max-width: 24rem; }
+  fieldset > label:has(textarea), fieldset > p { flex: 1 1 100%; max-width: none; margin: 0; }
+  figure { margin: var(--space-6) 0; overflow-x: auto; }
+  td { vertical-align: top; }
+  .token, td summary, td pre { overflow-wrap: anywhere; }
+  td details { border: 0; margin: 0; border-radius: 0; }
+  td summary { padding: 0; }
+  td summary, td pre { font: var(--text-8)/1.5 var(--font-mono); }
+  td pre { margin: var(--space-2) 0 0; padding: 0; white-space: pre-wrap; background: none; }
+  main:has(form.htmx-request) form { opacity: .6; pointer-events: none; }
+  details { margin-block: var(--space-4); }
+  main > section details > :is(ul, ol, p) { padding: var(--space-3) var(--space-4); margin: 0; }
+  main > section details > :is(ul, ol) { padding-inline-start: var(--space-8); }
+  .rows { overflow-x: auto; }
+  .empty { color: var(--muted-foreground); }
+  .note { border-inline-start: 3px solid var(--warning); background: color-mix(in srgb, var(--warning), transparent 92%); padding: var(--space-3) var(--space-4); margin-block: var(--space-4); }
+  .refused { border-color: var(--danger); background: color-mix(in srgb, var(--danger), transparent 92%); }
+
+  .tiles { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+  .tile { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-large); padding: var(--space-4); box-shadow: var(--shadow-small); color: var(--muted-foreground); font-size: var(--text-7); }
+  .tile b { display: block; font-size: var(--text-1); line-height: 1.15; color: var(--foreground); font-variant-numeric: tabular-nums; }
+  .tile.urgent { border-top: 3px solid var(--warning); }
+  .tile a { color: inherit; text-decoration: none; display: block; }
+  .tile a:hover b { color: var(--link); }
+  .groups { display: grid; gap: var(--space-8) var(--space-10); grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); }
+  .bars ul { list-style: none; margin: 0; padding: 0; display: grid; column-gap: var(--space-3); grid-template-columns: minmax(0, 10rem) minmax(0, 1fr) auto; }
+  .bars li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; margin: 0; padding-block: var(--space-1); font-size: var(--text-7); overflow-wrap: anywhere; }
+  .bars li > span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  .bars i { display: block; height: .6rem; background: var(--muted); border-radius: 0 4px 4px 0; }
+  .bars i i { background: var(--primary); min-width: 2px; }
+  .phases { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); }
+  .phases li { margin: 0; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-large); padding: var(--space-3); overflow-wrap: anywhere; }
+  .phases h3 { font-size: var(--text-7); }
+  .phases h3::before { content: counter(list-item) ". "; color: var(--muted-foreground); }
+  .phases b { font-size: var(--text-3); display: block; }
+  .waiting, .failed { color: var(--warning); font-weight: 600; font-size: var(--text-7); }
+  .failed { color: var(--danger); }
+  .path { list-style: none; padding: 0 0 0 var(--space-6); margin: 0; border-inline-start: 2px solid var(--border); }
+  .path > li { position: relative; margin: 0 0 var(--space-6); overflow-wrap: anywhere; }
+  .path > li::before { content: ""; position: absolute; inset-inline-start: calc(-1 * var(--space-6) - 6px); top: .4rem; width: 10px; height: 10px; border-radius: 50%; background: var(--primary); }
+  .path > li:has(.waiting)::before { background: var(--warning); }
+  @media (max-width: 30rem) { .bars ul { grid-template-columns: 1fr auto; } .bars li > i { grid-column: 1 / -1; grid-row: 2; } }
+}

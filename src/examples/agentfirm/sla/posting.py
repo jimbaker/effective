@@ -16,7 +16,7 @@ its settlement's attempt was claimed with, so two runs posting one credit never 
 generation's application with its reversal, even under one executor's name. An interrupted
 posting resumes in its generation under the same keys on the engine's retry of its invocation,
 which replays the same token, so the ERP answers each leg with what it did the first time; handing
-an open generation to another invocation is a person's ruling, and so is an open generation whose
+an open generation to another invocation is a person's decision, and so is an open generation whose
 row holds no token, which `Untokened` names. After a compensation the port
 confirms, the admission stands and the next call posts in a new generation with new keys; the
 earlier generation is fenced, since the port refuses a key naming a reversed memo. A compensation
@@ -29,13 +29,14 @@ naming anything but the memo standing leaves the generation open in the same way
 The posting's plan is data (`plan_of`): the memo, dated when the credit is admitted, and its
 application, each with the step that undoes it, every argument fixed but the memo's entry and the
 key of the application in the generation running it. The credit's row carries the plan's digest
-and its date (`admitting`), so the ruling that approves the row approves the plan. `posted`
+and its date (`admitting`), so the decision that approves the row approves the plan. `posted`
 rebuilds the plan from the row's date and refuses, `Replanned`, before any leg when its digest
 differs from the row's; a generation is the plan's parameter, so one approved plan covers every
 generation, and whichever settlement posts the credit posts it on the date approved.
 """
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import Any, assert_never
 
 from pydantic import BaseModel
@@ -46,19 +47,26 @@ from effective.ops import LedgerRow, Named
 
 from ..ar import (
     ERP,
-    RETIRE_MEMO,
     Planned,
     Replanned,
     Sent,
-    key_of,
-    performed,
+    left_standing,
+    legs_of,
     planned,
-    posted_memo,
 )
-from ..erp.port import OPS, PostMemo
-from ..saga import Compensated, Completed, Ended, Leg, LegKind, Outcome, Unlanded, saga
+from ..erp.port import PostMemo
+from ..saga import (
+    Compensated,
+    Completed,
+    Ended,
+    Leg,
+    LegKind,
+    Outcome,
+    Unlanded,
+    saga,
+)
 from .claim import Credit, StaleCredit, committed, credit_of
-from .contract import amount
+from .contract import Cents, amount, cents_of
 
 POSTED, GENERATION = "sla-posted", "sla-generation"
 """The ledger kinds of how a credit's posting generation ended, and of who executes it."""
@@ -141,6 +149,9 @@ class CreditPosted(BaseModel):
 
     memo: str
     generation: int
+    unapplied: Cents
+    """How much of the memo matched nothing, when the credit is more than its invoice owed; 0 for
+    a posting recorded before this was kept."""
 
 
 class Unposted(BaseModel):
@@ -236,33 +247,25 @@ def _approved(row: dict[str, Any], credit: Credit) -> list[Planned]:
 def _legs(plan: list[Planned], credit: Credit, generation: int) -> list[Leg]:
     """The legs that send what `plan` says, each step keyed by `credit` and `generation`."""
 
-    def key(step: str) -> str:
-        return key_of(fact_of(credit, generation, step))
+    legs = legs_of(plan, lambda step, *_: fact_of(credit, generation, step))
+    return [_standing(leg, credit) if leg.name == APPLY else leg for leg in legs]
 
-    def sending(sent: Sent) -> Callable[[Any], Effect[Outcome]]:
-        def send(landed: Any) -> Effect[Outcome]:
-            fact = fact_of(credit, generation, sent.step)
-            match OPS.validate_python(sent.args_with(landed, key)):
-                case PostMemo() as memo:
-                    retire = fact_of(credit, generation, RETIRE_MEMO)
-                    return posted_memo(sent.step, memo, fact, retire)
-                case op:
-                    return performed(sent.step, op, fact)
 
-        return send
+def _standing(apply: Leg, credit: Credit) -> Leg:
+    """`apply`, its memo left standing when the customer paid in full while the credit waited."""
 
-    def leg(planned: Planned) -> Leg:
-        act = sending(planned.act)
-        undo = None if planned.undo is None else sending(planned.undo)
-        return Leg(planned.name, planned.kind, lambda attempt, landed: act(landed), undo)
+    def act(attempt: int, landed: Mapping[str, Any]) -> Effect[Outcome]:
+        outcome: Outcome = yield from apply.act(attempt, landed)
+        return (yield from left_standing(outcome, credit.invoice, amount(credit.amount)))
 
-    return [leg(planned) for planned in plan]
+    return replace(apply, act=act)
 
 
 def _answer(generation: int, ending: dict[str, Any]) -> CreditPosted | Unposted | None:
     match ending:
         case {"ending": "completed", "memo": str(memo)}:
-            return CreditPosted(memo=memo, generation=generation)
+            left = ending.get("unapplied", 0)
+            return CreditPosted(memo=memo, generation=generation, unapplied=left)
         case {"ending": "compensated", "rejected": str(rejected), "reason": str(reason)}:
             return Unposted(generation=generation, rejected=rejected, reason=reason)
         case _:
@@ -277,8 +280,9 @@ class InFlight(BaseModel):
     executor: str
 
 
-def _earliest_open(credit: Credit) -> Effect[tuple[int, CreditPosted | None]]:
-    """The first generation with no ending, or the memo of the one that completed."""
+def standing(credit: Credit) -> Effect[tuple[int, CreditPosted | None]]:
+    """Where `credit`'s posting stands: the first generation with no ending, or the one that
+    completed and its memo."""
     generation = 0
     while (ending := (yield from read_ledger(ended_of(credit, generation)))) is not None:
         earlier: CreditPosted | Unposted | None = _answer(generation, ending)
@@ -298,7 +302,7 @@ def holder(credit: Credit, token: str) -> Effect[InFlight | None]:
     """Another invocation's hold on `credit`'s open generation, read without claiming it: `None`
     when the posting completed, when no generation is open and claimed, or when the invocation
     `token` names holds it."""
-    generation, done = yield from _earliest_open(credit)
+    generation, done = yield from standing(credit)
     if done is not None:
         return None
     held = yield from read_ledger(generation_of(credit, generation))
@@ -317,7 +321,7 @@ def posted(
     generation's legs, and the engine's retry of the one that claimed it resumes it under its
     keys."""
     row = yield from _admission(credit)
-    generation, done = yield from _earliest_open(credit)
+    generation, done = yield from standing(credit)
     if done is not None:
         return done
     plan = _approved(row, credit)
@@ -342,7 +346,8 @@ def posted(
     )
     match outcome:
         case Completed(landed=landed):
-            row = {"ending": "completed", "memo": str(landed[MEMO])}
+            left = cents_of(credit.invoice, landed[APPLY])
+            row = {"ending": "completed", "memo": str(landed[MEMO]), "unapplied": left}
         case Compensated(rejected=rejected, reason=reason):
             row = {"ending": "compensated", "rejected": rejected, "reason": reason}
         case Unlanded():

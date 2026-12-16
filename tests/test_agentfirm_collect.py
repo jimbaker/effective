@@ -6,7 +6,7 @@ Odoo, and each remittance is received by it before the bank's event names it."""
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -14,10 +14,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from _cash import CONTROLLER, driven, fresh, gate, settlement, world
+from _cash import CONTROLLER, driven, fresh, gate, replayed, settlement, world
 from _clock import HeldClock
 from _conformance import Fault, FaultPosition, SqliteBackend
-from _firm import replayed
 
 from effective import MeteredInterpreter
 from effective.api import claim_ledger
@@ -26,11 +25,11 @@ from effective.engines.sqlite import SqliteApp, SqliteLedger
 from effective.govern import Exceeded, GateState, Proceed, govern, refuse
 from effective.handlers.durable import DurableHandler
 from effective.keys import Segment, Subject, compose_key
-from effective.layers import op_layer
+from effective.layers import DomainLayer, op_layer
 from effective.ledgerread import sqlite_payloads
 from effective.ops import AppendLedgerRow, LedgerRow, Named, Step
 from effective.parked import answer
-from effective.permission import ASKED, announced, bindings, ruled
+from effective.permission import REQUESTED, announced, bindings, decided
 from examples.agentfirm.ar import key_of
 from examples.agentfirm.cases import SLA_CAP
 from examples.agentfirm.erp.port import (
@@ -60,7 +59,7 @@ from examples.agentfirm.qtc.collect import (
     above,
     collect,
     stranded_of,
-    write_off_mandate,
+    write_off_policy,
 )
 from examples.agentfirm.qtc.events import (
     Remittance,
@@ -94,9 +93,9 @@ class Desk:
 
     sqlite_app: Callable[..., SqliteApp]
     supervision: Supervision = SUPERVISION
-    rulers: dict[str, int] = field(default_factory=lambda: {ALICE: 5_000_000})
+    approvers: dict[str, int] = field(default_factory=lambda: {ALICE: 5_000_000})
     policies: tuple[Any, ...] = ()
-    """Policies the gate holds besides the write-off mandate."""
+    """Policies the gate holds besides the write-off policy."""
     layers: tuple[Any, ...] = ()
     """Op layers under the gate, nearest the ops: a crash or a credit at a chosen step."""
     paid_before: bool = False
@@ -119,12 +118,12 @@ class Desk:
         )
         self.world = World(erp=self.erp)
         gate = govern(
-            write_off_mandate(self.rulers),
+            write_off_policy(self.approvers),
             *self.policies,
             gate="firm",
             run_id="collect",
             announce=announced,
-            ruled=ruled,
+            decided=decided,
         )
         supervision = self.supervision
 
@@ -209,11 +208,11 @@ class Desk:
         self.app.emit_event(offer_event(INVOICE, self.chain()[-1].revision), {"office": office})
         self.drained()
 
-    def rule(self, decision: str, ruler: str) -> None:
+    def decide(self, decision: str, approver: str) -> None:
         (park,) = self.app.parked()
         effect = bindings(sqlite_payloads(self.app.conn, str(self.task)), park.wake_event)
-        ruling = {"answers": {WRITE_OFF: {"decision": decision, "effect": effect[WRITE_OFF]}}}
-        answer(self.app, park, ruling, by=Segment(ruler))
+        resolution = {"answers": {WRITE_OFF: {"decision": decision, "effect": effect[WRITE_OFF]}}}
+        answer(self.app, park, resolution, by=Segment(approver))
         self.drained()
 
     def chain(self) -> list[Obligation]:
@@ -246,7 +245,7 @@ class Desk:
         ]
 
     def asked(self) -> list[str]:
-        return [row["detail"][0]["amount"] for row in self.rows() if row["kind"] == ASKED]
+        return [row["detail"][0]["amount"] for row in self.rows() if row["kind"] == REQUESTED]
 
     def owed(self) -> Decimal:
         read = self.erp.perform(Read(invoice=INVOICE), "read")
@@ -345,9 +344,9 @@ def test_at_the_top_of_the_ladder_an_approved_write_off_closes_the_books(desk):
     desk.answer_offer(LEAD)
     desk.after(desk.chain()[-1].due)
     assert desk.app.parked(), "the write-off waits for an approver"
-    desk.rule("approve", LEAD)
+    desk.decide("approve", LEAD)
     assert desk.app.parked(), "its proposer's approval does not count"
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
     closed = desk.chain()[-1]
     assert (closed.state, closed.office, closed.owed) == (State.WRITTEN_OFF, LEAD, 0)
     assert desk.owed() == 0
@@ -366,11 +365,11 @@ def test_a_write_off_asked_of_a_revision_since_moved_posts_nothing_and_is_asked_
     assert isinstance(memo, Posted)
     desk.erp.perform(Apply(entry=memo.entry, invoice=INVOICE), "apply-credit")
     desk.drained(desk.app.spawn("desk", {"credited": 600_000}))
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
     assert desk.owed() == Decimal(12000), "the stale write-off posted no memo"
-    asked = [row["detail"][0]["amount"] for row in desk.rows() if row["kind"] == ASKED]
+    asked = [row["detail"][0]["amount"] for row in desk.rows() if row["kind"] == REQUESTED]
     assert asked == ["1800000", "1200000"]
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
     closed = desk.chain()[-1]
     assert (closed.state, closed.owed, desk.owed()) == (State.WRITTEN_OFF, 0, 0)
 
@@ -387,7 +386,7 @@ def test_a_write_off_after_a_revision_moved_under_the_watch_is_asked_of_the_late
     desk.erp.perform(Apply(entry=memo.entry, invoice=INVOICE), "apply-credit")
     desk.drained(desk.app.spawn("desk", {"credited": 600_000}))
     desk.after(DUE)
-    asked = [row["detail"][0]["amount"] for row in desk.rows() if row["kind"] == ASKED]
+    asked = [row["detail"][0]["amount"] for row in desk.rows() if row["kind"] == REQUESTED]
     assert asked == ["1200000"]
 
 
@@ -428,9 +427,9 @@ def test_a_credit_applied_before_the_write_off_undoes_it_and_the_rest_is_asked(s
     write-off of the $12,000 left is asked and posted."""
     desk = Desk(sqlite_app, supervision=TOP, layers=(at_apply(lambda: desk.credit(6000)),))
     desk.after(DUE)
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
     assert (desk.chain()[-1].owed, desk.owed()) == (1_200_000, Decimal(12000))
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
     assert desk.asked() == ["1800000", "1200000"]
     assert (desk.chain()[-1].state, desk.owed()) == (State.WRITTEN_OFF, 0)
     assert set(desk.memos_left()) == {Decimal(0)}
@@ -456,8 +455,8 @@ def test_a_write_off_whose_application_is_refused_is_undone_and_asked_again(sqli
     of that revision, approved and posted."""
     desk = Desk(sqlite_app, supervision=TOP, layers=(refusing("apply-write-off"),))
     desk.after(DUE)
-    desk.rule("approve", ALICE)
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
+    desk.decide("approve", ALICE)
     assert desk.asked() == ["1800000", "1800000"]
     assert (desk.chain()[-1].state, desk.owed()) == (State.WRITTEN_OFF, 0)
     assert set(desk.memos_left()) == {Decimal(0)}
@@ -469,8 +468,8 @@ def test_a_write_off_whose_memo_is_refused_is_taken_back_and_asked_again(sqlite_
     again, approved and posted."""
     desk = Desk(sqlite_app, supervision=TOP, layers=(refusing("write-off-memo"),))
     desk.after(DUE)
-    desk.rule("approve", ALICE)
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
+    desk.decide("approve", ALICE)
     assert desk.asked() == ["1800000", "1800000"]
     assert State.BREACHED not in [revision.state for revision in desk.chain()]
     assert (desk.chain()[-1].state, desk.owed()) == (State.WRITTEN_OFF, 0)
@@ -499,8 +498,8 @@ class Workers(World):
     """A World whose every worker holds one of its own over the one ERP, as two processes would,
     so one worker's call does not wait on another's lock."""
 
-    def domain(self) -> MeteredInterpreter:
-        return World(erp=self.erp).domain()
+    def domain(self, layers: Sequence[DomainLayer[Any]] = ()) -> MeteredInterpreter:
+        return World(erp=self.erp).domain(layers)
 
 
 def test_a_refused_memo_leaves_no_key_for_its_expired_attempt_to_post_under(sqlite_app):
@@ -513,7 +512,7 @@ def test_a_refused_memo_leaves_no_key_for_its_expired_attempt_to_post_under(sqli
     load = HeldLoad(desk.erp.transport)
     desk.erp.transport = load
     desk.after(DUE)
-    stalled = threading.Thread(target=lambda: desk.rule("approve", ALICE))
+    stalled = threading.Thread(target=lambda: desk.decide("approve", ALICE))
     stalled.start()
     try:
         assert load.sent.wait(TIMEOUT)
@@ -521,7 +520,7 @@ def test_a_refused_memo_leaves_no_key_for_its_expired_attempt_to_post_under(sqli
         desk.drained()
         assert stalled.is_alive()
         assert desk.chain()[-1].state == State.OPEN
-        desk.rule("approve", ALICE)
+        desk.decide("approve", ALICE)
         assert (desk.chain()[-1].state, desk.owed()) == (State.WRITTEN_OFF, 0)
     finally:
         load.release.set()
@@ -529,12 +528,12 @@ def test_a_refused_memo_leaves_no_key_for_its_expired_attempt_to_post_under(sqli
     assert set(desk.memos_left()) == {Decimal(0)}
 
 
-PENDING = compose_key(t"test-ruling:{Subject(INVOICE)}")
+PENDING = compose_key(t"test-decision:{Subject(INVOICE)}")
 """Where the dispute a test opens on the invoice would be resolved."""
 
 
-def test_a_dispute_waiting_on_its_ruling_stops_the_supervisor_short_of_a_write_off(sqlite_app):
-    """A credit on the invoice waits for its ruling at the top of the ladder: the supervisor asks
+def test_a_dispute_waiting_on_its_decision_stops_the_supervisor_short_of_a_write_off(sqlite_app):
+    """A credit on the invoice waits for its decision at the top of the ladder: the supervisor asks
     no write-off and stops disputed, the $18,000 still owed."""
     desk = Desk(sqlite_app, supervision=SUPERVISION.model_copy(update={"ladder": ()}))
     desk.drained(desk.app.spawn("desk", {"dispute": True}))
@@ -542,7 +541,7 @@ def test_a_dispute_waiting_on_its_ruling_stops_the_supervisor_short_of_a_write_o
     collected = desk.collected()
     assert collected is not None
     assert (collected.settled, collected.cause) == (False, DISPUTED)
-    assert [row for row in desk.rows() if row["kind"] in (ASKED, WRITE_OFF_KIND)] == []
+    assert [row for row in desk.rows() if row["kind"] in (REQUESTED, WRITE_OFF_KIND)] == []
     assert desk.owed() == Decimal(18000)
 
 
@@ -553,7 +552,7 @@ def test_a_dispute_opened_while_a_write_off_waits_on_its_approval_holds_the_memo
     desk.after(DUE)
     assert desk.app.parked(), "the write-off waits for an approver"
     desk.drained(desk.app.spawn("desk", {"dispute": True}))
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
     collected = desk.collected()
     assert collected is not None
     assert (collected.cause, desk.owed()) == (DISPUTED, Decimal(18000))
@@ -561,7 +560,7 @@ def test_a_dispute_opened_while_a_write_off_waits_on_its_approval_holds_the_memo
 
 def test_a_write_off_approved_while_a_dispute_opened_holds_on_either_engine(backend):
     """The supervisor parks on its write-off on its engine, and a dispute opens before Alice's
-    approval: the engine's run of it after her ruling posts nothing."""
+    approval: the engine's run of it after her decision posts nothing."""
     bob = fresh(SLA_CAP)
     bob = bob.model_copy(
         update={"invoice": bob.invoice.model_copy(update={"amount": Decimal(18000)})}
@@ -575,10 +574,10 @@ def test_a_write_off_approved_while_a_dispute_opened_holds_on_either_engine(back
         yield from written(owed)
         return (yield from collect(invoice, invoice, 0, terms, 0))
 
-    run = driven(backend, scripted, program, rulers=(), finished=False)
+    run = driven(backend, scripted, program, approvers=(), finished=False)
     (park,) = backend.parked(run.task_id)
-    ruling = compose_key(t"test-ruling:{Subject(invoice)}")
-    driven(backend, scripted, lambda _: disputes.opened(invoice, ruling))
+    decision = compose_key(t"test-decision:{Subject(invoice)}")
+    driven(backend, scripted, lambda _: disputes.opened(invoice, decision))
     bound = bindings(backend.ledger_payloads(run.run_id), park.wake_event)
     approved = {"answers": {WRITE_OFF: {"decision": "approve", "effect": bound[WRITE_OFF]}}}
     answer(backend.engine, park, approved, by=CONTROLLER)
@@ -596,9 +595,9 @@ def test_a_refused_write_off_breaches_against_the_office_that_held_it(desk):
     desk.after(desk.chain()[-1].due)
     desk.answer_offer(LEAD)
     desk.after(desk.chain()[-1].due)
-    desk.rule("deny", ALICE)
+    desk.decide("reject", ALICE)
     breached = desk.chain()[-1]
-    assert (breached.state, breached.office, breached.detail["ruler"]) == (
+    assert (breached.state, breached.office, breached.detail["approver"]) == (
         State.BREACHED,
         LEAD,
         ALICE,
@@ -606,8 +605,8 @@ def test_a_refused_write_off_breaches_against_the_office_that_held_it(desk):
     assert desk.owed() == Decimal(18000)
 
 
-def test_a_write_off_no_mandate_covers_is_refused_unasked_and_breaches(sqlite_app):
-    desk = Desk(sqlite_app, rulers={"controller": 250_000})
+def test_a_write_off_no_policy_covers_is_refused_unasked_and_breaches(sqlite_app):
+    desk = Desk(sqlite_app, approvers={"controller": 250_000})
     desk.after(DUE)
     desk.after(DUE + timedelta(days=3))
     desk.after(DUE + timedelta(days=6))
@@ -674,6 +673,13 @@ def test_a_revision_written_under_the_supervisor_is_read_before_its_own_lands(de
     assert desk.owed() == Decimal(6000)
 
 
+def test_a_payment_larger_than_what_is_owed_records_what_is_left_of_it(desk):
+    desk.remit(20000)
+    paid = desk.chain()[-1]
+    assert (paid.note, paid.owed) == ("remittance applied", 0)
+    assert (paid.detail["amount"], paid.detail["unapplied"]) == ("2000000", "200000")
+
+
 def refuse_every_write_off(op: Any, state: GateState) -> Any:
     match op:
         case AppendLedgerRow(row=row) if row.kind == WRITE_OFF_KIND:
@@ -682,13 +688,14 @@ def refuse_every_write_off(op: Any, state: GateState) -> Any:
             return Proceed()
 
 
-def test_a_write_off_refused_by_another_policy_too_is_not_taken_as_the_mandates(sqlite_app):
-    """The mandate refuses the write-off unasked, and a freeze refuses it as well: the supervisor
-    does not record the breach as the mandate's, and the refusal ends its task."""
+def test_a_write_off_refused_by_another_policy_too_is_not_taken_as_the_policys(sqlite_app):
+    """The approval policy refuses the write-off unasked, and a freeze refuses it as well: the
+    supervisor does not record the breach as the approval policy's, and the refusal ends its
+    task."""
     desk = Desk(
         sqlite_app,
         supervision=SUPERVISION.model_copy(update={"ladder": ()}),
-        rulers={},
+        approvers={},
         policies=(refuse_every_write_off,),
     )
     desk.after(DUE)
@@ -707,8 +714,8 @@ def out_of_budget(op: Any, state: GateState) -> Any:
 
 
 def test_a_write_off_the_budget_refuses_ends_the_supervisor_governed(sqlite_app):
-    """The run's budget, not the mandate, refuses the write-off: the obligation is not breached,
-    and the supervisor ends unsettled, its loop governed."""
+    """The run's budget, not the approval policy, refuses the write-off: the obligation is not
+    breached, and the supervisor ends unsettled, its loop governed."""
     desk = Desk(
         sqlite_app,
         supervision=SUPERVISION.model_copy(update={"ladder": ()}),
@@ -728,7 +735,7 @@ def test_a_write_off_memo_the_erp_will_not_reverse_breaches_the_obligation(sqlit
     credit = at_apply(lambda: desk.credit(6000))
     desk = Desk(sqlite_app, supervision=TOP, layers=(credit, refusing("reverse-write-off")))
     desk.after(DUE)
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
     breached = desk.chain()[-1]
     assert (breached.state, breached.detail["step"]) == (State.BREACHED, "reverse-write-off")
     assert breached.detail["memo"] in {e.id for e in desk.erp.entries(INVOICE)}
@@ -773,7 +780,7 @@ def test_a_stranded_write_off_memo_is_breached_though_another_writer_tries_to_mo
             scripted,
             lambda _: collect(invoice, invoice, 0, TOP, 0),
             inner=layers,
-            rulers=(),
+            approvers=(),
             finished=False,
         )
 
@@ -832,7 +839,7 @@ def test_the_settlement_records_nothing_over_a_write_off_in_flight(sqlite_app):
     )
     desk = Desk(sqlite_app, supervision=TOP, layers=(settles,))
     desk.after(DUE)
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
     ((done,),) = [settled]
     assert done.state == "completed", done
     (left, owed) = done.result
@@ -867,9 +874,9 @@ def test_a_write_off_lands_only_on_the_revision_approved(sqlite_app):
 
     desk = Desk(sqlite_app, supervision=TOP, layers=(before_claim(credited),))
     desk.after(DUE)
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
     assert (desk.memos_left(), desk.asked()) == ([Decimal(0)], ["1800000", "1200000"])
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
     assert (desk.chain()[-1].state, desk.owed()) == (State.WRITTEN_OFF, 0)
 
 
@@ -880,7 +887,7 @@ def test_a_collector_of_an_earlier_episode_stops_once_the_obligation_reopens(sql
     desk = Desk(sqlite_app, supervision=TOP)
     desk.after(DUE)
     desk.drained(desk.app.spawn("desk", {"reopen": True}))
-    desk.rule("approve", ALICE)
+    desk.decide("approve", ALICE)
     collected = desk.collected()
     assert collected is not None
     assert (collected.settled, collected.cause) == (False, SUPERSEDED)
@@ -986,7 +993,7 @@ class Collection:
             lambda _: collect(self.invoice, self.invoice, 0, TOP, 0),
             inner=layers,
             fault=fault,
-            rulers=(),
+            approvers=(),
             finished=False,
         )
         while parked := backend.parked(run.task_id):
@@ -999,7 +1006,7 @@ class Collection:
 
     def asked(self, run: Any) -> list[str]:
         rows = self.backend.ledger_payloads(run.run_id)
-        return [row["detail"][0]["amount"] for row in rows if row["kind"] == ASKED]
+        return [row["detail"][0]["amount"] for row in rows if row["kind"] == REQUESTED]
 
     def memos_left(self) -> set[Decimal]:
         """What each credit memo on the invoice's account has left to match."""
@@ -1129,7 +1136,7 @@ def test_a_collector_past_its_lease_lands_nothing_over_its_successors_take_back(
 
     desk = Desk(sqlite_app, supervision=TOP, layers=(paused,))
     desk.after(DUE)
-    first = threading.Thread(target=lambda: desk.rule("approve", ALICE))
+    first = threading.Thread(target=lambda: desk.decide("approve", ALICE))
     first.start()
     successor = None
     try:

@@ -1,0 +1,10 @@
+# The framework comparison (`frameworks.sh`), over `local.yaml`:
+#
+#   RESEARCH_CONFIG=deploy/local.yaml:deploy/frameworks.yaml
+#
+# A second model judges whether each quote answers its fact, and the caps leave room for five
+# subjects. Each cap counts what every run in the directory has spent, the runs already made
+# included.
+reconcile: gpt-6-luna
+searches: 200
+tokens: {claude: 3000000, jev: 1000000, openai: 1000000}

@@ -1,5 +1,6 @@
-"""Pins for the README and the docs pages: every Python block is lines from a tested example, every
-output block is what its example prints, and every console block is what its commands print.
+"""Pins for the README and the docs pages: each Python, YAML, or shell block that names a source
+is lines from it, and every Python block names one; every output block is what its example prints;
+and every console block is what its commands print.
 
 A block names its source in the comment above its fence, `<!-- source: examples/x.py -->`. A line
 that is only `...` stands for lines elided; each run of lines between them is a contiguous slice of
@@ -16,6 +17,8 @@ from pathlib import Path
 import pytest
 from _steps import called_name, placed_step
 
+from examples.agentfirm import operate as firm
+from examples.agentfirm.deployment import CONFIG
 from examples.deep_research import __main__ as deep_research
 
 ROOT = Path(__file__).parent.parent
@@ -25,9 +28,13 @@ PAGES = [
     ROOT / "src" / "examples" / "deep_research" / "README.md",
     ROOT / "docs" / "intro.md",
     ROOT / "docs" / "first-workflow.md",
+    ROOT / "docs" / "effective-101.md",
+    ROOT / "docs" / "operating.md",
     ROOT / "wiki" / "concepts" / "rosetta.md",
+    ROOT / "wiki" / "concepts" / "testing.md",
 ]
-BLOCK_RE = re.compile(r"<!-- source: (\S+) -->\n```python\n(.*?)```", re.S)
+BLOCK_RE = re.compile(r"<!-- source: (\S+) -->\n```(?:python|yaml|sh)\n(.*?)```", re.S)
+NAMED_PYTHON_RE = re.compile(r"<!-- source: \S+ -->\n```python\n")
 
 
 def blocks(page: Path) -> list[tuple[str, str]]:
@@ -71,8 +78,8 @@ def run(example: str, monkeypatch: pytest.MonkeyPatch) -> str:
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: str(p.relative_to(ROOT)))
 def test_every_python_block_names_its_source(page: Path):
-    fenced = page.read_text(encoding="utf-8").count("```python\n")
-    assert fenced == len(blocks(page)) > 0
+    text = page.read_text(encoding="utf-8")
+    assert text.count("```python\n") == len(NAMED_PYTHON_RE.findall(text)) > 0
 
 
 @pytest.mark.parametrize(
@@ -105,7 +112,7 @@ def test_the_audit_layer_sees_each_op_before_and_after(monkeypatch: pytest.Monke
         f"after a call:  {THERMOSTAT} -> set to 22.0°C",
         "before a call: AppendLedgerRow",
         "after a call:  AppendLedgerRow -> "
-        "{'event_id': 'setpoint:r1', 'kind': 'setpoint', 'celsius': 22.0}",
+        "{'kind': 'setpoint', 'celsius': 22.0, 'event_id': 'setpoint:r1'}",
         "result: 22.0",
     ]
 
@@ -187,7 +194,7 @@ def test_an_output_block_that_drifts_is_found():
     assert (source, name, fenced.group(1)) == ("examples/x.py", "a", "said")
 
 
-COMMANDS = {"deep-research": deep_research.main}
+COMMANDS = {"deep-research": deep_research.main, "firm": firm.main}
 """Each command a page shows running, by its name, and the function its script calls."""
 
 CONSOLE_RE = re.compile(r"^```console\n(.*?)^```$", re.M | re.S)
@@ -216,7 +223,8 @@ def said(line: str) -> str:
     return out.getvalue()
 
 
-def test_each_console_block_is_what_its_commands_print():
+def test_each_console_block_is_what_its_commands_print(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv(CONFIG, raising=False)  # the firm's own deployment, as a reader runs it
     shown = [(page.name, *said) for page in PAGES for said in shown_commands(page.read_text())]
     assert shown
     assert shown == [(page, line, said(line)) for page, line, _ in shown]
@@ -238,6 +246,6 @@ def test_a_console_block_the_check_cannot_read_is_refused(block: str):
 
 
 def test_a_command_whose_output_drifts_is_found():
-    ((line, printed),) = shown_commands("```console\n$ deep-research demo\nforged ``` text\n```\n")
-    assert (line, printed) == ("deep-research demo", "forged ``` text\n")
+    ((line, printed),) = shown_commands("```console\n$ deep-research\nforged ``` text\n```\n")
+    assert (line, printed) == ("deep-research", "forged ``` text\n")
     assert said(line) != printed

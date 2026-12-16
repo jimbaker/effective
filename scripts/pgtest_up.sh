@@ -72,11 +72,8 @@ done
 # connection error that leaves the reader to work backwards to "it never came up".
 [ "${ready}" = 1 ] || { echo; echo "${NAME} never became ready in 30s" >&2; exit 1; }
 
-# The container is fresh every time, so absurd.sql applies from scratch — no migration
-# path is needed here, unlike setup_absurd.sh. Absurd has needed no uuid-ossp extension since 0.5.0.
-echo "==> vendored absurd.sql (pinned — see infra/absurd/PIN.txt) + queue 'default'"
-podman exec -i "${NAME}" psql -U effective -d effective -v ON_ERROR_STOP=1 -q -f - < "${ROOT}/infra/absurd/absurd.sql"
-podman exec "${NAME}" psql -U effective -d effective -v ON_ERROR_STOP=1 -tAc "SELECT absurd.create_queue('default');" >/dev/null
+echo "==> Absurd's schema, the queue 'default', and our tables (effective store init)"
+( cd "${ROOT}" && uv run effective store init --store "${DSN}" >/dev/null )
 
 # The DISPOSABILITY MARKER. A test session resets more than tasks — it truncates the ledger and
 # the projections, because a global rebuild folds the whole ledger and a leftover row from a
@@ -86,9 +83,6 @@ podman exec "${NAME}" psql -U effective -d effective -v ON_ERROR_STOP=1 -tAc "SE
 # destructive half without it.
 podman exec "${NAME}" psql -U effective -d effective -v ON_ERROR_STOP=1 -q \
   -c 'CREATE TABLE IF NOT EXISTS _pgtest_disposable (created_at timestamptz DEFAULT now());' 
-
-echo "==> our schema (effective.migrate: the ledger and the root scope)"
-( cd "${ROOT}" && DATABASE_URL="${DSN}" uv run python -m effective.migrate >/dev/null )
 
 # The TEMPLATE the parallel lane copies. Taken here, from `effective` itself the moment it is
 # bootstrapped, so the template is by construction a pristine copy of exactly what a fresh

@@ -245,6 +245,7 @@ WORKFLOW_ROLE_SRCS: tuple[str, ...] = _own(
     "src/examples/agentfirm/knowledge.py",
     "src/examples/agentfirm/reconcile.py",
     "src/examples/agentfirm/resolve.py",
+    "src/examples/agentfirm/revisions.py",
     "src/examples/agentfirm/saga.py",
     "src/examples/agentfirm/sla/claim.py",
     "src/examples/agentfirm/sla/delegation.py",
@@ -258,7 +259,7 @@ WORKFLOW_ROLE_SRCS: tuple[str, ...] = _own(
     "src/examples/coder/machine.py",
     "src/examples/deep_research/research.py",
     "src/examples/deep_research/judging.py",
-    "src/examples/deep_research/reconciliation.py",
+    "src/examples/deep_research/grouping.py",
     "src/examples/startup/asking.py",
     "src/examples/startup/incident.py",
     "src/examples/startup/launch.py",
@@ -267,8 +268,9 @@ WORKFLOW_ROLE_SRCS: tuple[str, ...] = _own(
     "tests/_cart.py",
     "tests/_mcts.py",
     "tests/_coding.py",
-    "examples/dashboard_demo.py",
     "examples/first_workflow.py",
+    "examples/pass_a_tool.py",
+    "examples/operated_workflow.py",
     "examples/port_dspy_module.py",
     "examples/rosetta/effective_rag.py",
     "examples/smol_door.py",
@@ -1150,6 +1152,15 @@ LAZY_IMPORT_ALLOWED: dict[tuple[str, str], str] = {
         "effective/command.py",
         "rich",
     ): "the `tui` extra draws Markdown on a terminal; without it `run` writes the text",
+    (
+        "effective/config/stores.py",
+        "effective",
+    ): "the `gcp` and `aws` extras' stores, imported when a store config names their kind",
+    (
+        "effective/config/telemetry.py",
+        "effective",
+    ): "`effective.config.gcp`, the `gcp` extra's token, imported by `CloudTraceConfig.sink` and "
+    "`ArchiveConfig.batches` when a config names Cloud Trace or an archive",
     # 3. The Absurd engine, which a SQLite-only process imports without loading the SDK.
     (
         "effective/engines/absurd.py",
@@ -1179,6 +1190,10 @@ LAZY_IMPORT_ALLOWED: dict[tuple[str, str], str] = {
         "effective/runread.py",
         "psycopg",
     ): "a reader opens Postgres only for a `postgresql://` store; a SQLite process loads none",
+    (
+        "effective/postgres.py",
+        "psycopg",
+    ): "the engine and the reader import this module, and a SQLite process loads no psycopg",
     (
         "effective/runread.py",
         "effective",
@@ -1399,35 +1414,39 @@ def check_ledger_reads_file(path: str | Path) -> list[Violation]:
     return check_ledger_reads_source(path.read_text(), filename=str(path))
 
 
-# --- the ruling minters (`--ruling-mint`) -----------------------------------------------
+# --- the decision minters (`--decision-mint`) -----------------------------------------------
 #
-# An authority park settles only on an `AuthorityRuling`, and the engines take one as a Python
-# instance, so who may construct one is who may rule. Each name that mints one is read only where
-# it is allowed: the ruling module constructs and decodes, the park answer rules for the principal
-# its caller names, and the fork driver rules for a counterfactual. Any other reference, an
-# aliasing import included, is the finding.
-_RULING_MINTERS: dict[str, frozenset[str]] = {
-    "AuthorityRuling": frozenset({"src/effective/ruling.py"}),
-    "ruled_answer": frozenset(
-        {"src/effective/ruling.py", "src/effective/parked.py", "src/effective/fork.py"}
+# An authority park settles only on an `ApprovalDecision`, and the engines take one as a Python
+# instance, so who may construct one is who may decide. Each name that mints one is read only where
+# it is allowed: the decision module constructs and decodes, the park answer decides for the
+# principal its caller names, and the fork driver decides for a counterfactual. Any other
+# reference, an aliasing import included, is the finding.
+_DECISION_MINTERS: dict[str, frozenset[str]] = {
+    "ApprovalDecision": frozenset({"src/effective/decision.py"}),
+    "decided_answer": frozenset(
+        {
+            "src/effective/decision.py",
+            "src/effective/parked.py",
+            "src/effective/fork.py",
+        }
     ),
-    "_load_ruling": frozenset({"src/effective/ruling.py"}),
+    "_load_decision": frozenset({"src/effective/decision.py"}),
 }
 
 
-def check_ruling_mint_file(path: str | Path) -> list[Violation]:
+def check_decision_mint_file(path: str | Path) -> list[Violation]:
     path = Path(path)
     return [
         Violation(
-            "ruling-minted-outside-the-answer",
-            "a name that mints an `AuthorityRuling` is read outside the modules allowed it; rule "
-            "on a park through `effective.parked.answer(..., by=...)`",
+            "decision-minted-outside-the-answer",
+            "a name that mints an `ApprovalDecision` is read outside the modules allowed it; "
+            "decide a park through `effective.parked.answer(..., by=...)`",
             node.range().start.line + 1,
             node.text(),
             str(path),
         )
         for node in SgRoot(path.read_text(), "python").root().find_all(kind="identifier")
-        if (allowed := _RULING_MINTERS.get(node.text())) is not None
+        if (allowed := _DECISION_MINTERS.get(node.text())) is not None
         and path.as_posix() not in allowed
     ]
 
@@ -2478,13 +2497,12 @@ def _skeleton_of(
         return None, None, (), (), str(exc)
     lead = skeleton.elements[0]
     if isinstance(lead, Splice):
-        # A leading hole STANDING ALONE: `t"{APPROVE};{placed_key(op)}"`. The statics cannot tell
+        # A leading hole STANDING ALONE: `t"{GOVERN};{placed_key(op)}"`. The statics cannot tell
         # a `Tag` naming a zero-arity qualifier from a `Key` contributing terms, and `Splice` says
         # so; the composer resolves it by the value's TYPE (`keys._fill`), and a static reader
         # resolves it by the NAME, the same bounded case the `{TAG}:{x}` branch below handles.
-        # Left unresolved, the highest-stakes namespace in the tree would have no registered event
-        # shape, and `explain("approve;r1;tool:charge-card")` would name the TOOL producer with
-        # `approve` demoted to a frame atom.
+        # Left unresolved, the namespace would have no registered shape, and `explain` would name
+        # the op's producer with the tag demoted to a frame atom.
         resolved = _resolved_tag(lead.hole, holes, consts)
         if resolved is None:
             return None, None, (), (), None
@@ -2835,7 +2853,7 @@ def check_coordinate_roles_source(source: str, filename: str = "<keys>") -> list
     A coordinate's role is the half of a key its bytes cannot carry: the text says where the
     coordinates end, and only the declaration says which of them identifies an execution. That is
     what lets a projection over stored keys drop a run id and keep a gate name in one term, so an
-    undeclared coordinate is one no projection can rule on.
+    undeclared coordinate is one no projection can judge.
 
     **What counts as a coordinate here.** A hole filling an atom inside a term. The namespace tag
     is not one; an integer literal carries no identity to declare; and a SPLICE contributes whole
@@ -3652,7 +3670,7 @@ The fixed set has no category for *I would rather not*, so the only way out of a
 to convert it. A recognized token still silences the gate whether or not it is true."""
 
 _TOTALITY_ESCAPE = "lint: totality"
-"""Opt out with a CATEGORY and a reason — a site read and ruled not-work.
+"""Opt out with a CATEGORY and a reason — a site read and decided not-work.
 
 Necessary because `dispatch` is a candidate list, not a work list: deciding whether an
 `isinstance` is a total dispatch needs the subject's type, and every cheap proxy leaks. Without a
@@ -4574,7 +4592,7 @@ _PER_FILE = {
     "--channels": check_channel_file,
     "--deps": check_deps_file,
     "--ledger-reads": check_ledger_reads_file,
-    "--ruling-mint": check_ruling_mint_file,
+    "--decision-mint": check_decision_mint_file,
     "--sql-templates": check_sql_templates_file,
     "--lazy-imports": check_lazy_imports_file,
     "--sdk-private": check_sdk_private_file,
@@ -4822,7 +4840,7 @@ def main(argv: list[str] | None = None) -> int:
             "--channels": "channel (volatile-last-cache / independence)",
             "--deps": "seam dependency-direction",
             "--ledger-reads": "canonical ledger-read",
-            "--ruling-mint": "ruling-mint (a ruling constructed outside the park answer)",
+            "--decision-mint": "decision-mint (a decision constructed outside the park answer)",
             "--sql-templates": "SQL-boundary (t-string)",
             "--key-composition": "key-composition (an identity built by formatting)",
             "--terminal-holes": "terminal-hole (an unwrapped value in the exempt last position)",

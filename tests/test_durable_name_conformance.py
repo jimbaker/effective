@@ -420,11 +420,11 @@ def test_every_foreign_name_the_SDK_can_MINT_is_one_we_can_READ() -> None:
     every store-reading assertion here passes without ever meeting it. A gate is bounded by what
     it SCANS, and the store does not scan an unexercised code path.
 
-    So this reads the producer instead. `absurd.sql` is vendored under `infra/absurd/`; the
-    PYTHON SDK this reads is a PyPI package in `.venv`, co-versioned with it at 0.5.1 through
-    `PIN.txt` and `uv.lock`. Pinned either way, which is
-    what makes its set of foreign mints closed and readable rather than an open denylist — a
-    version bump that adds a third fails here instead of silently widening the language.
+    So this reads the producer instead. `absurd.sql` is vendored under `engines/absurd_schema/`;
+    the PYTHON SDK this reads is a PyPI package in `.venv`, co-versioned with it at 0.5.1 through
+    `PIN.txt` and `uv.lock`. Pinned either way, which is what makes its set of foreign mints closed
+    and readable rather than an open denylist — a version bump that adds a third fails here instead
+    of silently widening the language.
     """
     import ast
     import re

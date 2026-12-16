@@ -17,10 +17,9 @@ from uuid import uuid4
 import _itf as itf
 import _replay
 import pytest
-from _authority import ruled, run_scoped_approval
+from _authority import approving, decided, escalating, settling
 from _conformance import (
     RULING_GOAL,
-    Approval,
     CodeActionDomain,
     CodingSuiteDomain,
     CountingDomain,
@@ -76,7 +75,7 @@ from _conformance import (
     wake_race_collision_wf,
 )
 from _jsonb import AS_JSONB, AWKWARD
-from _steps import called_step, placed_step
+from _steps import called, called_step, placed_step
 from pydantic import BaseModel
 
 from effective.api import (
@@ -92,7 +91,6 @@ from effective.api import (
 )
 from effective.budget import Grant, budget_grant_name, depth_grant_name
 from effective.checkpoints import is_engine_internal
-from effective.code import _action_key
 from effective.cost import FEATURES_PARAM, FORMAT_PARAM, NEWEST_FORMAT, Usage, serve
 from effective.domain import CallTool, DomainOp
 from effective.engines import REPARK_MARGIN
@@ -117,7 +115,7 @@ from effective.ops import (
     Writer,
 )
 from effective.parked import answer, pending_key
-from effective.permission import Allow, Deny, Escalate, as_policy, cascade, human, rules
+from effective.permission import Allow, Deny, Escalate, as_policy, cascade, rules
 from effective.viewing import OutranTheTape, ReachedThePark, ViewingCtx
 
 # The cross-engine `backend` fixture now lives in `conftest.py` — two modules need it
@@ -173,7 +171,7 @@ def test_a_run_reads_the_params_it_was_admitted_with(backend):
             "budget.shares": True,
             "governance.recorded": True,
             "governance.root": True,
-            "governance.pending_asks": True,
+            "governance.pending_requests": True,
             "governance.revocation": True,
             "governance.routed_answers": True,
         },
@@ -761,7 +759,7 @@ def test_durable_descend_leaf_parks_on_the_gather_qualified_grant(backend):
         qualified_event_name(
             compose_key(t"rec:{1}"), name=depth_grant_name(run_id, depth=1, generation=0)
         ),
-        ruled({"add_depth": 0}),
+        decided({"add_depth": 0}),
     )
     snap = backend.run_until_result(task_id)
     assert snap is not None
@@ -774,7 +772,7 @@ def test_durable_descend_leaf_parks_on_the_gather_qualified_grant(backend):
             compose_key(t"rec:{1}"),
             name=depth_grant_name(run_id, depth=1, generation=0),
         ),
-        ruled({"add_depth": 0}),
+        decided({"add_depth": 0}),
     )
     snap = backend.run_until_result(task_id)
     assert snap is not None
@@ -806,7 +804,7 @@ def test_durable_descend_multi_grant_round_trip(backend):
             compose_key(t"rec:{1}"),
             name=depth_grant_name(run_id, depth=1, generation=0),
         ),
-        ruled({"add_depth": 2}),
+        decided({"add_depth": 2}),
     )
     snap = backend.run_until_result(task_id)
     assert snap is not None
@@ -820,7 +818,7 @@ def test_durable_descend_multi_grant_round_trip(backend):
             compose_key(t"rec:{1}"),
             name=depth_grant_name(run_id, depth=3, generation=0),
         ),
-        ruled({"add_depth": 0}),
+        decided({"add_depth": 0}),
     )
     snap = backend.run_until_result(task_id)
     assert snap is not None
@@ -1265,49 +1263,29 @@ def test_durable_run_code_crash_at_every_op(backend):
         assert backend.ledger_kinds(run_id) == ["code-done"], f"k={k}"
 
 
-def _gate_send_email(op):
-    """Escalate the send_email action to the next tier; allow everything else."""
-    if isinstance(op, Step) and isinstance(op.op, CallTool) and op.op.name == "send_email":
-        return Escalate("world-mutating: needs a ruling")
-    return Allow()
-
-
-SEND_EMAIL_ACTION = Key.parse(placed_step(_action_key("c", False, 0, "send_email"), "tool"))
-"""The op key the code minter gives `run_code_wf`'s action."""
-
-
 def test_durable_run_code_action_parks_for_human_approval(backend):
-    """Mid-code HITL: the cascade's human tier injects an AwaitEvent at the action
-    op — the task parks durably *between two code segments*, with the function
-    already run and the action NOT yet fired. Approval resumes it: the action runs
-    exactly once and the code completes with the ack.
-
-    The approval event is **run-scoped** (`approve;{run_id}:{op_key}`): Absurd
-    events are global by NAME, not task-scoped, so the human tier's op_key-derived
-    default collides across runs of a same-shaped workflow — a persisted approval
-    from an earlier run resumes the next run's park instantly (caught live: this
-    test passed standalone and failed on the suite's second run). Production
-    cascades must scope the event name the same way (the gated_wf rule)."""
-    domain = CodeActionDomain()
+    """The gate holds an action a person has to approve: the task parks durably between two code
+    segments, with the function already run and the action not yet fired. The approval resumes it,
+    the action runs exactly once, and the code completes with the ack."""
+    domain, held = CodeActionDomain(), []
     run_id = f"r-{uuid4().hex[:8]}"
-    approve_event = run_scoped_approval(run_id, SEND_EMAIL_ACTION)
-    scoped = human(Approval, event_name=lambda op: run_scoped_approval(run_id, op_key(op)))
     name = f"code-{run_id}"
-    gate = cascade([rules(_gate_send_email), scoped])
+    gate = escalating("send_email", run_id, held)
     backend.register(name, run_code_wf, domain, Fault(None), (gate,))
     task_id = backend.spawn(name, run_id)
     snap = backend.run_until_result(task_id)
     assert snap is not None
-    assert snap.state != "completed", snap  # parked on the approval event
-    assert domain.fn_calls == [run_id]  # seg:0 ran (the function fired) ...
-    assert domain.action_calls == []  # ... but the world is untouched
+    assert snap.state != "completed", snap
+    assert domain.fn_calls == [run_id]
+    assert domain.action_calls == []
 
-    backend.emit_event(task_id, approve_event, ruled({"decision": "approve"}))
+    (park,) = backend.parked(task_id)
+    backend.emit_event(task_id, Key.parse(park.wake_event), approving(held[-1]))
     snap = backend.run_until_result(task_id)
     assert snap is not None
     assert snap.state == "completed", snap
     assert snap.result == {"summary": f"summary({run_id})", "ack": {"id": "msg-1"}}
-    assert domain.fn_calls == [run_id]  # replay re-bound, never re-called
+    assert domain.fn_calls == [run_id]
     assert len(domain.action_calls) == 1
     assert backend.ledger_kinds(run_id) == ["code-done"]
 
@@ -1398,41 +1376,27 @@ def test_durable_run_code_duplicate_names_agree_across_engines(backend):
     assert domain.fn_calls == ["first", "second"]  # both ran live — no stale read
 
 
-def test_durable_run_code_gather_with_human_tier_parks_per_branch(backend):
-    """`run_code`'s HITL actions COMPOSE with gather on the durable path. Each
-    branch's human tier parks on its own QUALIFIED approval event, so two gated
-    branches need TWO approvals (the permission-granularity pin: one emission
-    must never approve a sibling); approvals resolve lowest-index-first
-    (serialized wakes), each action fires exactly once, and the world is untouched while parked."""
-    domain = CodeActionDomain()
+def test_durable_run_code_gather_parks_per_branch(backend):
+    """`run_code`'s gated actions compose with gather. Each branch's action parks on its own
+    event, so two gated branches need two approvals; the waits resolve lowest index first, and
+    each action fires exactly once."""
+    domain, held = CodeActionDomain(), []
     run_id = f"r-{uuid4().hex[:8]}"
-    scoped = human(Approval, event_name=lambda op: run_scoped_approval(run_id, op_key(op)))
-    layers = (cascade([rules(_gate_send_email), scoped]),)
     name = f"code-{run_id}"
-    backend.register(name, gather_run_code_wf, domain, Fault(None), layers)
+    gate = escalating("send_email", run_id, held)
+    backend.register(name, gather_run_code_wf, domain, Fault(None), (gate,))
     task_id = backend.spawn(name, run_id)
 
-    snap = backend.run_until_result(task_id)
-    assert snap is not None
-    assert snap.state not in ("completed", "failed"), snap  # parked on branch 0's approval
-    assert domain.action_calls == []  # the world untouched while parked
+    for branch in (0, 1):
+        snap = backend.run_until_result(task_id)
+        assert snap is not None
+        assert snap.state not in ("completed", "failed"), snap
+        assert len(domain.action_calls) == branch
+        (park,) = backend.parked(task_id)
+        assert park.wake_event.startswith(gather_prefix(0, branch))
+        asked = next(op for op in held if f"{run_id}-b{branch}" in repr(op))
+        backend.emit_event(task_id, Key.parse(park.wake_event), approving(asked))
 
-    approve = run_scoped_approval(run_id, SEND_EMAIL_ACTION)
-    backend.emit_event(
-        task_id,
-        qualified_event_name(GatherBranch(0, 0), name=approve),
-        ruled({"decision": "approve"}),
-    )
-    snap = backend.run_until_result(task_id)
-    assert snap is not None
-    assert snap.state not in ("completed", "failed"), snap  # branch 1 still needs ITS approval
-    assert len(domain.action_calls) == 1  # branch 0's action fired, exactly once
-
-    backend.emit_event(
-        task_id,
-        qualified_event_name(GatherBranch(0, 1), name=approve),
-        ruled({"decision": "approve"}),
-    )
     snap = backend.run_until_result(task_id)
     assert snap is not None
     assert snap.state == "completed", snap
@@ -1457,7 +1421,7 @@ def _drain_with_grants(backend, task_id, run_id, grant, *, max_parks=6):
         assert snap is not None
         if snap.state in ("completed", "failed", "cancelled"):
             return snap, parks
-        backend.emit_event(task_id, budget_grant_name(run_id, parks), ruled(grant))
+        backend.emit_event(task_id, budget_grant_name(run_id, parks), decided(grant))
         parks += 1
     return backend.run_until_result(task_id), parks
 
@@ -2018,11 +1982,11 @@ def test_durable_park_inside_recurses_fold_carries_the_fold_frames(backend):
 #
 # The vendored schema keys an event by name alone. `absurd.emit_event(p_queue_name, p_event_name,
 # p_payload)` takes no task while `absurd.await_event` takes `p_task_id`: the id is available at
-# wait time and deliberately absent at emit, because one emit is meant to wake every waiter.
-# Queues are physical tables (`create table … absurd.%I` over `e_`/`w_`/`r_`/`t_` + queue name),
-# so a per-task queue is no workaround either. The SDK and `absurd.sql` are CO-VERSIONED
-# (`infra/absurd/PIN.txt`), so an upgrade could still change the reference under us; it must
-# redden here and not in a production run.
+# wait time and deliberately absent at emit, because one emit is meant to wake every waiter. Queues
+# are physical tables (`create table … absurd.%I` over `e_`/`w_`/`r_`/`t_` + queue name), so a
+# per-task queue is no workaround either. The SDK and `absurd.sql` are CO-VERSIONED
+# (`engines/absurd_schema/PIN.txt`), so an upgrade could still change the reference under us; it
+# must redden here and not in a production run.
 #
 # Consequence for the substrate, on BOTH engines: a park's identity cannot rely on the engine
 # separating it. The NAME is the whole address, which is why the
@@ -2230,11 +2194,11 @@ def test_an_event_after_the_deadline_leaves_an_expired_wait_alone_on_both_engine
     """A wake is owed to the waits the clock has not passed, which is what the reference does.
 
     `absurd.emit_event` deletes waits whose `timeout_at` has passed and wakes only those still
-    ahead of it (`infra/absurd/absurd.sql`), so the late event reaches nobody. The embedded
-    engine's own docstring claims the same behavior, and the sibling case cannot check it: there
-    the deadline is already past at spawn, so the expiry is SETTLED before the event lands. Here
-    nothing is settled when the emit arrives, which is the only window where the wake predicate
-    decides the answer.
+    ahead of it (`engines/absurd_schema/absurd.sql`), so the late event reaches nobody. The
+    embedded engine's own docstring claims the same behavior, and the sibling case cannot check it:
+    there the deadline is already past at spawn, so the expiry is SETTLED before the event lands.
+    Here nothing is settled when the emit arrives, which is the only window where the wake
+    predicate decides the answer.
     """
     backend, clock = held_backend
     token = _fresh_token()
@@ -3042,7 +3006,7 @@ def test_a_numbered_wait_name_answers_in_a_branch_as_outside(held_backend, in_a_
 
     task = _start(backend, token, wf, "numbered")
     emitted = numbered.prefixed(gather_prefix(0, 0)) if in_a_branch else numbered
-    backend.emit_event(task, emitted, ruled({"n": 7}))
+    backend.emit_event(task, emitted, decided({"n": 7}))
     snap = _drain_past_reparks(backend, clock, task)
     assert snap is not None
     assert (snap.state, snap.result) == ("completed", {"n": 7}), snap
@@ -3229,7 +3193,7 @@ def test_two_runs_under_distinct_gates_are_isolated_on_both_engines(backend):
     for run in (first, second):
         assert backend.run_until_result(tasks[run]).state in ("waiting", "sleeping")
 
-    approve = ruled({"answers": {"permission": {"decision": "approve"}}})
+    approve = decided({"answers": {"permission": settling(called("charge_card", {"amount": 5}))}})
     backend.emit_event(tasks[first], parks[first], approve)
     assert backend.run_until_result(tasks[first]).state == "completed"
     assert domains[first].amounts == [5]
@@ -3529,7 +3493,7 @@ DRAFT_TOOLS = ("read_file", "apply_fix", "run_suite")
 
 
 def _visit_step(visit: int | None, state: str, tool: str) -> str:
-    """One of the machine's tool checkpoints, ASKED FOR rather than spelled.
+    """One of the machine's tool checkpoints, asked for rather than spelled.
 
     Every piece goes through the producer it names: the op `call_tool` yields for the step,
     `frame_path` for each scope frame — so this is the key as it is CANONICALLY supposed to be
@@ -3672,7 +3636,7 @@ def _run_ruling(backend, crash_at=None):
 
 
 def _judged_rows(run_id: str) -> list[Key]:
-    """The four ids the two judgements author, in walk order — ASKED FOR, not spelled.
+    """The four ids the two judgments author, in walk order, asked for rather than spelled.
 
     Each goes through the minter the machine itself calls, from a `Ctx` carrying the coordinates
     that judgement had — so this list tracks a change in the machine's COORDINATES.
@@ -3695,7 +3659,7 @@ def _judged_rows(run_id: str) -> list[Key]:
 
 
 def _ruling_ledger_ids(run_id: str, reported: dict[str, Any]) -> list[str]:
-    """Every row the run puts on the canonical record: the judgements', then the postamble's.
+    """Every row the run puts on the canonical record: the judgments', then the postamble's.
 
     The postamble's two come from the run's own account. Composing them here made this a second
     speller of an identity the trampoline mints, and one that omitted the generation coordinate,
@@ -3722,7 +3686,7 @@ def _visit_ledger(visit: int, state: str, event_id: Key) -> str:
 
 
 def test_a_yielding_judge_appends_the_same_rows_on_both_engines(backend):
-    """The reference outcome for a walk whose judgements mint ops — the first on a durable engine.
+    """The reference outcome for a walk whose judgments mint ops — the first on a durable engine.
 
     The two `note:` rows are the case a `Ctx`-bearing judge exists for. WORK is visited twice, and
     before a judge had coordinates the only ones in reach were the run id and a literal, so both

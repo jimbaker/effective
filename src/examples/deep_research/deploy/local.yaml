@@ -1,0 +1,16 @@
+# Deep research on one machine: its store, caps, kept answers, and spans in `.deep_research`, each
+# service's key in an environment variable, and two people who operate it, each in a role of
+# their own.
+dir: .deep_research
+operating:
+  stores:
+    research:
+      kind: environ
+      variables:
+        jev: JEV_API_KEY
+        tavily: TAVILY_API_KEY
+        brave: BRAVE_SEARCH_API_KEY
+        openai: OPENAI_API_KEY
+  people:
+    - {name: researcher, roles: [operator]}
+    - {name: auditor, roles: [auditor]}

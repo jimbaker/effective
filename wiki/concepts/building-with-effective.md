@@ -67,10 +67,10 @@ flowchart TD
 ```
 
 The stopping rule is code (`research.py`, `_settled`): a cell is settled when one value is quoted
-by at least two distinct hosts and by more hosts than any rival, and a contested cell sends a
+by at least two sites, each an owner's registrable domain, and by more sites than any rival, and a contested cell sends a
 refuting lead to the front of the queue. The model reads and proposes, and it has no say in when
-the research is done. Two hosts agreeing is an evidence policy, inspectable and replaceable: a
-domain that needs a stronger one replaces `_settled`. `compare.py` compares research policies on one
+the research is done. Two sites agreeing is an evidence policy, inspectable and replaceable: a
+domain that needs a stronger one replaces `_settled`. `policies.py` compares research policies on one
 frozen corpus, where replay spends nothing.
 
 ## Scaffolding you can run
@@ -389,6 +389,10 @@ likely to reach for and not find:
 | generic saga / compensation | classified; the ledger forbids UPDATE and DELETE, so a committed row is undone only by a later row, and compensation is domain code |
 | best-first search | built as a `frontier` policy (`pick` the top k); not built as a race |
 | mutual recursion across durable tasks | not built; `mutual` is in-task |
+
+A tool's arguments are read by its approver, its digest, the tool, and any retry, so pass a list where
+you hold an iterator, and fetch live rows in a step of their own
+([Effective 101, §3.1](../../docs/effective-101.md#31-pass-a-tool-what-can-be-read-more-than-once)).
 
 A composition error that looks like a successful run is the dangerous kind, so the design
 preference is to compose correctly, refuse loudly, or state the cost.

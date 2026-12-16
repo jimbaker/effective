@@ -1,13 +1,13 @@
 """The factors of one resolution, what went into it: a projection over what the run was admitted
 with, the rows it wrote to the ledger, and its tape, joined by the run.
 
-| factor            | read from                                                            |
-|-------------------|----------------------------------------------------------------------|
-| assignment        | the admission's manifest: the arm, the round, whether a critic runs  |
-| human judgment    | the ledger's ask and ruling rows: how many parks, and who ruled each |
-| agent labor       | the tape's model steps                                               |
-| capital, as spend | the model steps' recorded usage under the v1 contract                |
-| knowledge         | the snapshot the manifest pins                                       |
+| factor            | read from                                                               |
+|-------------------|-------------------------------------------------------------------------|
+| assignment        | the admission's manifest: the arm, the books, whether a critic runs     |
+| human judgment    | the ledger's request and decision rows: the parks, and who decided each |
+| agent labor       | the tape's model steps                                                  |
+| capital, as spend | the model steps' recorded usage under the v1 contract                   |
+| knowledge         | the snapshot the manifest pins                                          |
 
 Each factor comes from the bookkeeper that holds it, so this record copies none of them into
 another. The outcome is not here: the books are scored apart from the firm (`score`).
@@ -22,9 +22,8 @@ from pydantic import BaseModel
 from effective.graph.view import bare_name
 from effective.handlers.base import step_key
 from effective.keys import Key
-from effective.permission import ASKED, RULED
+from effective.permission import DECIDED, REQUESTED
 
-from .ar import Round
 from .knowledge import Pinned
 from .manifest import Manifest
 
@@ -37,11 +36,11 @@ class Factors(BaseModel):
     arm: str
     case: str
     """The admitted case's digest."""
-    round: Round
+    books: str
     knowledge: Pinned
     critic: bool
-    asks: int
-    rulers: tuple[str | None, ...]
+    requests: int
+    approvers: tuple[str | None, ...]
     model_calls: int
     spend: Decimal
     """Dollars the committed model calls recorded."""
@@ -55,14 +54,14 @@ def factors(
     calls = [state for key, state in tape.items() if bare_name(key.stored()) in MODEL_STEPS]
     spend = sum((Decimal(str(state["usage"]["cost"])) for state in calls), Decimal(0))
     return Factors(
-        run_id=params["run_id"],
+        run_id=manifest.settlement.executor,
         arm=manifest.arm,
         case=manifest.case_digest,
-        round=manifest.round,
+        books=manifest.books,
         knowledge=manifest.knowledge,
         critic=manifest.critic,
-        asks=sum(row["kind"] == ASKED for row in rows),
-        rulers=tuple(row["ruler"] for row in rows if row["kind"] == RULED),
+        requests=sum(row["kind"] == REQUESTED for row in rows),
+        approvers=tuple(row["approver"] for row in rows if row["kind"] == DECIDED),
         model_calls=len(calls),
         spend=spend,
     )

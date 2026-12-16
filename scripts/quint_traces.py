@@ -35,6 +35,10 @@ REPO = Path(__file__).resolve().parent.parent
 MODELS = REPO / "formal" / "quint"
 TRACES_DIR = MODELS / "traces"
 IMAGE = "effective-formal:0.34.0-0.62.4"  # the image scripts/formal_quint_container.sh runs
+NONE_FOUND = "No violation found"  # its report of none: a checker that died gives neither
+CONTAINERS = 4  # how many checkers run at once
+MEMORY = "3g"  # the most each may take, so a check that outgrows it ends in its own container
+HEAP = "-XX:MaxRAMPercentage=60"  # Apalache's share of it; Node and the workdir have the rest
 HOST_QUINT = REPO / "infra" / "formal" / "node_modules" / ".bin" / "quint"
 APALACHE_CHECK = REPO / "scripts" / "formal_apalache_check.sh"  # the pinned jar, before a host run
 FOUND = (
@@ -157,6 +161,20 @@ def _revocation(where: str, name: str, witness: str, *reaches: str) -> Trace:
     )
 
 
+OPERATING_REPLAY = (
+    "tests/test_operating_laws.py::"
+    "test_each_run_of_the_operating_model_decides_as_the_model_on_both_engines"
+)
+
+
+def _operating(name: str, witness: str, *reaches: str) -> Trace:
+    """A run of the operating model's two approvers and its cancel, replayed on both engines."""
+    return Trace(
+        f"operating_{name}", "operating_pipe.qnt", "operating_pipe", "operating_pipe", witness,
+        OPERATING_REPLAY, reaches,
+    )
+
+
 def _bounded_wait(name: str, witness: str, *reaches: str) -> Trace:
     """A run of the bounded-wait model that answers every wait, replayed on both engines."""
     model = "branch_bounded_wait"
@@ -233,14 +251,18 @@ TRACES = (
         guarded='onRace: "repark"',
         removed='onRace: "retry"',
     ),
-    _govern("done_on_approvals", "neverEndsDoneOnApprovals", "reachedDone", "reachedTwoRulings"),
+    _govern("done_on_approvals", "neverEndsDoneOnApprovals", "reachedDone", "reachedTwoDecisions"),
     _govern(
-        "done_past_an_unasked_denial", "neverEndsDonePastAnUnaskedDenial",
-        "reachedDone", "reachedUnaskedDenial",
+        "done_past_an_unasked_rejection", "neverEndsDonePastAnUnaskedRejection",
+        "reachedDone", "reachedUnaskedRejection",
     ),
-    _govern("denied", "neverEndsDenied", "reachedDenial"),
-    _govern("denied_at_the_second_op", "neverEndsDeniedAtTheSecondOp", "reachedDenial"),
-    _govern("refused_at_the_bound", "neverEndsAtTheBound", "reachedBound"),
+    _govern("rejected", "neverEndsRejected", "reachedRejection"),
+    _govern(
+        "rejected_at_the_second_op", "neverEndsRejectedAtTheSecondOp", "reachedRejection",
+    ),
+    _govern("refused_at_max_passes", "neverEndsAtMaxPasses", "reachedMaxPasses"),
+    _govern("unbound", "neverEndsUnbound", "reachedUnbound"),
+    _govern("unbound_at_the_second_op", "neverEndsUnboundAtTheSecondOp", "reachedUnbound"),
     _retry(
         "done_after_a_counted_read", "neverDoneAfterACountedRead", "reachedDone"
     ),
@@ -258,6 +280,9 @@ TRACES = (
     _budget("branch_zero_first", "neverDoneBranchZeroFirst", "reachedDone", "reachedLastRefused"),
     _budget("branch_one_first", "neverDoneBranchOneFirst", "reachedDone", "reachedLastRefused"),
     _budget("interleaved", "neverDoneInterleaved", "reachedDone", "reachedLastRefused"),
+    _operating("both_decided", "neverBothDecided", "reachedOneDiscarded"),
+    _operating("refused_after_a_decision", "neverRefusedAfterADecision", "reachedRefused"),
+    _operating("stood_on_cancelled", "neverStoodOnCancelled", "reachedStoodOnCancelled"),
     _revocation(
         "seq", "revoked_first", "neverEndsRevokedFirst",
         "reachedRevokedFirst", "reachedArrivedOnRecord", "reachedDone",
@@ -395,6 +420,7 @@ def quint(model: str, source: str, args: list[str], host: bool) -> tuple[str, st
         run = subprocess.run(
             [
                 "podman", "run", "--rm", "--network=none",
+                f"--memory={MEMORY}", f"--memory-swap={MEMORY}", "-e", f"JAVA_TOOL_OPTIONS={HEAP}",
                 "-v", f"{spec}:/spec:ro,Z", "--tmpfs", "/work:rw,size=512m",
                 "--entrypoint", "sh", IMAGE, "-c", script,
             ],
@@ -415,16 +441,22 @@ def counterexample(trace: Trace, host: bool) -> str:
 
 def still_a_run(trace: Trace, itf: str, host: bool) -> bool:
     """Whether the checker can follow the committed `itf` through `trace`'s model to a state that
-    breaks its invariant."""
+    breaks its invariant; raise when it gives no verdict."""
     source = unguarded((MODELS / trace.model).read_text(), trace)
     source += following(trace, itf, source)
     steps = len(json.loads(itf)["states"]) - 1
     args = ["--main=following", "--init=initT", "--step=stepT", "--invariant=followed"]
     _, report = quint(trace.model, source, [*args, f"--max-steps={steps}"], host)
+    if FOUND not in report and NONE_FOUND not in report:
+        raise RuntimeError(f"{trace.name}: the checker gave no verdict\n{report}")
     return FOUND in report
 
 
 def main() -> int:
+    options = {arg for arg in sys.argv[1:] if arg.startswith("--")}
+    if unknown := options - {"--host", "--check"}:
+        print(f"no option {sorted(unknown)}\n{__doc__}", file=sys.stderr)
+        return 2
     host = "--host" in sys.argv[1:]
     check = "--check" in sys.argv[1:]
     if host and not HOST_QUINT.exists():
@@ -445,9 +477,10 @@ def main() -> int:
         print(f"no trace registered as {sorted(unknown)}", file=sys.stderr)
         return 1
     chosen = [trace for trace in TRACES if not named or trace.name in named]
-    # A container run shares nothing with another, so they run side by side; the host's quint
-    # starts one Apalache server on a fixed port, so its runs take turns.
-    with ThreadPoolExecutor(max_workers=1 if host else None) as pool:
+    # A container run shares nothing with another, so they run side by side, each in its own bound
+    # of memory. The host's quint starts one Apalache server on a fixed port, so its runs take
+    # turns.
+    with ThreadPoolExecutor(max_workers=1 if host else CONTAINERS) as pool:
         ok = list(pool.map(one, chosen))
     for trace, good in zip(chosen, ok, strict=True):
         if not good:

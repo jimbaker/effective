@@ -7,6 +7,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -167,3 +168,47 @@ def test_a_host_run_refuses_before_the_checker_without_the_pinned_apalache(
     assert qt.main() == 1
     assert launched == []
     assert "formal-traces: apalache" in capfd.readouterr().err
+
+
+def test_an_unknown_option_starts_no_checker(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A misread option would otherwise write every trace, a model checker for each."""
+
+    def checked(*_: object) -> str:
+        raise AssertionError("a checker was started")
+
+    monkeypatch.setattr(qt, "counterexample", checked)
+    monkeypatch.setattr(sys, "argv", ["quint_traces.py", "--help"])
+    assert qt.main() == 2
+    assert "--help" in capsys.readouterr().err
+
+
+def test_each_container_is_started_with_a_bound_on_its_memory(monkeypatch: pytest.MonkeyPatch):
+    started: list[list[str]] = []
+
+    def ran(argv: list[str], **_: object) -> SimpleNamespace:
+        started.append(argv)
+        return SimpleNamespace(stdout="", stderr="")
+
+    monkeypatch.setattr(qt.subprocess, "run", ran)
+    trace = qt.TRACES[0]
+    qt.quint(trace.model, (qt.MODELS / trace.model).read_text(), [], host=False)
+    (argv,) = started
+    assert {"--memory=3g", "--memory-swap=3g"} <= set(argv)
+    assert "JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=60" in argv
+
+
+def test_a_checker_that_dies_is_not_read_as_a_trace_the_model_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A container killed for memory reports neither a counterexample nor their absence, so it
+    says nothing of the trace."""
+    trace = qt.TRACES[0]
+    itf = trace.file.read_text()
+    said = {"report": "Killed"}
+    monkeypatch.setattr(qt, "quint", lambda *_: ("", said["report"]))
+    with pytest.raises(RuntimeError, match="Killed"):
+        qt.still_a_run(trace, itf, host=False)
+    said["report"] = f"[ok] {qt.NONE_FOUND}"
+    assert not qt.still_a_run(trace, itf, host=False)

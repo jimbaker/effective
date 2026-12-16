@@ -12,7 +12,7 @@ from functools import partial
 from typing import Any, assert_never
 
 import pytest
-from _authority import ruled
+from _authority import decided
 from _conformance import FaultPosition
 from _shapes import (
     ENGINE_DEPTH,
@@ -367,7 +367,7 @@ def test_a_depth_grant_park_through_run_id_extends_the_hops(backend):
     )
 
     backend.emit_event(
-        outcome.task, Key.parse(parked.wake_event), ruled(Grant(add_depth=4).model_dump())
+        outcome.task, Key.parse(parked.wake_event), decided(Grant(add_depth=4).model_dump())
     )
     snap = backend.run_until_result(outcome.task)
     assert snap.state == "completed", snap

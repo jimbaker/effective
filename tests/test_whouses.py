@@ -23,8 +23,6 @@ from types import ModuleType
 
 import pytest
 
-from effective.parked import answer
-
 _ROOT = Path(__file__).parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
@@ -363,25 +361,21 @@ def test_the_attribute_rule_is_what_finds_a_plain_read(tmp_path: Path) -> None:
     assert keywords == []
 
 
-def test_a_renamed_import_is_swept_under_its_local_name() -> None:
+def test_a_renamed_import_is_swept_under_its_local_name(tmp_path: Path) -> None:
     """The single-symbol path never learned the rule the export sweep learned, and said so.
 
     The budget's `as_policy` reported `USES (0)` directly beneath three `IMPORTED` lines, because
     every call site spelled `budget_policy`. The export sweep answered 3 consumers for the same
-    name in the same run — the tool contradicting itself, which is the tell that a rule landed in
-    one place and not the other. `parked.answer` is that shape today: `effective.dashboard` calls
-    it `answer_park`."""
-    assert wh._aliases_of("answer", ["src", "tests"]) == {"answer_park"}
+    name in the same run: the tool contradicting itself, which is the tell that a rule landed in
+    one place and not the other."""
+    (tmp_path / "home.py").write_text("def reply():\n    return 1\n")
+    (tmp_path / "other.py").write_text("from home import reply as reply_home\n\nreply_home()\n")
+    assert wh._aliases_of("reply", [str(tmp_path)]) == {"reply_home"}
 
-    reads, _keywords = wh.member_sites("answer", ["src", "tests"], member=False)
-    at = {(str(path), line + 1) for path, line, _col, _text in reads}
-    dashboard = "src/effective/dashboard.py"
-    call = (dashboard, _line_of(dashboard, "answer_park(engine, park, payload, by=DASHBOARD)"))
-    assert call in at, "a call spelled under the local name"
-    parked = "src/effective/parked.py"
-    assert (parked, inspect.getsourcelines(answer)[1]) in at, (
-        "and the definition, which the report drops"
-    )
+    reads, _keywords = wh.member_sites("reply", [str(tmp_path)], member=False)
+    at = {(path.name, line + 1) for path, line, _col, _text in reads}
+    assert ("other.py", 3) in at, "a call spelled under the local name"
+    assert ("home.py", 1) in at, "and the definition, which the report drops"
 
 
 def test_the_enclosing_class_walk_agrees_with_the_definition_walk(tmp_path: Path) -> None:

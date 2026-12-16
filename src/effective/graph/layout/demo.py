@@ -74,7 +74,7 @@ def corpus() -> dict[str, RunGraph]:
         # The pending node rides `pending=`, outside the key list: a pending await has no
         # checkpoint on either engine, so a key list containing one is synthetic input with no
         # producer. `event;{name}` is the spelling `op_key(AwaitEvent)` produces.
-        "07-parked-ask": from_keys("parked", PARKED, pending=Key.parse("event;approve:r1")),
+        "07-parked-ask": from_keys("parked", PARKED, pending=Key.parse("event;review:r1")),
         "08-long-labels": from_keys("long", LONG),
     }
 

@@ -1,0 +1,901 @@
+# Operating a workflow
+
+Operating a workflow means giving it work, supervising progress, resolving decisions it cannot
+make alone, and inspecting the result. Effective supplies shared commands, an HTTP API, and a
+dashboard for these tasks. An application composes that support with its own workflows and domain
+commands, so operating it does not require building each interface from scratch.
+
+The dashboard serves a role similar to Django's built-in admin: declarations supply a useful
+interface for inspecting and acting on the application's work. The same operating verbs support
+CLI automation and web interactions. Workflow gates enforce the authority needed for the actions
+those interfaces request.
+
+This guide uses two applications. Deep research shows the needs of a focused agentic workflow;
+the agent firm shows the additional coordination and delegated authority of an organization.
+
+| application | available now | integration boundary |
+|---|---|---|
+| [deep research](../src/examples/deep_research/README.md) | `research` and its other commands composed with the shared operations and pages, configured acceptance criteria and budgets, execution records, telemetry, and policy comparisons against a kept corpus | a budget stop returns the report; the run does not wait for a grant |
+| [agent firm](../src/examples/agentfirm/README.md) | domain commands composed with shared operations, a persistent local deployment, operating pages, and a factory for a hosted server | its packaged deployment scripts the models and books; a layer over it keeps the books on Odoo |
+
+## What an application gains
+
+Mount the shared operating commands with the application's workflow registration. Add the server
+with its people and role grants. The resulting interface covers:
+
+| capability | use it to |
+|---|---|
+| stores and queues | set a store up, and keep each queue's runs, policy, and events apart |
+| runs and workers | queue work, inspect its state, work a queue's ready runs, deliver events, and cancel |
+| approvals | read the terms awaiting a decision, approve or reject, and revoke an approval before its effect |
+| policies and budgets | inspect governance, revise policy for newly admitted runs, and grant resources to runs waiting for them |
+| history and graphs | inspect the execution tape, fold repeated operations, and aggregate runs of one workflow |
+| telemetry joins | attach measured calls, time, tokens, and cost to recorded steps, on the CLI and the pages |
+| comparison | compare one workflow's runs node by node across the configs they carried |
+| sign-in | a local chooser for one machine, or an OpenID Connect issuer for a hosted server |
+| ledger | inspect the canonical decisions and other domain events a workflow records |
+| structured output | read tables as a person or pass records between commands as a program |
+
+An operation such as a budget grant applies only when the workflow uses the corresponding wait
+protocol.
+
+### The words this guide uses
+
+[The README's parts](../README.md#the-parts) names the workflow, run, store, queue, worker,
+approval, ledger, and deployment. This guide adds:
+
+| word | what it is | explained in |
+|---|---|---|
+| **role** | a name a deployment gives a set of verbs; a person holds roles, and may do what they grant | [Exercise authority](#exercise-authority) |
+| **noun** and **verb** | a verb is one thing a system offers, declared once as a function on a noun, with its options a Pydantic model; effective's own are `run list`, `approval approve`, and the rest | [Compose an application's operating interface](#compose-an-applications-operating-interface) |
+| **`System`** | the one declaration every surface mounts: the system's nouns, its words for runs and approvals, its views, its pages, and its theme | the same section |
+| **view** | a run's graph regrouped in a system's own terms, such as the firm's phases | [Inspect execution and telemetry](#inspect-execution-and-telemetry) |
+| **page** | a served page in the system's words, beside the operating pages | [Add the application's own pages](#add-the-applications-own-pages) |
+| **telemetry** | spans that measure each call's time, tokens, and cost, joined to the run by op key | [Telemetry destinations](#telemetry-destinations) |
+
+## Deep research, operated
+
+Deep research runs on the same commands as the firm below. Its
+[README](../src/examples/deep_research/README.md) runs `kestrel.sh` offline against a fictional
+web, shows `config show` resolving a live run's settings before it spends, and says how a run's
+dollar limit is shared among its leads. Two operating facts differ from the firm's: a budget stop
+returns the evidence gathered so far, so a run never waits for a `budget grant`; and a command
+whose deployment lacks a key its runs need is refused before it starts or claims one.
+
+## Operate an agent-firm case
+
+The firm resolves a customer's short payment under contractual and approval limits. Its deployment
+supplies shared books, rules, and operator identities. The local example scripts outside parties,
+so this walkthrough needs no credentials and sends no customer messages.
+
+### Run the script
+
+The firm's [`resolve.sh`](../src/examples/agentfirm/resolve.sh) takes the case from its request to
+the second decision it waits on, offline; [its README](../src/examples/agentfirm/README.md#running-it)
+shows the script. Activate the checkout's environment (`source .venv/bin/activate`), and run it
+from an empty directory, where it keeps its store, books, and spans.
+
+`case request` is the firm's own command. It writes the case as a run request, pinned to the firm's
+knowledge, config, and code, and `run start -` starts it. The request names its key, so a saved one
+sent twice starts one run. Every other line is a command any system gets from Effective.
+
+The firm applies a $70,000 payment to a $100,000 invoice and posts the contract's $12,000 credit
+once the controller approves it. $18,000 stays owed, and the collector's request to write it off
+waits for a decision.
+
+### Use the dashboard
+
+To make the approval yourself, start the case and serve it, from an empty directory:
+
+```sh
+firm case request sla-cap --store firm.db | firm run start - --store firm.db
+firm serve --store firm.db
+```
+
+Open `http://127.0.0.1:8000`. The local sign-in lists people from the deployment, and each lands on
+the firm's invoices: what waits for approval, what failed, what is still owed, and where each invoice
+stands. An approver can decide there, under `Approvals`. The link `Operating` opens the index of
+operating pages, which show the same work by its runs. Follow the case through them:
+
+| act as | action | inspect |
+|---|---|---|
+| `ops` | open `worker start` and submit it | the ready case runs until it needs approval |
+| `controller` | open `approval list` and inspect the credit request | the $12,000 credit, invoice, recipient, and supporting terms |
+| `controller` | approve that credit request | the server starts a worker to continue the run |
+| `auditor` | inspect runs, approvals, history, and the ledger | the completed resolution and the collector's remaining $18,000 write-off request |
+
+Switch identities by signing out and choosing another. Local sign-in asks no password and is
+restricted to this machine; hosted authentication is covered below. The auditor can read
+graphs, and so can `ops`; the approver has narrower grants.
+
+The controller's `approval list` shows Bob's case waiting for approval of a $12,000 credit. The
+summary is the firm's description of the request; each structured field, such as the request's terms,
+shows its opening, which expands to the whole JSON:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/operating/approval-list-dark.png">
+  <img alt="The approval list page: one run of the resolve workflow waiting on a decision, summarized as a credit of $12,000.00 on INV-BOB-2026-09, with approve and reject buttons." src="images/operating/approval-list-light.png" width="720">
+</picture>
+
+The auditor's `run list` once the credit is approved and worked: the resolution completed, one
+collector completed, and its successor waiting on the $18,000 write-off. Each task id links to the
+run's graph:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/operating/run-list-dark.png">
+  <img alt="The run list page: three runs, a collect run waiting on a write-off decision, a completed collect run, and the completed resolve run, each with what it is about, such as collect what is owed on INV-BOB-2026-09, and each task id a link." src="images/operating/run-list-light.png" width="720">
+</picture>
+
+### Use the CLI
+
+Use this as an alternative to the dashboard walkthrough, from another empty directory: the local
+books, spans, and SQLite store must all belong to the same trial. The script approves every request
+it lists; to choose one, inspect it and name its run:
+
+```sh
+firm case request sla-cap --store firm.db | firm run start - --store firm.db
+firm worker start --store firm.db --until-empty
+firm approval list --store firm.db
+```
+
+Copy the credit request's `task_id` into `TASK_ID`, inspect the request, and approve that run:
+
+```sh
+TASK_ID='<task_id from the credit request>'
+firm run show "$TASK_ID" --store firm.db
+firm approval approve "$TASK_ID" --store firm.db --by controller
+firm worker start --store firm.db --until-empty
+firm run list --store firm.db
+firm approval list --store firm.db
+```
+
+Expect the resolution to complete and the collector to wait for a write-off decision. A successful
+approval submission makes a run ready; the CLI needs a worker to continue it. On the web, the host's
+worker callback handles that step. Read the resulting run state: a submitted decision can still be
+refused by the workflow's gate.
+
+A finished settlement and an outstanding receivable are compatible. The principal's business
+objective includes the remaining obligation, which the collector continues to supervise.
+
+## Supervise progress
+
+Start by identifying what prevents the next useful action:
+
+| question | command | interpretation |
+|---|---|---|
+| what is active or waiting? | `run list`, `run show TASK_ID`, `queue show` | inspect the run's state and the queue before intervening |
+| what needs human judgment? | `approval list` | read the terms and evidence of the particular request |
+| what needs more resources? | `budget show` | inspect the waiting run and the budget axis it exhausted |
+| what happened before this point? | `run history TASK_ID`, `run graph TASK_ID` | read recorded execution, including the current wait where available |
+| what decisions were recorded? | `ledger show RUN_ID` | use the run record's `run_id`, which can differ from its task id |
+| what workflows can this application run? | `workflow list`, `workflow show NAME` | inspect registration and governance |
+
+Use the application prefix, such as `uv run firm`, and `--store firm.db` with store operations.
+Each queue keeps its own runs, policy, and events, on SQLite as on Postgres; `--queue` names one,
+and `default` is used when none is named. `queue show` counts the runs in each state on every
+queue, and an acting command reading records from `-` refuses one from a queue other than its
+own.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/operating/queue-show-dark.png">
+  <img alt="The queue show page: the default queue holds two completed runs and one waiting." src="images/operating/queue-show-light.png" width="480">
+</picture>
+
+`worker start --until-empty` drains ready work; without the flag, the CLI worker waits for more.
+`event send` supplies a named external fact. `run cancel` changes the run's state; a running attempt
+observes cancellation at its next checkpoint. Cancellation does not undo an external action that
+has already happened.
+
+## Exercise authority
+
+An agent firm acts for principals under delegated authority. The deployment and workflows encode
+who may act, what they may authorize, and the evidence required. A simpler workflow can use the
+same mechanisms for a spending limit or a consequential tool call.
+
+Three decisions remain separate:
+
+| question | where it is decided |
+|---|---|
+| who is making the request? | the host authenticates the person or service |
+| may this identity invoke the operation? | the web API checks role grants |
+| does this decision authorize this effect? | the workflow checks its policies, approvers, limits, and binding to the proposed action |
+
+The firm's controller can approve a credit within their limit and cannot be its proposer. An
+identity granted the `approver` role can submit a decision, but a decision from someone outside the
+workflow's approver set makes the workflow ask again. A role granting a command does not confer the
+authority to approve every business action.
+
+The default web roles are:
+
+| role | grants |
+|---|---|
+| `operator` | start, list, show, graph, and cancel runs; deliver events; start workers; read workflows and the queue |
+| `approver` | list approvals, approve, and reject; list and show runs |
+| `auditor` | read runs, histories, graphs, comparisons, approvals, ledgers, policies, budget waits, workflows, and the queue |
+| `manager` | the auditor's reads plus policy changes, budget grants, and approval revocation |
+
+A deployment gives people only the roles its workflows have a use for:
+
+| role | needed when | in the agent firm | in deep research |
+|---|---|---|---|
+| `operator` | always: someone starts the work and keeps it moving | `ops` | `researcher`, who asks the questions |
+| `approver` | a workflow waits for a person's approval | `controller`, who approves a credit | nobody: its runs ask for no approval |
+| `auditor` | someone reads the work and must not change it | `auditor`; also `ops`, to see the approvals that wait | `auditor`, who reads every answer |
+| `manager` | approvals or budgets follow a policy someone sets, a run can wait for a grant, or an approval can be withdrawn | `cfo` | nobody: a run stops at its limit and waits for no grant |
+
+The roles do not contain one another, except that a manager reads all an auditor does. A manager
+cannot start a run or decide an approval, so the person who sets a limit does not also approve under
+it. Someone who does both jobs is given both roles, as `ops` is.
+
+The CLI takes an asserted identity in `--by`; it relies on access to the store and the host's trust
+boundary. The web API supplies `by` from authentication and refuses a caller-supplied override.
+Workflow authority checks apply to the decisions delivered through either interface.
+
+### Change policy or grant budget
+
+Choose the operation that matches the scope of the change:
+
+| change | mechanism | scope |
+|---|---|---|
+| set governance for future work | `policy set FILE --by NAME` | new admissions; existing runs retain their admitted policy |
+| give a waiting run more resources | `budget grant TASK_ID --by NAME --add-dollars N` | the current budget request, for a workflow that supports grants |
+| stop extending a waiting run | `budget grant TASK_ID --by NAME --stop` | answer its budget request without granting more |
+| withdraw an approval | `approval revoke` with the request and a reason | prevents the effect if revocation is recorded before its gate checks; does not reverse an effect already performed |
+
+A grant can add dollars, depth, generations, or rounds, according to what the workflow asks for.
+For a workflow waiting on a dollar grant, inspect `budget show`, select a request, and use
+`budget grant TASK_ID --by NAME --add-dollars 5`. The firm's configured model budget uses this
+measured-budget protocol, which parks by default at sequential model calls. Its local
+deployment reports no model spend and sets no budget, so the walkthrough asks for no grant. Deep research's
+budget stop returns its report without waiting for a grant.
+
+Inspect `policy list`, `policy show NAME`, and `policy history` before revising governance. The
+policy input is governance JSON; `policy set -` reads it from standard input. Role grants permit
+invoking the operation, and the store's governance also controls who can make the change or grant.
+Changing a deployment file is distinct from changing the policy recorded in a store.
+
+## Inspect execution and telemetry
+
+Three records answer different questions:
+
+| record | holds | use |
+|---|---|---|
+| execution tape | checkpointed operation results | replay and execution history |
+| ledger | canonical domain events, including decisions and approvals | accountability and domain projections |
+| telemetry | observations of calls, duration, tokens, and cost | diagnosis and evaluation; measurements may be incomplete |
+
+`run graph` projects the execution tape and can join spans by operation key. A graph describes
+observed execution; its edges reflect recorded order, which should not be read as proof that
+concurrent operations depend on one another.
+
+For the firm walkthrough, use the same task id and the span file named by its local deployment:
+
+```sh
+uv run firm run graph "$TASK_ID" --store firm.db --view cycles --spans spans.jsonl
+```
+
+| view | shows |
+|---|---|
+| `unrolled` | individual recorded operations |
+| `cycles` | repeated work folded using the key grammar's declared axes |
+| `projected` | a grouping based on variation found in the run's keys |
+| `phases` | the firm's own view: the eight phases of an SLA settlement, each counted once; it refuses a run whose ops take another order |
+
+An application names views of its own beside these (`System(views=...)`, which its
+commands and its server both mount): each is a function of the run's unrolled graph, built from `restrict` and
+`regroup` in `effective.graph.view`, or from `phased`, which draws a run in the stages a person
+names. An application gives `phased` the name of each op's phase, by its key: the firm's `phases`
+names them by the step that opens each phase
+([`phases.py`](../src/examples/agentfirm/phases.py)). `operating.phase_counts` counts many runs in
+such a view at once: for each phase, the runs that reached it, those waiting in it, and those that
+failed after it, with the runs the view refuses apart. A view named like one of effective's is
+refused when the commands are built. The `cycles` view and `run compare` fold keys by the key map,
+which a checkout builds with `just key-registry` (`just test` builds it first) and an installed
+copy does not ship yet; without it, each refuses and says so. The server answers with the view's
+records, and `serve` draws them on the graph page, with the records folded beneath:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/operating/run-graph-dark.png">
+  <img alt="The run graph page for the settled run in the phases view: eight boxes top to bottom, with measured times where spans exist, no time on the approval wait, and the scripted model cost on the propose-and-review phase." src="images/operating/run-graph-light.png" width="720">
+</picture>
+
+Each phase sums the measured spans of its ops. The models in this walkthrough are scripted, the
+$0.0100 included, so each phase's time is the framework's own; `approve` is a wait and its ledger
+rows, which no span measures.
+
+Fold several runs of the same workflow into one graph by passing run records:
+
+```sh
+uv run firm run list --store firm.db --workflow resolve --format jsonl \
+  | uv run firm run graph - --store firm.db --view cycles --spans spans.jsonl
+```
+
+The graph sums nodes, edges, and measurements and retains the runs and execution keys represented
+by each node. Mixing workflows is refused. Compare like tasks and configurations when drawing
+conclusions; summed durations are accumulated operation time, not necessarily elapsed time.
+
+Missing spans remain unmeasured. A span with no matching step or a source that cannot be read
+produces a diagnostic. The tape can still be inspected without telemetry.
+
+The served pages measure a run's graph by the deployment's own telemetry: its span file, its
+Cloud Trace project, or its Cloud Storage archive, read under the run's task id. A request cannot
+name a source, so a page never opens a file of a requester's choosing; a source that cannot be
+read is reported by its kind as a diagnostic. `serve` draws the graph with the pinned elkjs, in a
+container with no network, so the machine needs Podman and the image that `just elk-image` builds
+from a checkout. Where either is missing, the page says the graph could not be drawn, and shows
+its records. A server built with `server`, `hosted`, or `api` draws no graph unless it is given an
+engine: `layout=effective.graph.layout.elkjs.layout`.
+
+## Compose operating procedures
+
+The CLI writes tables for a terminal and structured records for a pipe; `--format jsonl` makes
+that choice explicit. Commands that accept records read them from `-`. You can list, select,
+inspect, and then act using the same data, preserving the request's identity and terms.
+
+Read-only composition, such as the multi-run graph above, is a useful first pipeline. For actions,
+select and review the intended approval requests before passing their saved records to the acting command.
+An approval record names the particular request; the command rechecks whether it is still waiting.
+The workflow then checks the decision's authority and binding.
+
+| condition | behavior |
+|---|---|
+| the same approval is submitted again after delivery | the repeat is refused and the first decision remains |
+| competing decisions target one request | the first delivered decision stands; read the returned records and subsequent workflow state |
+| a saved request is no longer waiting | the action refuses it |
+| an action fails after processing part of a batch | records of submitted actions accompany the refusal; the batch is not a transaction |
+| a compatible command consumes records | CLI and HTTP adapters supply the input to the shared verb implementation |
+
+These are composition rules with operational consequences. The
+[operating law tests](../tests/test_operating_laws.py) check stale requests, competing decisions, and
+revocation on both engines, including traces replayed from a Quint model.
+
+## Improve the work
+
+Use records and telemetry to choose a change worth testing. Compare outcomes as well as resource
+use; an inexpensive run that fails to establish the requested facts has not achieved the same
+result as a successful one.
+
+| application | candidate change | evidence to examine |
+|---|---|---|
+| deep research | change lead selection or add claim reconciliation | settled cells, supporting evidence, unresolved conflicts, calls, cost, and latency |
+| agent firm | add or remove the reviewer | quality of evidence presented to the controller, interventions, and resource use |
+
+A run that carries its config (`effective.config.carried`) records the config's digest as `config`
+on its run record. The firm's settlements carry the deployment, and the runs `research` starts
+carry the settings each was asked with; a `reconcile` run carries no config. `run list --config DIGEST` lists one config's runs, and
+`run compare` compares one workflow's runs node by node across two or more configs:
+
+```sh
+uv run firm run compare --store firm.db --config DIGEST_A --config DIGEST_B
+uv run firm run list --store firm.db --workflow resolve --format jsonl \
+  | uv run firm run compare - --store firm.db
+```
+
+Each record names a node by its key and gives, for each config, how many of its runs reached the
+node, their mean cost and duration over the runs whose spans measure every step the node stands
+for, and how many runs it could not measure. A node reached only by the runs of one config is one
+the other configs' runs never ran. A comparison describes cost and structure; it does not score
+outcomes, and an unmeasured node is counted as such, never as zero. Piped records must be runs of
+one workflow.
+
+The runs compared share one store, and the store's ledger is shared by every run in it. Runs that
+act on the same records, such as two settlements of one firm case, see each other's entries: the
+second settlement finds the first's obligation already supervised and ends early. Compare runs
+whose work is independent, such as research runs on different questions or firm cases on
+different invoices.
+
+Replay checks required behavior; scoring and forks support evaluating alternatives; `improve`
+explores candidates over multiple objectives. Select appropriate cases, evaluate the change, and
+adopt it through the process governing your application. The firm's knowledge adoption is manual;
+automatic organizational learning and promotion are not built. See
+[evaluation](../wiki/concepts/evals.md) for the available components and their limits.
+
+## Configure a deployment
+
+A deployment combines defaults with one or more YAML files. Compatible configuration parts can
+be joined; named overrides deliberately change earlier values. A run can carry the resulting
+settings and their digest so you can identify the configuration under which it began.
+
+The firm reads files named by `FIRM_CONFIG`, separated by `:`, or its packaged
+[`deploy/local.yaml`](../src/examples/agentfirm/deploy/local.yaml):
+
+<!-- source: src/examples/agentfirm/deploy/local.yaml -->
+```yaml
+books: {kind: scripted, at: books.json}
+critic: true
+budget: null
+approvers:
+  - {name: controller, limit: 50000}
+telemetry:
+  sink: {kind: otlp-jsonl, at: spans.jsonl, content: false}
+operating:
+  people:
+    - {name: controller, roles: [approver]}
+    - {name: ops, roles: [operator, auditor]}
+    - {name: auditor, roles: [auditor]}
+    - {name: cfo, roles: [manager]}
+```
+
+The controller's limit is in dollars. The default telemetry archive is `null`. Add or redefine
+web roles under `operating.roles`; other roles remain available:
+
+```yaml
+operating:
+  roles:
+    clerk: [run list, run show, approval list]
+```
+
+From the repository root, layer a deployment of your own over the packaged file:
+
+```sh
+FIRM_CONFIG=src/examples/agentfirm/deploy/local.yaml:/absolute/path/to/override.yaml \
+  uv run firm worker start --store "$STORE"
+```
+
+Use the same deployment and working directory across processes, or use absolute paths. The local
+books and span files resolve relative to the working directory. A new SQLite filename alone does
+not isolate the deployment's books; use a separate directory or override `books.at` and the span
+path for an independent trial. The firm refuses a request or a worker whose deployment has other books
+than the one that first used the store, since every queue of a store shares one ledger.
+
+`case request` puts the deployment's digest in the run it requests. Read it with `run show`.
+`config show` and `config check` before a command inspect or validate that command's options
+without running it; those options are distinct from the deployment carried by a run.
+
+### Stores, workers, and identity
+
+Use `--store` with a SQLite file or a `postgresql://` URL. Separate processes can admit, work, decide,
+and inspect the same runs when they share the store and the deployment's resources. A SQLite
+file is created by the first command that starts a run, or by `store init`; the other commands
+refuse a file that does not exist. A Postgres database is set up once, by `store init`, which
+installs the engine's pinned schema, creates the queue, and brings a database an earlier release
+set up to this one; it is safe to run again. A queue `store init` creates on Postgres appears in
+`queue show` at once; on SQLite, a queue appears once it holds its first run, event, or revision
+of the root. Pass the URL from the environment, so its password
+stays out of the shell's history:
+
+```sh
+uv run firm store init --store "$FIRM_STORE"
+uv run firm store init --store "$FIRM_STORE" --queue reviews
+```
+
+A command run against a database that `store init` has not set up, or against a queue the database
+lacks, is refused with a message naming `store init`.
+
+`serve` listens only on loopback, at `127.0.0.1:8000` by default, while its sign-in is the local
+chooser: anyone who can reach it can select any configured person. Restarting the server
+invalidates its sessions. [Host a deployment](#host-a-deployment) covers serving other people.
+
+Credentials are named by reference (`effective.config.SecretRef`). The host resolves them from
+an environment, file, mounted directory, Google Cloud Secret Manager, or AWS Secrets Manager.
+The firm's scripted deployment reads no credentials. See
+[`effective.config.stores`](../src/effective/config/stores.py) for the supported stores.
+
+### Telemetry destinations
+
+| configuration | destination |
+|---|---|
+| `sink: {kind: otlp-jsonl, at: PATH, content: BOOL}` | a local OTLP/JSONL file |
+| `sink: {kind: cloud-trace, project: P, content: BOOL}` | a Google Cloud project's Cloud Trace |
+| `archive: {bucket: B, content: BOOL}` | Cloud Storage, one batch for each worker claim; `null` disables archival |
+
+`content: false` retains measurements and operation names, replaces other names with keyed
+digests, and drops messages, fields, and error text. Telemetry export and archival are separate
+from workflow durability; an export failure does not change the claim's outcome, and missing
+measurements must remain visible in analysis.
+
+The `gcp` extra supplies the Google Cloud integrations, using the host's Application Default
+Credentials. An override can send spans to Cloud Trace and archive them in a bucket:
+
+```yaml
+telemetry:
+  sink: {kind: cloud-trace, project: example-project, content: false}
+  archive: {bucket: example-spans, content: false}
+```
+
+Both destinations receive the claim's emitted spans. The archive is written alongside the live
+sink; it is not a scheduled export from Cloud Trace. Deploy the appropriate cloud resources and
+permissions before using these settings.
+
+## Compose an application's operating interface
+
+An application supplies its workflow registration, its own verbs, its deployment, and optional
+human-readable descriptions. Each verb is a function on a noun, its options a Pydantic model:
+[the firm's own verbs](../src/examples/agentfirm/README.md#the-firms-own-verbs) shows
+`invoice overdue` declared, and what the command line and the server answer for it. The firm
+declares the rest once, as a `System`, and composes its CLI from it. This excerpt from [`operate.py`](../src/examples/agentfirm/operate.py) shows the
+declaration and the assembly:
+
+<!-- source: src/examples/agentfirm/operate.py -->
+```python
+FIRM = System(
+    nouns=(case, invoice),
+    provides={Requests: lambda: Firm(deployment_config())},
+    describe=described,
+    views=VIEWS,
+    pages=PAGES,
+)
+...
+def program() -> Command:
+    """The `firm` command line."""
+    return configurable(
+        group(
+            "firm",
+            **FIRM.commands(production, spans=_spans),
+            serve=serving(production, lambda: deployment().operating, spans=_spans, system=FIRM),
+        )
+    )
+```
+
+`production` registers the workflows on an engine. `FIRM` declares the firm once for every
+surface: its `case` noun, whose `case request` is declared in
+[`cases.py`](../src/examples/agentfirm/cases.py), and the deployment it is provided;
+`described`, which says what an approval asks for and what a run is about, in language such as "a
+credit of $12,000.00"; `VIEWS`, which adds the firm's `phases` view to `run graph`; and its own
+`PAGES`. The deployment's telemetry measures a run's graph on the served pages.
+`configurable` adds configuration inspection. `FIRM.commands` adds the shared command groups, and
+`serving` adds the local dashboard and API. Each verb, effective's or the firm's, declares its
+inputs and outputs once, and the CLI and HTTP adapters execute those same verbs.
+
+| composition | rule |
+|---|---|
+| operating verbs | each name has one declaration; duplicate declarations are refused |
+| a verb's help | the function's docstring is the verb's help, and each options field's docstring (`use_attribute_docstrings`, as `QueueOptions` sets) or `Field(description=...)` is its option's; a verb without a docstring raises `Undocumented`, and an option without a description `Undescribed`, when it is declared |
+| a verb's page | a verb that reads fills its form from the query (`visit.to("view/run/list", state="failed")`); one that acts opens an empty form on `GET`, so a page that offers an act on one item posts a form with the item in hidden inputs |
+| record pipelines | the receiving verb validates the records and current conditions |
+| web operations | the host supplies identity, store, queue, and grants; workflow policies still apply |
+| projections | views derive from execution records; changing a view does not change the workflow |
+
+Deep research composes the same parts with its `research` and `question request` commands, over its
+own deployment
+([`deploy/local.yaml`](../src/examples/deep_research/deploy/local.yaml)).
+
+### What the operating pages need from you
+
+The operating pages come from the application's registration, so most of what they show takes no
+code. Two things only the application can say: what each run is about, and which stages its work
+goes through.
+
+| the pages | what you supply |
+|---|---|
+| list workflows, runs, approvals, queues, and the ledger, each with the actions the person's roles grant | nothing |
+| open a workflow's runs from its name, and a run's graph from its id | nothing |
+| offer the states, workflows, and views as menus, and leave out a column no record fills | nothing |
+| draw each run's graph, from top to bottom | nothing, with `serve`; `layout=` with `server`, `hosted`, or `api` |
+| measure each step of the graph, in time and dollars | `spans`, the deployment's telemetry |
+| say what each run is about, in the list and on its graph | `describe`, for runs |
+| say what each approval asks for | `describe`, for approvals |
+| open a run's graph in named stages rather than step by step | `views` |
+
+[`examples/operated_workflow.py`](../examples/operated_workflow.py) is a complete system to copy from.
+It prices an order, asks a person to allow it, and places it, with a supplier in the same file, so it
+needs no key and no service. Read that file beside this section: the four parts below are its own,
+and it holds the workflow, its approval policy, and its imports as well.
+
+**1. Register each workflow.** The commands and the server both call this function, on either engine:
+
+<!-- source: examples/operated_workflow.py -->
+```python
+def register(engine: Any) -> None:
+    """Each workflow by name, on either engine. The commands and the server both call this."""
+
+    @engine.register_task("order", governance=BUYING)
+    def order(params: dict[str, Any], ctx: Any) -> str:
+        wanted = Order.model_validate(params)
+        with engines.ledger(engine, wanted.run_id) as ledger:
+            handler = DurableHandler(
+                ctx, MeteredInterpreter(llm=no_model, tools=world), ledger=ledger
+            )
+            return handler.run(lambda: ordering(wanted))
+```
+
+Read a run's params through a model, as `Order.model_validate` does: Effective keeps entries of its
+own beside yours, such as the run's root and its config, and a model takes only the fields it names.
+Name the subject's own id `run_id` in the params and open the ledger by it, so the id `run list`
+shows is the one `ledger show` finds the run's rows by.
+
+**2. Describe each run and each approval.** `describe` is one function, given to both
+`nouns.commands` and `serving`. It receives an `ApprovalRecord` or a `RunStatus`, and returns a
+short phrase, or `None` when it has no words for that one. A run's `task_name` is its workflow, and
+its `params` are what it was started with. An approval's `detail` holds the terms each policy asks
+about, as text, the terms as the approver is shown them. The policy itself compared the typed
+values; a page or a `describe` that compares an amount converts it first (`Decimal(price)`):
+
+<!-- source: examples/operated_workflow.py -->
+```python
+def described(asked: ApprovalRecord | RunStatus) -> str | None:
+    """An approval or a run in the words of the people who order supplies, or `None` for one this
+    system did not write."""
+    match asked:
+        case RunStatus(task_name="order", params={"item": item, "count": count}):
+            return plain(t"order {count} of {item}")
+        case RunStatus():
+            return None
+        case ApprovalRecord(detail=[{"item": item, "price": price}, *_]):
+            return plain(t"spend ${price} on {item}")
+        case ApprovalRecord():
+            return None
+        case unreachable:
+            assert_never(unreachable)
+```
+
+- Match on the workflow and on the params you expect, and return `None` for the rest. The store may
+  hold a run that an earlier release started, and an exception from `describe` fails the whole list.
+- Put in the phrase only what everyone who may list runs may read. An approver and an auditor see
+  it too.
+- Keep to the words that tell one run from another. A cell folds a line longer than 160 characters.
+
+**3. Name the stages.** A view is a function from a run's graph to a smaller graph, and
+`effective.graph.view.phased` makes one from a function that names each step's stage by its key.
+`run history` prints a run's keys. Raise `operating.OutsideView` for a key that is not yours:
+
+<!-- source: examples/operated_workflow.py -->
+```python
+STAGES: Mapping[str, str] = {"tool:quote": "price it", "tool:place": "place the order"}
+
+
+def stage(key: str) -> str:
+    """The stage a recorded step belongs to, by the step's key."""
+    if key == GOVERNED.display() or "ledger;requested:" in key:
+        return "price it"
+    if "ledger;supply:" in key:
+        return "get it allowed"
+    for step, named in STAGES.items():
+        if key.endswith(step):
+            return named
+    raise OutsideView("these are not an order's steps")
+
+
+def stages(graph: RunGraph) -> RunGraph:
+    return view.phased(graph, stage)
+
+
+VIEWS = {"stages": stages}
+```
+
+A page opens a run's graph in the first of your views that draws it, in the order `VIEWS` lists them,
+and step by step when each raises `OutsideView`. Any other exception from a view is a defect in it, and fails the page.
+The command line draws step by step unless `--view` names a view.
+
+**4. Compose the commands and the server:**
+
+<!-- source: examples/operated_workflow.py -->
+```python
+def program() -> Command:
+    return group(
+        "supplies",
+        **SUPPLIES.commands(register),
+        serve=serving(register, operators, system=SUPPLIES),
+    )
+```
+
+`SUPPLIES = System(describe=described, views=VIEWS)` declares the system once, and its commands
+and its server both mount it. With `register` and `operators`, it is all this system needs.
+`operators` says who may do what, as [Exercise authority](#exercise-authority) describes. A
+system with telemetry also passes `spans=`: to `System.commands` and `serving`, a function that
+returns the deployment's `SpanSource`, and to `server`, `hosted`, and `api`, the `SpanSource`
+itself.
+
+**Check it.** From the checkout, take one order through:
+
+```sh
+supplies() { uv run python examples/operated_workflow.py "$@"; }
+supplies run start order --store orders.db --key o-1 \
+    --params '{"run_id": "o-1", "item": "filter", "count": 12}'
+supplies worker start --store orders.db --until-empty
+supplies approval list --store orders.db          # spend $480 on filter
+supplies approval list --store orders.db | supplies approval approve - --by lead --store orders.db
+supplies worker start --store orders.db --until-empty
+supplies run list --store orders.db               # order 12 of filter, completed
+supplies run graph TASK_ID --view stages --store orders.db
+supplies serve --store orders.db
+```
+
+`TASK_ID` is the run's id in `run list`. Open `http://127.0.0.1:8000`, sign in as `ops`, and go from
+`workflow list` to `order`, and from its run to the graph, which shows three stages. Before a worker
+has claimed a run, it has recorded no steps, so it has no graph. `tests/test_operated_workflow.py`
+makes the same checks, and is the test to copy: what each record is called, the stages in order, and
+`None` for a run the system did not write.
+
+The firm ([`phases.py`](../src/examples/agentfirm/phases.py)) and deep research
+([`phases.py`](../src/examples/deep_research/phases.py)) name the stages of longer runs in the same
+way.
+
+### Add the application's own pages
+
+The operating pages show runs and approvals in the operator's words. An application adds pages in
+its own words in its `System` (`System(pages=PAGES)`), which `serving`, `hosted`, `server`, and
+`effective.operating_api.api` take as `system=`. The firm's are its invoices, its approvals, and a
+page for each invoice, from [`pages.py`](../src/examples/agentfirm/pages.py):
+
+<!-- source: src/examples/agentfirm/pages.py -->
+```python
+PAGES = (
+    Page("/", "Invoices", home, needs=HOME, style=HOME_CSS),
+    Page(APPROVALS, "Approvals", approvals, needs=DECIDES, style=CARD_CSS),
+    Page(plain(t"{INVOICES}/{{invoice}}"), "One invoice", invoice, needs=ONE, style=INVOICE_CSS),
+)
+```
+
+| field | meaning |
+|---|---|
+| path | where the page is served: `/`, where a person lands once signed in; lowercase segments such as `/cases`; or those and a last parameter, as in `/invoices/{invoice}`. Without a page at `/`, `server` sends a person to the index, and a host that builds on `api` serves `/` itself |
+| title | its heading, and the words of its link, which the index and each page of the application's show for a page whose path has no parameter |
+| `show` | a function of the `Visit` (who asks, the store and queue, the path's parameters, and the query's options) that gives the page's body as a template, or raises `NotFound` |
+| `needs` | the verbs a person's roles must grant to open it, among them each verb that tells what the page tells (`invoice list` for the firm's home page); a person they do not grant neither opens the page nor sees its link |
+
+A page acts through the verbs: a form on it posts to a verb's page, as
+`/view/approval/approve`, with the page's address as `back`, its query included, and the person returns to the page once
+the act takes effect. `effective.page_parts` has what most such pages show: `tiles` for figures to
+act on, `bars` for totals, `phase_map` for the runs `operating.phase_counts` counts in each phase,
+and `phase_path` for one run's way through them.
+
+**Build the page around what its reader works on.** A person who collects invoices knows Bob's
+September invoice, and not the three runs about it. So the firm's pages gather what the ledger
+holds about each invoice into its account ([`accounts.py`](../src/examples/agentfirm/accounts.py)):
+`Reads.of_kind` gives the rows of a kind, each with the run that wrote it and when, and a row belongs to
+the invoice it names, or else to the one its run is about. An invoice's page links to its runs for whoever has to look inside them.
+Deep research's pages gather the runs that asked one question into its answers
+([`answers.py`](../src/examples/deep_research/answers.py)), and say nothing of a run until their
+last section.
+
+**Let a page prepare an act, and a person take it.** Deep research's form
+([`pages.py`](../src/examples/deep_research/pages.py)) is a plain `GET` back to its own page, which
+checks what was typed and shows what it would research and may spend. Only the button under that
+posts, to `/view/run/start`, with each run request as a hidden `record`. Each request names a key
+made when the page was shown, so pressing the button twice starts one run. Because `Visit.asked`
+keeps the last value of a repeated name, a list is typed in one field, an item a line.
+
+`visit.to("view/approval/list")` is the address of an operating page, for a link to it. Its
+keywords are the verb's options, so a link to one run is
+`visit.to("view/run/show", task=str(run.task_id))`. A page that shows several kinds of wait tells
+them apart by `RunStatus.waiting_on`, the event a parked run waits on (`reply:A`, `followup:A`),
+and lists approvals from the approval records, never by counting parked runs; `operating.runs`
+reports the same parked run as `waiting`. A person
+whose roles lack one of the page's `needs` is refused it, and works from the index of operating
+pages instead, so give each person who signs in the roles the home page needs.
+
+A form on one of the application's pages that carries `hx-boost="true"` is answered in place by
+[htmx](https://htmx.org), which the server sends itself. When the act returns to the same page, or
+is refused, the answer replaces the page's main content and the scroll position holds; when it
+returns to another page, the browser goes there. A field marked `hx-preserve` keeps what was typed
+in it when the page returned has a field of the same `id`. A browser that runs no script sends the
+form and loads the answer.
+
+### Give the pages the application's look
+
+A system's `theme`, beside its `pages` in its `System`, is a `Theme` (`effective.theme`) put on
+every page, the operating pages and the refusals among them: the application's `name`, its `logo`
+as SVG, the `footer` its pages end with, and a `style` that sets its colors and type.
+
+```css
+:root {
+  --band: #2a7b7b; --band-foreground: #fff;
+  --link: light-dark(#2a7b7b, #7fc4c4);
+}
+```
+
+Each color is a CSS variable, which `effective.theme` lists, with a value for light and one for
+dark. Write a page in plain HTML: the base look, [Oat](https://oat.ink), styles the elements
+themselves, so a page needs few classes, and what one page alone needs is its `Page(style=)`.
+
+### Building a config in code
+
+`effective.config` is the same foundation beneath deployment files and command options:
+
+| operation | use |
+|---|---|
+| `cfg.given(name, value)` | bind a typed setting |
+| `cfg.declare(name, schema)` | require a setting that another part must supply |
+| `cfg.union(*parts)` | join parts that agree or bind different names; refuse conflicting values |
+| `cfg.over(base, change, layer=L)` | apply a deliberate override and retain the layer in its history |
+| `cfg.resolve(config, Model)` | validate and read the configuration as a model |
+| `cfg.digest(config)` | identify the resolved values |
+| `cfg.SecretRef(...)` | name a credential without storing its value in the configuration |
+
+Use `effective.config.files.deployed` to resolve deployment files, or `deployment_layers` to carry
+them into a run. [`examples/configured_research.py`](../examples/configured_research.py)
+composes [deep research's settings](../src/examples/deep_research/settings.py) with the facts asked
+of every subject, and fills in each subject as a layer of its own. Run it offline with
+`uv run python examples/configured_research.py`.
+
+## Host a deployment
+
+A deployment others reach signs people in through its identity provider, answers only at its
+origin, and serves a store it names by reference. Its sign-in is `operating.signin` of the kind
+`oidc`, and its store is `operating.store`, read through `operating.stores`, since a Postgres
+URL carries its password:
+
+```yaml
+operating:
+  people:
+    - {name: controller@example.com, roles: [approver]}
+  signin:
+    kind: oidc
+    issuer: https://issuer.example.com
+    client_id: firm-operating
+    origin: https://firm.example.com
+    scope: operate
+    client_secret: {scope: hosted, name: client_secret, purpose: redeem sign-in codes}
+    session: {scope: hosted, name: session, purpose: sign sessions}
+    people_by: email
+    roles_by: people
+    trusted_proxies: [10.0.0.0/8]
+    app_tokens: false
+  stores:
+    hosted:
+      kind: environ
+      variables: {client_secret: FIRM_CLIENT_SECRET, session: FIRM_SESSION_KEY, store: FIRM_STORE}
+  store: {scope: hosted, name: store, purpose: open the run store}
+```
+
+| setting | meaning |
+|---|---|
+| `issuer` | the identity provider, whose discovery document and signing keys the sign-in reads |
+| `origin` | the https origin the server answers at; `/signin/callback` under it is the redirect address to register |
+| `people_by` | the claim that names a person: one the issuer never reassigns, such as `oid` or `sub`, or `email` once the issuer has verified it |
+| `roles_by` | `people`: the roles `operating.people` gives the person; `claim`: the roles in the token's `roles` claim that the deployment defines |
+| `trusted_proxies` | the addresses or networks whose forwarded host and scheme the sign-in reads, such as a load balancer's |
+| `app_tokens` | whether a program's application token is admitted without the delegated `scope` |
+
+A browser signs in at `/signin`; a program sends an access token as a bearer. The firm's hosted
+server is a factory for `uvicorn`, over the deployment `FIRM_CONFIG` names:
+
+```sh
+FIRM_CONFIG=deploy/local.yaml:deploy/hosted.yaml \
+  uvicorn --factory examples.agentfirm.operate:hosted --host 0.0.0.0 --no-proxy-headers
+```
+
+`--no-proxy-headers` leaves the forwarded headers to the sign-in, which reads them from the
+proxies it trusts. The factory refuses a deployment whose sign-in is local or whose store is not a
+readable `postgresql://` or `sqlite://` URL. It reads the deployment and the store's secret once,
+when it starts, so a changed setting or a rotated password takes effect at the next start.
+
+### From an empty database on Google Cloud
+
+1. Create a Cloud SQL for PostgreSQL instance and a database, and keep its URL, for example
+   `postgresql://firm:PASSWORD@/firm?host=/cloudsql/PROJECT:REGION:INSTANCE`, in Secret Manager.
+2. Set the database up from a machine that reaches it: `firm store init --store "$FIRM_STORE"`.
+3. Register the server with the identity provider, with the redirect address
+   `https://ORIGIN/signin/callback`, and keep its client secret and a session key in Secret
+   Manager.
+4. Write the hosted layer above with a `gcp-secret-manager` store in place of `environ`, and the
+   address Cloud Run's front end connects from in `trusted_proxies`.
+5. Deploy the server to Cloud Run with the Cloud SQL connection, running the `uvicorn` command
+   above on the service's port, and a Cloud Run job, started on a schedule, that runs
+   `firm worker start --store "$FIRM_STORE" --until-empty` for runs whose worker stopped.
+
+Telemetry goes to Cloud Trace and a Cloud Storage archive as described under
+[Telemetry destinations](#telemetry-destinations); the pages then measure each run's graph from
+them.
+
+## Reference
+
+```console
+$ uv run firm
+firm
+
+| subcommand | what it does                                                    |
+| ---------- | --------------------------------------------------------------- |
+| `case`     | request the firm's cases                                        |
+| `invoice`  | list the firm's invoices, show one, and find those past due     |
+| `run`      | list runs, show one, and read its history                       |
+| `approval` | the approval requests awaiting a decision                       |
+| `event`    | the facts runs wait on                                          |
+| `ledger`   | a run's canonical record                                        |
+| `policy`   | the policies that govern the runs the store admits to the queue |
+| `budget`   | the runs waiting on more budget                                 |
+| `queue`    | the store's queues, each with its runs counted                  |
+| `store`    | set a store up for this release                                 |
+| `workflow` | the workflows the system registers                              |
+| `worker`   | claim and run the store's ready runs                            |
+| `serve`    | serve the operating pages                                       |
+
+`config show|check LINE`: print a command line's config, or check that it validates, and run nothing
+```
+
+The standalone `effective` CLI offers store operations. An application that supplies registration
+also offers `run start`, workflow inspection, and `worker start`; it adds `serve` separately.
+Use a command's `--help` for its options. Read
+[the firm example](../src/examples/agentfirm/README.md) for adapting cases, models, and books, and
+[the architecture](../wiki/concepts/architecture.md) for the implementation map.

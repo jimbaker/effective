@@ -27,6 +27,7 @@ from effective import config as cfg
 from effective.cli import command, configurable
 from effective.command import Records, Refusal
 from effective.command import run as run_command
+from effective.postgres import connect
 
 _FILE = re.compile(r"(\d{4})_([a-z0-9_]+)\.sql")
 
@@ -74,7 +75,7 @@ def applied(conn: psycopg.Connection[Any]) -> int:
 def migrate(dsn: str, *, through: int | None = None) -> list[Migration]:
     """Apply, in order, the migrations the database at `dsn` lacks, through the version `through`
     or the newest; the ones applied, none for a database already there."""
-    with psycopg.connect(dsn, autocommit=True) as conn:
+    with connect(dsn, autocommit=True) as conn:
         conn.execute(t"SELECT pg_advisory_lock({_LOCK})")
         try:
             conn.execute(
@@ -118,7 +119,7 @@ class Migrating(BaseModel):
 def _migrated(asked: Migrating) -> Records | Refusal:
     dsn = asked.database or os.environ.get("DATABASE_URL", "")
     if not dsn:
-        return Refusal(t"name the database: --database, or DATABASE_URL")
+        return Refusal("name the database: --database, or DATABASE_URL")
     return Records([Applied(version=m.version, name=m.name) for m in migrate(dsn)])
 
 

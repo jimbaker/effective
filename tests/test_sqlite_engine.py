@@ -107,6 +107,31 @@ def test_expired_lease_running_task_is_reclaimed():
     app.close()
 
 
+def test_a_claim_on_one_queue_leaves_another_queue_s_expired_task_as_it_is(tmp_path: Path):
+    """A claim fails an expired task on its last attempt only on its own queue: a worker of
+    another queue cannot hold or end it, so its own queue's worker decides it."""
+    store = str(tmp_path / "runs.db")
+    theirs, mine = SqliteApp(store, queue="theirs"), SqliteApp(store, queue="mine")
+
+    @theirs.register_task("t")
+    @mine.register_task("t")
+    def task(params, ctx):
+        return "ok"
+
+    tid = theirs.spawn("t", {"run_id": "r"}, max_attempts=1)
+    theirs.conn.execute(
+        "UPDATE tasks SET state='running', claimed_by='dead', claim_expires_at=? WHERE task_id=?",
+        (theirs.clock() - 100, tid),
+    )
+    theirs.conn.commit()
+
+    assert mine._claim() is None
+    row = theirs.conn.execute("SELECT state FROM tasks WHERE task_id=?", (tid,)).fetchone()
+    assert row[0] == "running"
+    theirs.close()
+    mine.close()
+
+
 def test_poison_task_reclaim_is_capped_at_max_attempts():
     """A worker that repeatedly dies with no exception reaching work_batch (process kill / DO
     eviction) leaves the task 'running'; the reclaim must NOT loop forever. Once attempts are
@@ -1221,4 +1246,3 @@ def test_a_park_a_deadline_has_passed_is_not_a_park_to_key_a_grant_on(tmp_path: 
         assert [r.waiting_on for r in read_sqlite_runs_conn(app.conn)] == ["ev:x"]
     finally:
         app.close()
-

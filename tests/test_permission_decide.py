@@ -1,7 +1,7 @@
 """The permission cascade's decision as a PURE transition (governed-boundaries §8.2).
 
 `decide` is to permission what `enforce_measured` is to budget: one total, deterministic,
-fail-closed definition of the ruling, lifted out of the driver that realizes it. These are the
+fail-closed definition of the decision, lifted out of the driver that realizes it. These are the
 pure-axis pins; `tests/test_decide_conformance.py` holds the live function to the Lean model's
 machine-derived rows, and `tests/test_permission.py` covers the driver (`cascade`) end to end.
 
@@ -50,7 +50,7 @@ def test_decide_is_total_over_every_short_sequence():
 
 
 def test_decide_is_deterministic():
-    """A pure function of (verdicts, default) — same inputs, same ruling, every time."""
+    """A pure function of (verdicts, default) — same inputs, same decision, every time."""
     for seq in _sequences(3):
         first = decide(seq)
         assert decide(seq) == first
@@ -91,7 +91,7 @@ def test_decisive_partitions_the_alphabet():
 def test_a_decisive_verdict_absorbs_every_suffix():
     """**Suffix absorption** — the property that makes the driver's short-circuit sound.
 
-    If a prefix ends decisive, appending ANY continuation cannot change the ruling. So the
+    If a prefix ends decisive, appending ANY continuation cannot change the decision. So the
     driver, which stops collecting at the first decisive verdict, computes the same decision
     the full tier list would have — while never running the tiers that would have parked."""
     for prefix in _sequences(2):
@@ -104,7 +104,7 @@ def test_a_decisive_verdict_absorbs_every_suffix():
 @pytest.mark.parametrize("seq", _sequences(3))
 def test_the_driver_realizes_exactly_what_decide_rules(seq: tuple[Verdict, ...]):
     """Driver/transition agreement: `cascade` over rules-tiers emitting `seq` forwards iff
-    `decide(seq)` allows, and raises `Refused` with the ruling's reason iff it denies."""
+    `decide(seq)` allows, and raises `Refused` with the decision's reason iff it denies."""
     gate = cascade([rules(lambda op, v=v: v) for v in seq])
     match decide(seq):
         case Allow():

@@ -23,6 +23,7 @@ docs-check` fails when the table is stale; `just formal-modules` writes it.
 | `Effective.Budget` | `Effective/Budget.lean` | a measured budget under `gather`, and why each branch decides alone | run-induction, budget-branches |
 | `Effective.Choice` | `Effective/Choice.lean` | a race's choice | race-choice |
 | `Effective.Config` | `Effective/Config.lean` | the config combinator's algebra | config-regrouping |
+| `Effective.ConfigFamily` | `Effective/ConfigFamily.lean` | a family of names in the config algebra | config-regrouping |
 | `Effective.ConfigRefine` | `Effective/ConfigRefine.lean` | the finite config evaluator refines the config algebra | config-regrouping |
 | `Effective.ConfigValue` | `Effective/ConfigValue.lean` | a config value's canonical form | config-regrouping |
 | `Effective.Core.Code` | `Effective/Core/Code.lean` | Prefix codes: why a concatenated key can be read back | name-encoding |

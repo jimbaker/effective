@@ -672,7 +672,7 @@ def _skeleton(
 # `_refuse_forged_frames` is GONE. It refused the frame delimiter in a template
 # STATIC, on the grounds that a frame is never something a key template supplies. Under this
 # grammar a frame IS a leading term and `;` is the term separator, so a static carrying one is the
-# author composing a sequence — which is exactly what `event;{key}` and `approve;{op_key}` do.
+# author composing a sequence — which is exactly what `event;{key}` and `govern:…;{op_key}` do.
 #
 # The fence did not disappear, it moved to where the untrusted values are: `Segment` refuses every
 # separator at construction, `step_key` refuses one in an author's step name, and `scope_prefix`

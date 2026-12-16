@@ -131,12 +131,8 @@ def _lane(sku: str, order_id: str) -> Effect[Line]:
             # Nobody's groceries get swapped without a word. The park sits INSIDE the lane, so
             # the sibling lines' work holds while this one waits.
             #
-            # `swap:`, not `approve:` — the substrate REFUSES the latter, and the refusal is the
-            # rule working rather than an inconvenience: `approve:` is an authority namespace the
-            # substrate delivers into, and Absurd's events are global per queue first-emit-wins,
-            # so an authored await by that name would consume an answer meant for a gate. The name
-            # is scoped on the ORDER, which is this question's subject; run-scoping it would make
-            # the workflow unforkable.
+            # The name is scoped on the order, which is this question's subject; run-scoping it
+            # would make the workflow unforkable.
             answer = yield from await_event(compose_key(t"swap:{Subject(order_id)}"), str)
             substituted = offer if answer.startswith("ok") else ""
 
@@ -223,7 +219,7 @@ def items_in(key: str) -> tuple[str, ...]:
 class Answers(Mapping[str, object]):
     """The canned side of the run, answered by PLACEMENT rather than by a spelled key.
 
-    Note what is NOT here: `approve:{order_id}`. An unanswered await is what parks the run; the
+    Note what is NOT here: `swap:{order_id}`. An unanswered await is what parks the run; the
     shopper's word arrives through `resume`."""
 
     def __init__(self, cart: tuple[Item, ...]) -> None:

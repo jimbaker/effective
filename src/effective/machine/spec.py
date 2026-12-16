@@ -144,7 +144,7 @@ class Report[V: StrEnum, R: Measured = CommandRun]:
 
     `Evidence` remains the FUSED form's currency: `specs.fuse` hands a worker's `Evidence` to a
     judge and lifts the pair into one of these. The two types differ by exactly one field, and
-    that is the distinction — evidence is what you produced, a report is evidence plus a ruling
+    that is the distinction — evidence is what you produced, a report is evidence plus a decision
     on it."""
 
     @classmethod

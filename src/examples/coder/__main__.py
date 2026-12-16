@@ -158,7 +158,7 @@ CODING = cfg.union(
 def coding(asked: Coding) -> int | Refusal:
     """Run the coder as `asked`, unless it names a skill with no pack to find it in."""
     if asked.skill and asked.skills is None:
-        return Refusal(t"--skill names a skill in the pack --skills gives")
+        return Refusal("--skill names a skill in the pack --skills gives")
     pack = (
         SkillRegistry.in_memory({}) if asked.skills is None else SkillRegistry.load(asked.skills)
     )

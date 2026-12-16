@@ -16,12 +16,21 @@ tree as it is; what changed and why goes in the commit message.
 
 ## What a reader opens first
 
+The reading order, which the top README's "Learn more" follows. Each page uses only the concepts
+the pages before it explain.
+
 ```
 run something first? ─────────────► first-workflow.md        (one command: run, resume, guardrail)
                                        │
 new to Effective? ────────────────► intro.md                 (the model in ten minutes)
                                        │
-the concepts in depth? ───────────► effective-101.md         (the concepts, in order)
+the concepts in depth? ───────────► effective-101.md         (the authoring API, in order)
+                                       │
+building a system people operate? ► operating.md             (verbs, deployment, pages, hosting)
+                                       │                       then the examples' READMEs:
+                                       │                       src/examples/agentfirm, deep_research
+                                       │
+building with a coding agent? ────► co-development.md        (a first workflow to deployment)
                                        │
 need the semantics? ──────────────► effective-design.md      (ops, small-step rules, keys)
                                        │

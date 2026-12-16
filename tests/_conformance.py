@@ -703,7 +703,7 @@ def scoped_metered_trip_wf(run_id: str):
     emitter could compute it. Awaiting through the scoped ctx made it `rec:0;budget-grant:…`,
     which nothing emits — the run parked unwakeably.
 
-    Contrast an `approve;{…}:{op_key}` park, which stays frame-qualified because it names an OP
+    Contrast a `govern:{…};{op_key}` park, which stays frame-qualified because it names an OP
     OCCURRENCE and the frame is what stops one emission approving a sibling."""
 
     def body():
@@ -732,7 +732,7 @@ def metered_gather_trip_wf(run_id: str):
 
 # ── run_code: the segment machine on the durable path ─────────────
 class Approval(BaseModel):
-    """The reviewer's ruling for the `human` cascade tier (duck-typed fields)."""
+    """The reviewer's decision for the `human` cascade tier (duck-typed fields)."""
 
     decision: str
     rationale: str = ""
@@ -1836,10 +1836,14 @@ class SqliteBackend:
         max_attempts: int | None = None,
     ) -> str:
         """The `effective.interpreters.tools.Spawner` a spawn tool enqueues through on this
-        engine."""
+        engine, on the queue the spawn names, as the Absurd backend's does."""
         return str(
             self.app.spawn(
-                task_name, params, idempotency_key=idempotency_key, max_attempts=max_attempts
+                task_name,
+                params,
+                idempotency_key=idempotency_key,
+                max_attempts=max_attempts,
+                queue=queue,
             )
         )
 

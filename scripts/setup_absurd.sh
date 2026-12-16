@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Bootstrap the local Absurd substrate for `effective` (sandbox Postgres).
 #
-# Requires a running local Postgres. Idempotent: safe to re-run. Applies the
-# *vendored*, pinned schema (infra/absurd/PIN.txt — absurd 0.5.1, matched to
-# absurd-sdk 0.5.1), migrating an older install in place.
+# Requires a running local Postgres. Idempotent: safe to re-run. Makes the role and the database,
+# then `effective store init` applies the vendored, pinned schema
+# (src/effective/engines/absurd_schema/PIN.txt), migrating an older install in place.
 #
 # Needs no superuser step: absurd has had no uuid-ossp dependency since 0.5.0, so there is no
 # `CREATE EXTENSION`. The role/database creation assumes rights over the local cluster.
@@ -15,7 +15,6 @@ DB=effective
 ROLE=effective
 PW=effective
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SQL="${ROOT}/infra/absurd/absurd.sql"
 DSN="postgresql://${ROLE}:${PW}@localhost:5432/${DB}"
 
 echo "==> role ${ROLE}"
@@ -37,45 +36,11 @@ if [[ "$(psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='${DB}'"
   createdb -O "${ROLE}" "${DB}"
 fi
 
-echo "==> apply pinned absurd.sql as ${ROLE} (fresh install, or migrate in place)"
-# absurd.sql uses bare CREATE FUNCTION, so it cannot be re-applied over an existing
-# install. A present schema is therefore NOT the same question as an up-to-date one:
-# checking only for presence is how a re-vendor reaches every fresh database and none
-# of the ones we already run on. Compare versions and apply the vendored migrations.
-applied=$(PGPASSWORD="${PW}" psql "${DSN}" -tAc \
-  "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='absurd' AND p.proname='create_queue'")
-if [[ "${applied}" == "0" ]]; then
-  PGPASSWORD="${PW}" psql "${DSN}" -v ON_ERROR_STOP=1 -f "${SQL}" >/dev/null
-  echo "    installed $(PGPASSWORD="${PW}" psql "${DSN}" -tAc 'SELECT absurd.get_schema_version()')"
-else
-  have=$(PGPASSWORD="${PW}" psql "${DSN}" -tAc "SELECT absurd.get_schema_version()")
-  want=$(sed -n 's/^tag: //p' "${ROOT}/infra/absurd/PIN.txt")
-  [[ "${have}" == "${want}" ]] && echo "    absurd schema already at ${have} — nothing to do"
-  # One vendored step at a time (`{from}-{to}.sql`), so an install two releases back migrates.
-  while [[ "${have}" != "${want}" ]]; do
-    steps=("${ROOT}/infra/absurd/migrations/${have}-"*.sql)
-    mig="${steps[0]}"
-    if [[ ${#steps[@]} -ne 1 || ! -f "${mig}" ]]; then
-      echo "    no single vendored migration from ${have} toward ${want} (looked for ${have}-*.sql)" >&2
-      exit 1
-    fi
-    next=$(basename "${mig}" .sql); next="${next#"${have}"-}"
-    echo "    migrating ${have} -> ${next}"
-    PGPASSWORD="${PW}" psql "${DSN}" -v ON_ERROR_STOP=1 -f "${mig}" >/dev/null
-    now=$(PGPASSWORD="${PW}" psql "${DSN}" -tAc "SELECT absurd.get_schema_version()")
-    [[ "${now}" == "${next}" ]] || { echo "    MIGRATION DID NOT TAKE: still ${now}" >&2; exit 1; }
-    have="${now}"
-  done
-fi
-
-echo "==> queue 'default'"
-has=$(PGPASSWORD="${PW}" psql "${DSN}" -tAc "SELECT count(*) FROM absurd.list_queues() WHERE queue_name='default'")
-if [[ "$has" != "1" ]]; then
-  PGPASSWORD="${PW}" psql "${DSN}" -v ON_ERROR_STOP=1 -c "SELECT absurd.create_queue('default');" >/dev/null
-fi
-
-echo "==> apply our schema (effective.migrate: the ledger and the root scope)"
-( cd "${ROOT}" && DATABASE_URL="${DSN}" uv run python -m effective.migrate )
+echo "==> Absurd's schema, the queue 'default', and our tables (effective store init)"
+# The pinned schema is vendored in the package (src/effective/engines/absurd_schema): the verb
+# installs it on a fresh database or applies its migrations one release at a time, creates the
+# queue, and applies effective.migrate, so these steps exist in one place.
+( cd "${ROOT}" && uv run effective store init --store "${DSN}" >/dev/null )
 
 # The TEMPLATE the parallel test lane copies, taken from `${DB}` the moment it is up to date.
 # Refreshed on every run because `just migrate` reaches `${DB}` and not the template, and a

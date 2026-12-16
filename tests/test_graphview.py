@@ -34,11 +34,15 @@ from effective.graph.view import (
     branch_path,
     fold_cycles,
     format_cost,
+    format_duration,
     from_keys,
     identity,
     kind_of,
     levels_of,
+    phased,
     project,
+    regroup,
+    restrict,
     strip_branches,
     summarize,
     to_interleaving,
@@ -411,7 +415,7 @@ def test_a_scope_that_NAMES_rather_than_counts_is_not_folded():
 def test_a_scope_with_no_coordinate_is_not_folded():
     """`improve`'s `seed` frame carries nothing to index, so there is no second execution it could
     be confused with — and the seed IS scored at a different program position from a round's
-    candidate. It needs no ruling; a coordinate-free term simply is not an unrolling one."""
+    candidate. It needs no decision; a coordinate-free term simply is not an unrolling one."""
     trace = [placed_step("score", "llm", "seed;"), placed_step("score", "llm", "cand:0,0;")]
     assert trace[0] in [n.key for n in fold_cycles(from_keys("r1", trace), drop=(Index,)).nodes]
 
@@ -425,8 +429,8 @@ def test_a_scope_the_map_cannot_resolve_is_KEPT_and_hides_nothing_behind_it():
     It also does not block what sits behind it: the walk continues past a term it could not
     project, so an `Index` nested inside a stranger's scope still folds. The walk once truncated
     there, letting one unresolved frame keep every frame behind it."""
-    unruled = ["vendor:7;step;tool:a", "vendor:8;step;tool:a"]
-    assert len(fold_cycles(from_keys("r1", unruled), drop=(Index,)).nodes) == 2
+    undecided = ["vendor:7;step;tool:a", "vendor:8;step;tool:a"]
+    assert len(fold_cycles(from_keys("r1", undecided), drop=(Index,)).nodes) == 2
 
     nested = ["vendor:7;d:0;step;tool:a", "vendor:7;d:1;step;tool:a"]
     assert [
@@ -1476,6 +1480,23 @@ def test_a_real_but_tiny_cost_does_not_render_as_zero():
     assert format_cost(0.0) == "$0.0000"  # measured-and-free stays the plain form
 
 
+@pytest.mark.parametrize(
+    ("ns", "shown"),
+    [
+        (1, "1ns"),
+        (999, "999ns"),
+        (19_986, "20µs"),
+        (999_000, "999µs"),
+        (2_688_326, "2.7ms"),
+        (750_000_000, "750ms"),
+        (0, "0ns"),
+    ],
+)
+def test_a_real_but_short_duration_does_not_render_as_zero(ns, shown):
+    """A positive duration never reads as zero, and one under ten milliseconds keeps a tenth."""
+    assert format_duration(ns) == shown
+
+
 def test_a_measured_zero_renders_distinguishably_from_unmeasured():
     """`Node.cost` is `float | None` so "free" and "unmeasured" cannot collapse: a model call
     whose usage carried no price is measured and free (`0.0`). A renderer testing truthiness
@@ -1569,6 +1590,45 @@ def test_order_folds_as_the_minimum_so_a_node_sorts_where_it_FIRST_ran():
     assert [node.order for node in fold_cycles(graph, drop=(Index,)).nodes] == sorted(
         node.order for node in fold_cycles(graph, drop=(Index,)).nodes
     )
+
+
+def test_regrouping_a_folded_graph_keeps_what_its_edges_counted():
+    """A quotient of a quotient, as several runs' folded graphs summed by key: an edge already
+    standing for two transitions still stands for two."""
+    folded = fold_cycles(from_keys("r1", ["ask", "act", "ask#2", "act#2", "ask#3"]), drop=(Index,))
+    again = regroup(folded, lambda key: key, dropped=folded.dropped)
+    assert {(e.src, e.dst): e.count for e in again.edges} == {
+        (e.src, e.dst): e.count for e in folded.edges
+    }
+    assert max(e.count for e in folded.edges) > 1
+
+
+def test_a_selection_of_a_selection_lists_what_each_hid():
+    graph = from_keys("r", ("governed", "step;tool:a", "step;tool:b"))
+    once = restrict(graph, lambda node: node.key != "governed")
+    assert restrict(once, lambda node: node.key != "step;tool:a").hidden == (
+        "governed",
+        "step;tool:a",
+    )
+
+
+def test_a_run_drawn_in_phases_passes_through_each_once_and_may_return_to_one():
+    """Two ops of a phase are one visit to it; a phase the run returns to makes a cycle; and a
+    ledger read, which no phase names, is crossed."""
+    keys = ("step;tool:read_a", "step;tool:read_b", "ledger-read;all")
+    assert kind_of(keys[2]) == "read"
+    graph = from_keys("r", (*keys, "step;tool:pay", "step;tool:read_c"))
+
+    drawn = phased(graph, lambda key: "reading" if "read_" in key else "paying")
+
+    assert [(n.key, n.kind, n.count) for n in drawn.nodes] == [
+        ("reading", "phase", 1),
+        ("paying", "phase", 1),
+    ]
+    assert drawn.nodes[0].members == (keys[0], keys[1], "step;tool:read_c")
+    assert drawn.edges == (Edge("reading", "paying", 1), Edge("paying", "reading", 1))
+    assert drawn.cyclic
+    assert drawn.hidden == (keys[2],)
 
 
 def test_regroup_rebuilds_EVERY_field_of_a_node():

@@ -100,8 +100,7 @@ class Session:
 def _plan(task: Task, run_id: str) -> Effect[str]:
     """Say what will be done, and get a human's word before anything touches the world."""
     yield from ask_llm("draft", f"Plan the work: {task.goal}", str)
-    # `review:`, not `approve:` — the latter is a substrate authority namespace and is refused for
-    # an authored await. The name is scoped on the RUN, which is this question's subject.
+    # The name is scoped on the run, which is this question's subject.
     return (yield from await_event(compose_key(t"review:{Run(run_id)}"), str))
 
 

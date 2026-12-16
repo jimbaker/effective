@@ -4,14 +4,14 @@ The model's workflow calls two tools and, after the second, raises on the value 
 the first when that value is bad; it may catch a refusal, and an op layer may answer an error at
 either call with a fallback. The engine's retry runs at once, as on SQLite and on Absurd's
 default strategy. Each read the model takes is scripted on the code: the tool returns a value,
-returns its canonical twin (a dict whose keys the tape gives back in another order), raises, or
-refuses, or the
-store fails before the call or after it, losing the write. The whole run is taken at once, and
-the tape and what the run shows are compared with the model's at every step
+returns a value whose twin the tape gives back (a dict, its keys in another order), raises, or
+refuses, or the store fails before the call or after it, losing the write. The whole run is taken
+at once, and the tape and what the run shows are compared with the model's at every step
 (`tests/_replay.py`'s `replay_scheduled`)."""
 
 import sqlite3
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any
 
 import _itf as itf
@@ -42,22 +42,24 @@ def tool(k: int) -> str:
     return f"op{k}"
 
 
-TWIN = ("zz", "a")
-"""A twin's keys in the order the tool returns them. Both engines give a recorded dict back with
-its keys in another order, `a` first."""
+TWIN = ("a", "zz")
+"""A twin's keys as the run that records it is handed them, which is both engines' stored order:
+no value they keep comes back changed. `_Store` gives it back with its keys the other way, as the
+model lets a store do."""
 
 
 def twin(value: str) -> dict[str, Any]:
-    return dict(zip(TWIN, (value, 0), strict=True))
+    return dict(zip(TWIN, (0, value), strict=True))
 
 
-def seen(value: Any) -> str:
+def seen(value: Any, recorded: Callable[[], Any]) -> str:
     """A value user code was handed, in the model's terms: a twin in the tool's key order is the
-    value it carries, and one in another order is the twin the tape gives back."""
+    value it carries, and the value the tape `recorded`, in the other order, is the twin it gives
+    back."""
     match value:
-        case dict() if tuple(value) == TWIN:
-            return value["zz"]
-        case dict():
+        case {"a": 0, "zz": str(carried)} if tuple(value) == TWIN:
+            return carried
+        case dict() if tuple(value) == TWIN[::-1] and value == recorded():
             return "canon"
         case str():
             return value
@@ -141,7 +143,7 @@ class RetryRun:
                     if not prog["catches"]:
                         raise
                     got = "refused"
-                run.handed[k] = seen(got)
+                run.handed[k] = seen(got, partial(run.recorded, k))
             run.reach("finish")
             if prog["bug"] and run.handed[0] in BADS:
                 raise ValueError("user code raised on the value it was handed")
@@ -205,6 +207,10 @@ class RetryRun:
         states = self.backend.checkpoint_states(self.task)
         return {k.stored(): v for k, v in states.items() if not is_engine_internal(k.stored())}
 
+    def recorded(self, k: int) -> Any:
+        """The value the tape holds for op `k`."""
+        return self.tape().get(self.keys[k])
+
     def tapes(self) -> list[dict[str, Any]]:
         return self.taped
 
@@ -233,7 +239,7 @@ class RetryRun:
 
 class _Store:
     """The engine's ctx, its step failing where the run scripts a store error: before the call,
-    or after it, losing the write."""
+    or after it, losing the write. A recorded dict comes back with its keys the other way."""
 
     def __init__(self, ctx: Any, run: RetryRun) -> None:
         self._ctx = ctx
@@ -247,7 +253,17 @@ class _Store:
                 thunk()
                 raise sqlite3.OperationalError("the store lost the write")
             case _:
-                return self._ctx.step(name, thunk)
+                ran: list[bool] = []
+
+                def noted() -> Any:
+                    ran.append(True)
+                    return thunk()
+
+                match self._ctx.step(name, noted):
+                    case dict() as recorded if not ran:
+                        return dict(reversed(recorded.items()))
+                    case value:
+                        return value
 
     def __getattr__(self, attr: str) -> Any:
         return getattr(self._ctx, attr)

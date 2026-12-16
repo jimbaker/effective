@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from effective import runread
+from effective import operating, runread
 from effective.api import append_ledger, await_event, call_tool, compose_key
 from effective.cost import MeteredInterpreter, Usage
 from effective.engines import open
@@ -17,16 +17,16 @@ from effective.engines.sqlite import SqliteApp, SqliteLedger, read_only
 from effective.handlers.durable import DurableHandler
 from effective.keys import Segment
 from effective.ops import LedgerRow
-from effective.permission import Governance, MandateConfig
+from effective.permission import ApprovalPolicy, Governance
 from effective.runread import StoreNotFound, UnreadableLocation
 from effective.runs import RunState
 
-WRITE_OFF = MandateConfig(
+WRITE_OFF = ApprovalPolicy(
     policy="approve-write-off",
     row="write-off",
     prompt="approve this write-off?",
     measure="amount",
-    rulers={"controller": 1000},
+    approvers={"controller": 1000},
     terms=("amount",),
 )
 
@@ -138,6 +138,35 @@ def test_one_run_read_by_url_shows_its_record_its_park_and_its_ledger(store):
     assert [p.task_id for p in runread.parks(url, parked, queue=queue)] == [parked]
     assert runread.parks(url, by_name["ok"].task_id, queue=queue) == ()
     assert runread.tape(url, by_name["ok"].task_id, queue=queue)
+
+
+def test_every_run_s_keys_read_at_once_are_the_keys_of_each_run_s_tape(store):
+    """`keys()` reads every run's tape but its states, which a page over many runs does without."""
+    engine, url, queue = store
+    _ran(engine)
+    _ran(engine)
+    with runread.opened(url, queue=queue) as reads:
+        tapes = {run.task_id: reads.tape(run.task_id) for run in reads.runs()}
+        kept = {task: tuple(c.key for c in tape) for task, tape in tapes.items() if tape}
+        assert reads.keys() == kept
+    assert any(len(keys) > 1 for keys in kept.values())
+
+
+def test_a_run_that_moves_on_between_two_reads_is_read_in_one_state(store):
+    """A page that counts runs reads their states and then their keys: a run finished between the
+    two would otherwise count as waiting in a phase it waited in no longer."""
+    engine, url, queue = store
+    _ran(engine)
+    with runread.opened(url, queue=queue) as reads:
+        (parked,) = (run for run in reads.runs() if run.state == RunState.PARKED)
+        assert parked.waiting_on is not None
+        operating.send(url, parked.waiting_on, {}, queue=queue)
+        for _ in range(4):
+            engine.work_batch()
+        assert [park.task_id for park in reads.parks()] == [parked.task_id]
+        assert reads.runs()[0].state == RunState.PARKED
+    (moved,) = (run for run in runread.runs(url, queue=queue) if run.task_id == parked.task_id)
+    assert moved.state == RunState.COMPLETED
 
 
 def test_the_roots_history_reads_every_revision_in_order_with_who_set_it(store):

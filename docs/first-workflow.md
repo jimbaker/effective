@@ -207,6 +207,7 @@ a changed program; [`wiki/concepts/testing.md`](../wiki/concepts/testing.md) say
 | to | read |
 |---|---|
 | the model in ten minutes: generator, handler, tape, layers, combinators | [intro.md](intro.md) |
-| the op set, the author surface, and why resume is replay | [effective-101.md](effective-101.md) §2, §3 and §5.3 |
-| park for a human with `await_event`, resumed by replay | [effective-101.md](effective-101.md) §5.3, and `await_event` in [`src/effective/api.py`](../src/effective/api.py) |
+| the op set, the author surface, and why resume is replay | [effective-101.md](effective-101.md) §2, §3, and §4.1 |
+| park for a human with `await_event`, resumed by replay | [effective-101.md](effective-101.md) §4.1, and `await_event` in [`src/effective/api.py`](../src/effective/api.py) |
 | testing a workflow | [`wiki/concepts/testing.md`](../wiki/concepts/testing.md) |
+| a system people operate: its verbs, deployment, and pages | [operating.md](operating.md) |

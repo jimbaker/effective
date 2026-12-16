@@ -34,6 +34,7 @@ RENDERED = table(["policy"], [["x|y"]])
         (Report(t"partial", code=1), 1, "partial\n", ""),
         (Refusal(t"no {NAME}"), 2, "", "no a\\_b\n"),
         (Refusal(RENDERED, code=64), 64, "", RENDERED + "\n"),
+        (Refusal("name a **store**"), 2, "", "name a **store**\n"),
         (
             Found(name=NAME, hosts=["a|b"]),
             0,
@@ -50,6 +51,7 @@ RENDERED = table(["policy"], [["x|y"]])
         "a report with its code",
         "a refusal",
         "a refusal with its code",
+        "a refusal written as a literal, its markup as written",
         "a model, as its JSON",
     ],
 )
@@ -168,6 +170,22 @@ def test_a_format_the_environment_names_that_no_command_writes_is_refused(monkey
     assert FORMAT_VARIABLE in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("env", "code", "out"),
+    [(None, 1, DUMPED), ("yaml", 2, [])],
+    ids=["records written", "no format writes them"],
+)
+def test_a_refusal_after_records_reaches_stderr_whatever_becomes_of_them(
+    monkeypatch, capsys, env, code, out
+):
+    if env is not None:
+        monkeypatch.setenv(FORMAT_VARIABLE, env)
+    partway = Records(HOSTS, refused=Refusal(t"refused partway", code=1))
+    assert run(lambda argv: partway, []) == code
+    said = capsys.readouterr()
+    assert (jsonl(said.out), "refused partway" in said.err) == (out, True)
+
+
 class Measured(BaseModel):
     kind: Literal["measured"] = "measured"
     value: float
@@ -204,3 +222,13 @@ def test_a_list_of_records_is_the_json_each_record_writes_alone(monkeypatch, for
 )
 def test_a_model_whose_json_is_no_object_is_a_table_of_its_value(found, rows):
     assert md_rows(written_md(found)) == rows
+
+
+def test_a_refusal_admits_a_literal_and_refuses_text_flattened_from_a_value():
+    """The type checker states this half: a literal is markup the author wrote, and text built
+    from a value carries no holes for the processor to escape, so it must come as a template."""
+    name = str(NAME)
+    Refusal("no store named")
+    Refusal(t"no store named {name}")
+    Refusal(f"no store named {name}")  # ty: ignore[invalid-argument-type]
+    Refusal("no store named " + name)  # ty: ignore[invalid-argument-type]

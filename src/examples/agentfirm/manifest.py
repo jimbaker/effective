@@ -11,7 +11,6 @@ from pydantic import BaseModel, ConfigDict
 from effective.handlers.base import content_digest
 from effective.keys import Key
 
-from .ar import Round
 from .cases import Case
 from .knowledge import NO_RULES, Mismatched, Pinned, adoption_of
 from .settle import Settlement
@@ -26,7 +25,7 @@ class Manifest(BaseModel):
     | field        | what it pins                                                |
     |--------------|-------------------------------------------------------------|
     | `case`       | the invoice, the payment and the documents, by content      |
-    | `round`      | the books and the round the run settles in                  |
+    | `books`      | the books its knowledge and its settlement are kept in      |
     | `critic`     | whether the firm engages its critic                         |
     | `knowledge`  | the snapshot of the firm's rules it reads                   |
     | `arm`        | the experiment arm the run was assigned to                  |
@@ -34,31 +33,20 @@ class Manifest(BaseModel):
     | `models`     | the model behind each role                                  |
     | `budget`     | the dollar cap on the run's spend; `None` for none          |
     | `config`     | the digest of the config that stood the run up, if one did  |
-    | `settlement` | how a settlement through `settle_cash` is run, if it is one |"""
+    | `settlement` | how its settlement is run, and by which run                  |"""
 
     model_config = ConfigDict(frozen=True)
 
     case: Case
-    round: Round
+    books: str
     critic: bool
     knowledge: Pinned
     arm: str = "main"
     code: str
     models: Mapping[str, str]
+    settlement: Settlement
     budget: Decimal | None = None
     config: str | None = None
-    settlement: Settlement | None = None
-
-    @property
-    def books(self) -> str:
-        """The books the run's knowledge and settlement are kept in."""
-        return self.round.books
-
-    def settled(self) -> Settlement:
-        """How the admitted settlement is run."""
-        if self.settlement is None:
-            raise Unsettled(self.case.name)
-        return self.settlement
 
     @property
     def case_digest(self) -> str:
@@ -71,17 +59,6 @@ class Manifest(BaseModel):
     def admitted(cls, params: Mapping[str, Any]) -> Manifest:
         """The manifest a task was spawned with."""
         return cls.model_validate(params[MANIFEST])
-
-
-class Unsettled(ValueError):
-    """A manifest admitted with no settlement settings, run as a settlement."""
-
-    def __init__(self, case: str) -> None:
-        super().__init__(case)
-        self.case = case
-
-    def __str__(self) -> str:
-        return f"the manifest of {self.case} admits no settlement settings"
 
 
 def head(read: Callable[[Key], Mapping[str, Any] | None], books: str) -> Pinned:

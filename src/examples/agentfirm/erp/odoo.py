@@ -25,7 +25,6 @@ the first's claim.
 """
 
 import hashlib
-import os
 import re
 import xmlrpc.client
 from collections.abc import Callable, Collection, Iterable, Mapping
@@ -38,10 +37,12 @@ from functools import partial
 from typing import Any, Literal, Protocol, assert_never
 from urllib.parse import urljoin
 
-from effective.config.secrets import Credentialed, Credentials, Secret, SecretRef
+from effective.config.secrets import Credentialed, Credentials, SecretRef
+from effective.markdown import plain
 
-from ..cases import Case
+from ..cases import Case, Untermed
 from .port import (
+    NOTHING_TO_MATCH,
     Applied,
     Apply,
     Diverged,
@@ -68,6 +69,8 @@ from .port import (
 MODULE = "effective_keys"
 RETIRED = "effective.retired"
 """The model a retired key's claim names, with no record: no move lands under the key."""
+CUSTOMERS = "effective_customers"
+"""The `ir.model.data` module a customer the port opened is named under, so it is opened once."""
 DOCUMENTS = "effective_documents"
 """The `ir.model.data` module an issued invoice's document id is claimed under, apart from the
 idempotency keys, so that `keyed` counts keys only."""
@@ -168,6 +171,7 @@ FIELDS = [
     "invoice_date_due",
     "ref",
     "narration",
+    "invoice_origin",
     "reversed_entry_id/.id",
     "invoice_line_ids/name",
     "invoice_line_ids/quantity",
@@ -180,6 +184,18 @@ TRANSIENT = ("could not serialize", "deadlock detected")
 """What Odoo says, among a load's messages, when the database aborted it for a concurrent
 write: the load did not run, and may run again."""
 
+ENTRY = (
+    "id",
+    "move_type",
+    "amount_total",
+    "date",
+    "ref",
+    "reversed_entry_id",
+    "origin_payment_id",
+    "invoice_origin",
+)
+"""The fields of a move that `OdooErp._entry` reads an entry from."""
+
 DESCRIBED = (
     "move_type",
     "partner_id",
@@ -187,6 +203,7 @@ DESCRIBED = (
     "reversed_entry_id",
     "ref",
     "invoice_date_due",
+    "invoice_origin",
 )
 """The fields a keyed move is checked against the op by: a key names one move, and only it."""
 
@@ -207,14 +224,6 @@ ODOO_PASSWORD = SecretRef(scope="firm", name="odoo", purpose="erp")
 """The Odoo user's password, as the firm's config names it."""
 
 
-def environ_credentials(ref: SecretRef) -> Secret:
-    """The development provider: the Odoo password from `EFFECTIVE_ODOO_PASSWORD`, defaulting to
-    the one `just odoo-up` sets. It holds no other credential."""
-    if ref != ODOO_PASSWORD:
-        raise LookupError(ref.name)
-    return Secret(ref, os.environ.get("EFFECTIVE_ODOO_PASSWORD", "admin"))
-
-
 class XmlRpc(Credentialed):
     """Odoo's XML-RPC API, from the standard library. The password is resolved through
     `credentials` at each call that sends it, never held, and a refusal names the operation and
@@ -232,21 +241,6 @@ class XmlRpc(Credentialed):
         self.common = xmlrpc.client.ServerProxy(urljoin(url, "/xmlrpc/2/common"))
         self.models = xmlrpc.client.ServerProxy(urljoin(url, "/xmlrpc/2/object"), allow_none=True)
         self._uid: Any = None
-
-    @classmethod
-    def from_env(
-        cls, credentials: Credentials = environ_credentials, password: SecretRef = ODOO_PASSWORD
-    ) -> XmlRpc:
-        """The server whose origin `EFFECTIVE_ODOO_URL` names, defaulting to the pod `just odoo-up`
-        starts. Odoo serves its API at the origin's root, so a path on the URL is dropped."""
-        env = os.environ.get
-        return cls(
-            env("EFFECTIVE_ODOO_URL", "http://127.0.0.1:18069"),
-            env("EFFECTIVE_ODOO_DB", "spike"),
-            env("EFFECTIVE_ODOO_USER", "admin"),
-            credentials,
-            password,
-        )
 
     def call(self, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
         try:
@@ -291,6 +285,17 @@ class KeyRetired(Exception):
         return f"key {self.name} was retired"
 
 
+class CaseRefused(Exception):
+    """A case whose books the ERP refused to open."""
+
+    def __init__(self, case: str, refused: Refused) -> None:
+        super().__init__(case, refused)
+        self.case, self.reason = case, refused.reason
+
+    def __str__(self) -> str:
+        return f"the case {self.case} was not opened: {self.reason}"
+
+
 class RetireUnread(Unknown):
     """A retire whose claim on the key, or the move its claim names, did not read as landed."""
 
@@ -311,6 +316,18 @@ class PaymentUnread(Unknown):
 
     def __str__(self) -> str:
         return f"payment {self.payment} {self.what} {self.held!r}"
+
+
+class CustomerUnread(Unknown):
+    """A customer Odoo did not answer as loaded. Odoo's answer is left out, since a server may
+    repeat what the call carried."""
+
+    def __init__(self, customer: str) -> None:
+        super().__init__(customer)
+        self.customer = customer
+
+    def __str__(self) -> str:
+        return f"the customer {self.customer} did not load"
 
 
 class ClaimUnread(Unknown):
@@ -346,10 +363,14 @@ class Row:
     reverses: int | None = None
     document: str | None = None
     due: str | None = None
+    origin: str | None = None
+    """The invoice a memo is posted for, which Odoo keeps as the memo's source document."""
 
     def described(self, held: Mapping[str, Any]) -> Row:
         """The row that describes the move `held` reads as, with this row's date and reason; an
-        invoice's reference and due day are read too, so a key naming another invoice differs."""
+        invoice's reference and due day are read too, and the invoice a memo is for, so a key
+        naming another invoice differs. A memo posted before memos named their invoice has none,
+        and is taken as this row's."""
         reverses = _ids([held["reversed_entry_id"]])
         described = replace(
             self,
@@ -357,6 +378,7 @@ class Row:
             partner=held["partner_id"][0],
             amount=cents(held["amount_total"]),
             reverses=reverses[0] if reverses else None,
+            origin=held["invoice_origin"] or self.origin,
         )
         if self.document is None:
             return described
@@ -373,6 +395,7 @@ class Row:
             "invoice_date_due": self.due or "",
             "ref": self.reason if self.document is None else self.document,
             "narration": name,
+            "invoice_origin": self.origin or "",
             "reversed_entry_id/.id": "" if self.reverses is None else str(self.reverses),
             "invoice_line_ids/name": self.reason,
             "invoice_line_ids/quantity": "1",
@@ -386,9 +409,11 @@ KEY_NAME = re.compile(r"k_[0-9a-f]{32}")
 """A key's `ir.model.data` name, as a draft's narration carries it."""
 
 
-def name_of(key: str) -> str:
-    """The `ir.model.data` name an idempotency key is held under."""
-    return f"k_{hashlib.sha256(key.encode()).hexdigest()[:32]}"
+def name_of(key: str, books: str = "") -> str:
+    """The `ir.model.data` name an idempotency key is held under, in `books`: a key names an entry
+    of its own books, so two sets in one database each keep their own."""
+    held = document_name(books, key) if books else key
+    return f"k_{hashlib.sha256(held.encode()).hexdigest()[:32]}"
 
 
 def document_name(books: str, document: str) -> str:
@@ -409,7 +434,7 @@ class OdooErp:
     documents: Mapping[str, int]
     """The move of each invoice and payment the world holds, by the document's id."""
     books: str = ""
-    """The books' name, which an issued invoice's document id is claimed under. A deployment keeps
+    """The books' name, which a key and a document's id are claimed under. A deployment keeps
     one set of books in its database, under the empty name; runs that share one database keep
     theirs apart by naming them."""
 
@@ -430,6 +455,46 @@ class OdooErp:
             case unreachable:
                 assert_never(unreachable)
 
+    def open(self, case: Case) -> None:
+        """Hold `case` in these books, which are named: its customer, its invoice, and its payment,
+        both posted. A case opened again is held once."""
+        if case.terms is None:
+            raise Untermed(case.name)
+        invoice, payment = case.invoice, case.payment
+        if invoice.customer not in self._customers():
+            self._open_customer(invoice.customer)
+        issue = Issue(
+            document=invoice.id,
+            customer=invoice.customer,
+            amount=invoice.amount,
+            date=invoice.issued,
+            due=case.terms.due.isoformat(),
+            reason=plain(t"services for {invoice.period}"),
+        )
+        receive = Receive(
+            document=payment.id,
+            customer=payment.customer,
+            amount=payment.amount,
+            date=payment.received,
+        )
+        for op in (issue, receive):
+            opened = self.perform(op, plain(t"open {op.document}"))
+            if isinstance(opened, Refused):
+                raise CaseRefused(case.name, opened)
+
+    def _open_customer(self, name: str) -> None:
+        """A customer of these books, loaded under a name of its own in the database, or found
+        there once another opening has loaded it."""
+        held = plain(t"{CUSTOMERS}.{document_name(self.books, name)}")
+        row = [held, name, self.books]
+        match self.transport.call("res.partner", "load", ["id", "name", "ref"], [row]):
+            case {"ids": [int()]}:
+                return
+            case _ if name in self._customers():
+                return
+            case _:
+                raise CustomerUnread(name)
+
     def _unretired(self, key: str, landed: Callable[[], ErpResult]) -> ErpResult:
         """What `landed` answers, or a refusal when the key is retired: no draft under the key's
         name will post, so each is deleted."""
@@ -444,7 +509,7 @@ class OdooErp:
         """The entry the key names, a move or a received payment's, posted if it is still a
         draft, or the key held void. An entry that is not the memo expected is refused, before it
         is posted."""
-        name, found = name_of(key), Found.EXISTING
+        name, found = name_of(key, self.books), Found.EXISTING
         if self._claim(name, MODULE) is None:
             void = {"module": MODULE, "name": name, "model": RETIRED, "res_id": 0}
             try:
@@ -524,10 +589,8 @@ class OdooErp:
                 assert_never(unreachable)
 
     def entries(self, invoice: str) -> list[Entry]:
-        fields = ["move_type", "amount_total", "date", "ref", "reversed_entry_id"]
-        fields.append("origin_payment_id")
         domain = [("partner_id", "=", self._partner(invoice)), ("state", "=", "posted")]
-        rows = self.transport.call("account.move", "search_read", domain, fields, order="id")
+        rows = self.transport.call("account.move", "search_read", domain, [*ENTRY], order="id")
         return [self._entry(row) for row in rows]
 
     def residual(self, document: str) -> Decimal:
@@ -599,18 +662,18 @@ class OdooErp:
                 raise PaymentUnread(payment, unexpected, "reads as")
 
     def _customers(self) -> dict[str, list[int]]:
-        """The partners the books hold a document for, by name; two customers may share one."""
+        """The partners the books hold a document for, and those opened in books of this name, by
+        the partner's name; two customers may share one."""
         domain = [("id", "in", list(self.documents.values()))]
         rows = self.transport.call("account.move", "search_read", domain, ["partner_id"])
+        held = [tuple(row["partner_id"]) for row in rows if row["partner_id"]]
+        if self.books:
+            domain = [("ref", "=", self.books)]
+            rows = self.transport.call("res.partner", "search_read", domain, ["name"])
+            held += [(row["id"], row["name"]) for row in rows]
         named: dict[str, list[int]] = {}
-        for row in rows:
-            match row:
-                case {"partner_id": [int(partner), str(name)]} if partner not in named.get(
-                    name, []
-                ):
-                    named.setdefault(name, []).append(partner)
-                case _:
-                    pass
+        for partner, name in dict.fromkeys(held):
+            named.setdefault(name, []).append(partner)
         return named
 
     def _pair(self, entry: str, invoice: str) -> tuple[int, int] | Refused:
@@ -671,6 +734,7 @@ class OdooErp:
             period=row["date"][:7],
             reason=row["ref"] or "",
             reverses=reverses,
+            invoice=row["invoice_origin"] or None,
         )
 
     def _row(self, op: Issue | PostMemo | Reverse, fresh: bool) -> Row | Refused:
@@ -684,8 +748,13 @@ class OdooErp:
                     reason="a memo is a positive amount in cents", about={"amount": str(amount)}
                 )
             case PostMemo(invoice=invoice) if (owing := self._move(invoice)) is not None:
-                partner = self._read(owing, "partner_id")["partner_id"][0]
-                return Row("out_refund", partner, op.date, op.reason, op.amount)
+                held = self._read(owing, "partner_id", *ENTRY)
+                if self._entry(held).kind is not Kind.INVOICE:
+                    return Refused(
+                        reason="a memo is posted for an invoice", about={"ref": invoice}
+                    )
+                partner, document = held["partner_id"][0], held["ref"] or invoice
+                return Row("out_refund", partner, op.date, op.reason, op.amount, origin=document)
             case Reverse(entry=entry) if (move := self._move(entry)) is not None:
                 match self._reversal(move, op.reason):
                     case Row() if fresh and self._matches(move):
@@ -726,7 +795,7 @@ class OdooErp:
                 )
             case _:
                 return Refused(
-                    reason="no customer the books hold an invoice for",
+                    reason="no customer the books hold",
                     about={"customer": op.customer},
                 )
 
@@ -780,7 +849,7 @@ class OdooErp:
                 raise ClaimDiverged(name, unexpected)
 
     def _keyed(self, key: str, op: Issue | PostMemo | Reverse) -> ErpResult:
-        name = name_of(key)
+        name = name_of(key, self.books)
         landed = self._resolved(name)
         match landed, self._row(op, fresh=landed is None):
             case None, Refused() if self._resolved(name) is not None:
@@ -826,7 +895,7 @@ class OdooErp:
                 # a load whose answer was lost, may be another attempt's under the same key.
                 return Refused(reason=ANOTHER_MOVE, about={"move": str(draft)})
             case (draft, found):
-                pass
+                loaded = draft
             case unreachable:
                 assert_never(unreachable)
         if row.document is not None:
@@ -841,7 +910,7 @@ class OdooErp:
         with suppress(Unknown):
             self.transport.call("ir.model.data", "create", claim)
         match self._resolved(name):
-            case int(move) if move == draft:
+            case int(move) if move == loaded:
                 return move, found
             case int(move):
                 self._reap(name, move)
@@ -898,7 +967,7 @@ class OdooErp:
         """A customer's payment, landed as an issue is: a draft payment carrying the key's name
         in its `payment_reference`, checked against the op, its document claimed, then its key,
         then posted."""
-        name = name_of(key)
+        name = name_of(key, self.books)
         if (landed := self._resolved(name, model="account.payment")) is not None:
             return self._received(landed, op, Found.EXISTING)
         match self._payee(op):
@@ -1016,7 +1085,7 @@ class OdooErp:
                 )
             case _:
                 return Refused(
-                    reason="no customer the books hold an invoice for",
+                    reason="no customer the books hold",
                     about={"customer": op.customer},
                 )
 
@@ -1200,10 +1269,7 @@ class OdooErp:
             case Claim.UNDONE | Claim.RELEASED, _:
                 return _undone(entry, invoice)
             case Claim.REFUSED, _:
-                return Refused(
-                    reason="the entry had nothing left to apply, or the invoice owed nothing",
-                    about=_moves(entry, invoice),
-                )
+                return Refused(reason=NOTHING_TO_MATCH, about=_moves(entry, invoice))
             case Claim.APPLIED, (_, residual):
                 return Applied(residual=residual, found=Found.EXISTING)
             case None, ([_, *_], residual):
@@ -1235,7 +1301,7 @@ class OdooErp:
     ) -> tuple[Claim | None, Claim]:
         """`FENCE`'s answer for `op` on the apply keyed `applied`: the claim the key held, or
         `None` when this call landed, and the claim the key holds after the call."""
-        context = {"op": op, "name": name_of(applied), **asked}
+        context = {"op": op, "name": name_of(applied, self.books), **asked}
         claims = {claim.value for claim in Claim}
         match self.transport.call("ir.actions.server", "run", [self._fence()], context=context):
             case {"found": "created", "claim": str(claim)} if claim in claims:
@@ -1297,50 +1363,3 @@ def _moves(entry: int | None = None, invoice: int | None = None) -> dict[str, st
 def _ids(values: Iterable[Any]) -> list[int]:
     """The ids of many-to-one values, which Odoo reads as `[id, name]`."""
     return [value[0] for value in values if value]
-
-
-def seed(transport: Transport, cases: Iterable[Case], tag: str) -> dict[str, int]:
-    """Open each case's books: its customer, with `tag` as its reference, its posted invoice, and
-    its payment, posted; returns the move of each invoice and payment by the
-    document's id."""
-    (bank,) = transport.call("account.journal", "search", [("type", "=", "bank")], limit=1)
-    (outstanding,) = transport.call(
-        "account.account", "search", [("name", "=", "Outstanding Receipts")]
-    )
-    documents = {}
-    for case in cases:
-        invoice, payment = case.invoice, case.payment
-        customer = {"name": invoice.customer, "ref": tag}
-        partner = transport.call("res.partner", "create", customer)
-        line = {"name": "Platform fee", "quantity": 1, "price_unit": float(invoice.amount)}
-        move = transport.call(
-            "account.move",
-            "create",
-            {
-                "move_type": "out_invoice",
-                "partner_id": partner,
-                "invoice_date": invoice.issued,
-                "ref": invoice.id,
-                "invoice_line_ids": [(0, 0, line | {"tax_ids": []})],
-            },
-        )
-        transport.call("account.move", "action_post", [move])
-        record = transport.call(
-            "account.payment",
-            "create",
-            {
-                "payment_type": "inbound",
-                "partner_type": "customer",
-                "partner_id": partner,
-                "amount": float(payment.amount),
-                "date": payment.received,
-                "journal_id": bank,
-                "memo": payment.id,
-                "outstanding_account_id": outstanding,
-            },
-        )
-        with suppress(Unknown):
-            transport.call("account.payment", "action_post", [record])
-        (paid,) = transport.call("account.payment", "read", [record], ["move_id"])
-        documents[invoice.id], documents[payment.id] = move, paid["move_id"][0]
-    return documents

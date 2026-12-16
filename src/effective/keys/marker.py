@@ -415,7 +415,6 @@ class AuthorityTag(Tag):
 
 
 RESERVED_AUTHORITY_TAGS = (
-    "approve",
     "govern",
     "gate-state",
     "budget-grant",
@@ -432,12 +431,12 @@ a grant, a gate's park, a fork's identity.
 
 An event delivered by one of these answers a substrate question, and Absurd delivers by name
 first-emit-wins across the queue, so an author's await landing on one consumes it. A `Step` needs
-no such fence: its key opens with its own arm, so a step named `approve` keys `step;llm:approve`,
-which no `approve:` key can be, and the two regions are disjoint by construction. An await keeps
+no such fence: its key opens with its own arm, so a step named `govern` keys `step;llm:govern`,
+which no `govern:` key can be, and the two regions are disjoint by construction. An await keeps
 the fence because it is addressed by its EVENT NAME, which no arm touches; see
 `tests/test_op_key_injectivity.py::test_an_author_may_not_park_on_a_substrate_authority_name`.
 
-Matched as a parsed leading TAG, not as a `"approve:"`-style prefix, so there is no spelling to go
+Matched as a parsed leading TAG, not as a `"govern:"`-style prefix, so there is no spelling to go
 stale. The arm tags are not here at all: an author's step `ledger` composes `step;llm:ledger` and
 is disjoint by construction rather than by enumeration."""
 

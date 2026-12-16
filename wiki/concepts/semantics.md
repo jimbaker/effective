@@ -54,7 +54,7 @@ premise is the whole of durability.
 | Resume | a worker claims the task | $W$ re-runs from the start, and every committed name takes Step-Replay |
 
 A park is a crash the workflow asked for. Resume re-runs the workflow, re-derives the await's name
-from recorded state, and finds the payload under it: [`docs/effective-101.md`](../../docs/effective-101.md) §5.3 draws the
+from recorded state, and finds the payload under it: [`docs/effective-101.md`](../../docs/effective-101.md) §4.1 draws the
 sequence. The Gather rule's disjointness side condition is what key injectivity buys
 ([`docs/effective-design.md`](../../docs/effective-design.md) §5); disjoint names still say nothing about two branches touching one
 outside row.
@@ -101,7 +101,7 @@ instruments.
 | a step is deterministic for a fixed oracle, and a checkpoint forces replay | Step-Run, Step-Replay | proved ([`Step.lean`](../../formal/lean/Effective/Step.lean): `step_deterministic`, `replay_stable`) |
 | a ledger row once written stays, an append answers the row on record or is refused, and neither bookkeeper is a function of the other | Ledger-Append, Ledger-Held, Ledger-Refuse | proved ([`Ledger.lean`](../../formal/lean/Effective/Ledger.lean)); the trigger tested on both engines |
 | a gather's barrier runs each effect once across parks, refusals and retries, joins only whole rounds, delivers refusals whole, never deadlocks, and terminates under fairness | Gather | model-checked ([`gather.qnt`](../../formal/quint/gather.qnt)) |
-| a gate's ruling is read back by its name on replay: each grant counted at most once, an approval settling its own op, no ruling stranded | Await-Park, Resume | model-checked ([`govern_park.qnt`](../../formal/quint/govern_park.qnt)) |
+| a gate's decision is read back by its name on replay: each grant counted at most once, an approval settling its own op, no decision stranded, an op run only on decisions made for its effect | Await-Park, Resume | model-checked ([`govern_park.qnt`](../../formal/quint/govern_park.qnt)) |
 | accrual across branches is schedule-independent | Gather, with a meter | proved ([`Budget.lean`](../../formal/lean/Effective/Budget.lean)) |
 | a recorded result is never re-executed | Crash, Resume | tested by a crash at every op on both engines ([`tests/test_replay_crash.py`](../../tests/test_replay_crash.py), [`tests/test_shape_conformance.py`](../../tests/test_shape_conformance.py)) |
 | the handlers agree up to the quotient | the refinement above | tested by one conformance suite on both engines ([`tests/_conformance.py`](../../tests/_conformance.py)); the multiset half is pinned for the ledger, the precedence half for checkpoints only |

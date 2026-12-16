@@ -25,10 +25,10 @@ obtains with one `SELECT`, writes successfully against a completed run on Absurd
 
 **So the guard is here, in one wrapper over both engines.** One wrapper serves both because
 **both engines are read-first**: `SqliteTaskContext.step` returns a found checkpoint without
-writing, and the SDK's `begin_step`/`complete_step` pair does the same; only a MISS persists. A
-ctx that refuses the miss therefore cannot write on either engine, needs no engine change, and
-leaves the co-versioned `absurd.sql` alone (the pin at `infra/absurd/PIN.txt` is what a SQL
-edit would break).
+writing, and the SDK's `begin_step`/`complete_step` pair does the same; only a MISS persists. A ctx
+that refuses the miss therefore cannot write on either engine, needs no engine change, and leaves
+the co-versioned `absurd.sql` alone (the pin at `engines/absurd_schema/PIN.txt` is what a SQL edit
+would break).
 
 The precondition this makes enforceable:
 
@@ -126,12 +126,12 @@ class ViewingCtx:
     def step(self, name: Key, thunk: Callable[[], Any], /) -> Any:
         """Serve a recorded step; refuse one the tape does not have.
 
-        | the tape holds                     | this                                          |
-        |------------------------------------|-----------------------------------------------|
-        | the step's checkpoint              | the inner ctx returns it without the thunk    |
+        | the tape holds                     | this                                           |
+        |------------------------------------|------------------------------------------------|
+        | the step's checkpoint              | the inner ctx returns it without the thunk     |
         | a race branch's served refusal     | the inner ctx runs the thunk, which raises the |
-        |                                    | refusal, and writes nothing                   |
-        | neither                            | raises before the inner ctx is reached        |
+        |                                    | refusal, and writes nothing                    |
+        | neither                            | raises before the inner ctx is reached         |
         """
         self._reach(name)
         return self._ctx.step(name, thunk)

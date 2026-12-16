@@ -20,7 +20,6 @@ from examples.deep_research.judging import RECONCILER
 MODEL = "gpt-6-luna"
 PRICES: dict[str, Price] = {"gpt-6-luna": GPT6_LUNA}
 """The models reconciling is priced for; effective's price table holds them."""
-TOKENS = 1_000_000
 JUDGMENT_TOKENS = 1_500
 """Tokens held on the cap while a judgment or a grouping runs. On 2026-11-18, reconciling a
 LangGraph crawl's 67 claims with gpt-6-luna spent 44k tokens, about 650 a call, summed from
@@ -49,9 +48,9 @@ class OpenAIStructured:
         return parsed, usage
 
 
-def reconciler(root: Path, model: str, client: Any) -> dict[str, LLMCall]:
-    """The `RECONCILER` route's caller, under its cap in `root`."""
-    budget = TokenBudget(root / "openai-spend", TOKENS)
+def reconciler(root: Path, model: str, client: Any, tokens: int) -> dict[str, LLMCall]:
+    """The `RECONCILER` route's caller, which may spend `tokens` over every run in `root`."""
+    budget = TokenBudget(root / "openai-spend", tokens)
     return {RECONCILER: OpenAIStructured(model, budget, JUDGMENT_TOKENS, client)}
 
 

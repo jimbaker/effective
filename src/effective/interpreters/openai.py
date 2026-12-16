@@ -23,16 +23,18 @@ import json
 import socket
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from enum import Enum, auto
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, JsonValue
 
 from effective.cancel import Cancelled, CancelToken
-from effective.channels import Message
+from effective.channels import FormGate, Message, Prompt, Repair
 from effective.cost import Usage
 from effective.domain import AskLLM
 from effective.interpreters.aio import LoopThread, Stopped, shared_loop
@@ -63,6 +65,26 @@ def _rate_limit_types() -> tuple[type[BaseException], ...]:
     return (openai.RateLimitError,)
 
 
+def _retry_after(
+    exc: BaseException, *, now: Callable[[], datetime] = lambda: datetime.now(UTC)
+) -> float | None:
+    """The seconds a throttled answer's `Retry-After` names: a number of them, or the time left
+    until the date it names, none once that date has passed. `None` when it names neither."""
+    headers = getattr(getattr(exc, "response", None), "headers", {})
+    if (named := headers.get("retry-after")) is None:
+        return None
+    try:
+        return float(named)
+    except ValueError:
+        pass
+    try:
+        until = parsedate_to_datetime(named)
+    except TypeError, ValueError:
+        return None
+    # A date in `-0000` parses without a zone; HTTP dates are all in UTC.
+    return max((until.replace(tzinfo=until.tzinfo or UTC) - now()).total_seconds(), 0.0)
+
+
 @contextmanager
 def _as_transient() -> Iterator[None]:
     """Map provider connection/5xx/429 failures into the substrate's vocabulary.
@@ -76,7 +98,7 @@ def _as_transient() -> Iterator[None]:
     try:
         yield
     except _rate_limit_types() as exc:
-        raise RateLimited(f"{type(exc).__name__}: {exc}") from exc
+        raise RateLimited(f"{type(exc).__name__}: {exc}", after=_retry_after(exc)) from exc
     except _transient_types() as exc:
         raise TransientError(f"{type(exc).__name__}: {exc}") from exc
 
@@ -416,6 +438,42 @@ def json_complete(
     data = json.loads(response.choices[0].message.content)
     usage = replace(usage_from_openai(response, price), latency_s=elapsed)
     return data, usage
+
+
+def resolve_repairing[S](
+    client: Any,
+    *,
+    model: str,
+    price: Price,
+    prompt: Prompt[S],
+    messages: list[dict[str, Any]],
+    max_repairs: int,
+    extra: dict[str, Any] | None = None,
+    form_gates: Sequence[FormGate] = (),
+) -> tuple[S | Repair, Usage]:
+    """`prompt`'s answer from the model, resolved through its channels and `form_gates`: a
+    JSON-mode call, then on a guardrail's breach a re-prompt that names the breach, at most
+    `max_repairs` times. Returns the resolved answer, or the last `Repair` when no answer within
+    the repairs satisfied the guardrails, with the usage of every call."""
+    total, outcome = Usage(), Repair("not attempted")
+    for _ in range(max_repairs + 1):
+        data, usage = json_complete(
+            client, model=model, messages=messages, price=price, extra=extra
+        )
+        total = total + usage
+        # lint: totality(total): `resolve` answers the declared output or a `Repair`, and the two
+        # arms take each.
+        match prompt.resolve(data, form_gates=form_gates):
+            case Repair() as outcome:
+                fix = f"Rejected: {outcome.reason}. Re-emit the full corrected JSON object."
+            case resolved:
+                return resolved, total
+        messages = [
+            *messages,
+            {"role": "assistant", "content": json.dumps(data)},
+            {"role": "user", "content": fix},
+        ]
+    return outcome, total
 
 
 def messages_to_openai(messages: list[Message]) -> list[dict[str, Any]]:

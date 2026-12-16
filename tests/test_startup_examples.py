@@ -226,9 +226,9 @@ def test_a_blocked_launch_waits_on_the_blockers_owner():
     assert world.calls["release"] == 0
 
 
-def test_a_ruling_settles_only_the_build_it_was_given_for(tmp_path: Path):
+def test_a_decision_settles_only_the_build_it_was_given_for(tmp_path: Path):
     store = tmp_path / "shared.db"
-    ship = launch.Ruling(ship=True, note="ship it")
+    ship = launch.Decision(ship=True, note="ship it")
     first = run(SCENARIOS["launch"].program, _world("launch"), lambda event: ship, store=store)
     rebuilt = partial(launch.launch, replace(CANDIDATE, build="rc4"))
     second = run(rebuilt, _world("launch"), SCENARIOS["launch"].deliver, store=store)

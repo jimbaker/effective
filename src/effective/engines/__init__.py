@@ -7,6 +7,8 @@
 | `sqlite://`                 | `SqliteApp` in memory                   |
 | `postgresql://...`          | `effective.engines.absurd.AbsurdEngine` |
 
+`ledger` opens the ledger writer for a run on either engine, for a task body to write with.
+
 `open` imports a driver only in its own arm, so a SQLite process loads neither psycopg nor the
 Absurd SDK. An engine runs tasks (`Engine`); one this process drives batch by batch, as a test or a
 command-line run does, also `Drives`. A spawn's idempotency key is the task's stable identity: a
@@ -18,18 +20,23 @@ import os
 import sys
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, assert_never
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from effective.handlers.base import IncompleteJoin
+from effective.permission import UNPINNED, Governing, Unpinned
+from effective.postgres import redacted
 
 if TYPE_CHECKING:
     from effective.engines.absurd import AbsurdEngine
     from effective.engines.sqlite import SqliteApp
+    from effective.handlers.durable import LedgerWriter
     from effective.keys import Key
     from effective.parked import ParkedTask
 
@@ -125,7 +132,11 @@ class Engine(Protocol):
     """A durable engine running tasks: what a consumer of either engine calls."""
 
     def register_task(
-        self, name: str, *, default_max_attempts: int | None = None
+        self,
+        name: str,
+        *,
+        default_max_attempts: int | None = None,
+        governance: Governing | Unpinned = UNPINNED,
     ) -> Callable[[TaskFn], TaskFn]: ...
 
     def spawn(
@@ -207,6 +218,38 @@ def wall_clock() -> float:
     return time.time()
 
 
+_held: ContextVar[Callable[[], float] | None] = ContextVar("effective.engines.held", default=None)
+
+
+def clock_in_force() -> Callable[[], float]:
+    """The clock a SQLite store opened now decides about time by: the clock a test holds in this
+    execution context (`holding`), or `wall_clock`."""
+    held = _held.get()
+    return wall_clock if held is None else held
+
+
+@contextmanager
+def holding(clock: Callable[[], float]) -> Iterator[None]:
+    """Make `clock` the clock in force in this execution context for the `with` block. A task, or
+    a thread, that copies the context inside the block keeps reading `clock`, even after the block
+    exits; one whose context was copied outside it reads `wall_clock`.
+    `effective.testing.HeldClock` enters it."""
+    token = _held.set(clock)
+    try:
+        yield
+    finally:
+        _held.reset(token)
+
+
+def refuse_a_held_clock(clock: Callable[[], float]) -> None:
+    """A Postgres store reads its server's clock, so it refuses any other, before it connects."""
+    if clock is not wall_clock:
+        raise ValueError(
+            "Absurd reads its server's clock, so it takes no `clock`; hold `absurd.fake_now` "
+            "on its sessions instead"
+        )
+
+
 def drain(
     fetch: Callable[[UUID], TaskSnapshot | None],
     work_batch: Callable[[], bool],
@@ -227,37 +270,70 @@ class NoDriver(ValueError):
     """A URL naming an engine this installation has no driver for."""
 
 
+@contextmanager
+def ledger(engine: SqliteApp | AbsurdEngine, run_id: str | None) -> Iterator[LedgerWriter]:
+    """The ledger writer for `run_id` on `engine`'s store, open for the length of a `with`. A task
+    body opens one for each execution, so a Postgres writer's connection closes when the execution
+    completes, parks, or raises; a SQLite writer shares the engine's connection and its lock."""
+    from effective.engines.absurd import AbsurdEngine
+    from effective.engines.sqlite import SqliteApp, SqliteLedger
+
+    match engine:
+        case SqliteApp():
+            yield SqliteLedger(engine.conn, run_id, engine.write_lock)
+        case AbsurdEngine():
+            from effective.ledger import PostgresLedger
+
+            writer = PostgresLedger(engine.dsn, run_id)
+            try:
+                yield writer
+            finally:
+                writer.close()
+        case unreachable:
+            assert_never(unreachable)
+
+
 def open(
     url: str,
     *,
     queue: str = "default",
     default_max_attempts: int = 5,
     require_wal: bool = True,
-    clock: Callable[[], float] = wall_clock,
+    clock: Callable[[], float] | None = None,
 ) -> SqliteApp | AbsurdEngine:
-    """The engine at `url`. `queue` is Absurd's; `require_wal` and `clock` are SQLite's. Absurd
-    reads its server's clock, which a test holds through `absurd.fake_now` on its sessions."""
-    parts = urlsplit(url)
+    """The engine at `url`, working its queue `queue`. A Postgres store that lacks Absurd's schema
+    at the pinned release, or Effective's tables, raises `StoreNotSetUp`, which names `effective
+    store init`; a queue it lacks is the caller's to create (`app.create_queue()`), and the
+    operating verbs refuse one (`operating.opened`). `require_wal` and `clock` are SQLite's, and
+    `clock` defaults to the clock in force (`clock_in_force`). Absurd reads its server's clock,
+    which a test holds through `absurd.fake_now` on its sessions."""
+    clock = clock_in_force() if clock is None else clock
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        parts = None
+    if parts is None:  # raised here, so `urlsplit`'s error, which quotes the URL, is no context
+        raise ValueError("a store URL urlsplit cannot read")
     match parts.scheme:
         case "sqlite" if parts.netloc or parts.query or parts.fragment:
-            raise ValueError(f"a SQLite URL names a file path and nothing else: {url!r}")
+            raise ValueError(f"a SQLite URL names a file path and nothing else: {redacted(url)!r}")
         case "sqlite":
             from effective.engines.sqlite import SqliteApp
 
             return SqliteApp(
                 parts.path.removeprefix("/") or ":memory:",
+                queue=queue,
                 require_wal=require_wal,
                 default_max_attempts=default_max_attempts,
                 clock=clock,
             )
-        case "postgresql" | "postgres" if clock is not wall_clock:
-            raise ValueError(
-                "Absurd reads its server's clock, so it takes no `clock`; hold `absurd.fake_now` "
-                "on its sessions instead"
-            )
         case "postgresql" | "postgres":
+            refuse_a_held_clock(clock)
             from effective.engines.absurd import AbsurdEngine
+            from effective.engines.absurd_install import StoreNotSetUp, missing
 
+            if (lacking := missing(url, None)) is not None:
+                raise StoreNotSetUp(url, queue, lacking)
             return AbsurdEngine(url, queue=queue, default_max_attempts=default_max_attempts)
         case scheme:
             raise NoDriver(f"no engine driver for {scheme!r} URLs")

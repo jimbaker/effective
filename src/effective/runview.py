@@ -200,7 +200,7 @@ def to_markdown(view: RunView) -> str:
     and it earns the name the same way: Textual renders markdown natively, so does Shiny, and a
     report or an MCP fallback takes it unchanged. One renderer, four targets.
 
-    It is also the Bobby-Tables rule on the view axis — **flatten at the renderer, never at the
+    It is also the Bobby-Tables rule on the view axis: **flatten at the renderer, never at the
     boundary**. The tree arrives as a `RunGraph` and the actions as typed `Action`s, and both are
     still legible in the flattest target: `cmd` and `target` render beside the label rather than
     being collapsed into prose, so the write-back survives the flatten.

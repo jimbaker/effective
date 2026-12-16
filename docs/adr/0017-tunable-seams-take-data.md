@@ -101,6 +101,6 @@ config digest to the ledger rather than an opaque function.
 - **Tunable implies data.** A seam documented as `improve`-tunable exposes its policy as
   checkpointable data interpreted by a fixed function.
 - **Fixed safety stays fixed.** A conversion never turns a safety rule into a tunable one:
-  `allow_table` widens auto-settling and cannot deny; deny rules and the human tier stay where the
+  `allow_table` widens auto-settling and cannot deny; deny rules and a gate's approvals stay where the
   optimizer cannot touch them.
 - **Conversion follows need.** A data twin is added on a demonstrated tuning need.

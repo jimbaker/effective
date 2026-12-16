@@ -8,11 +8,11 @@ every op.
 It prints sections, which `src/examples/deep_research/README.md` copies between
 `<!-- output: examples/research_tape.py#NAME -->` markers:
 
-| section      | what it shows                                                              |
-|--------------|----------------------------------------------------------------------------|
-| `steps`      | the quote-check run's tape, folded into each step's leads and its scoring   |
-| `reconciled` | the reconciled run's tape, with the phases whose ops differ marked         |
-| `report`     | the cells each run settled                                                 |
+| section      | what it shows                                                             |
+|--------------|---------------------------------------------------------------------------|
+| `steps`      | the quote-check run's tape, folded into each step's leads and its scoring |
+| `reconciled` | the reconciled run's tape, with the phases whose ops differ marked        |
+| `report`     | the cells each run settled                                                |
 """
 
 import contextlib
@@ -26,18 +26,16 @@ from uuid import UUID
 
 from effective import config as cfg
 from effective.checkpoints import is_step_checkpoint, keys, read_sqlite_conn
-from effective.graph.view import Link, from_keys, regroup, to_chain
+from effective.graph.view import Link, from_keys, to_chain
 from effective.interpreters.web import host
-from effective.keys import Key
 from examples.deep_research import kestrel
-from examples.deep_research.runner import investigate
-from examples.deep_research.settings import Research, asking, chosen
+from examples.deep_research.phases import OPS, coordinates, op, phased
+from examples.deep_research.runner import investigate, registration, requested
+from examples.deep_research.settings import Reconciler, Research, asking
+from examples.deep_research.sites import site
 
-RUNS = {"quote check": None, "reconciled": "gpt-6-luna"}
+RUNS: dict[str, Reconciler | None] = {"quote check": None, "reconciled": "gpt-6-luna"}
 """Each run, and the model it reconciles with: `kestrel` answers in that model's stead."""
-
-OPS = {"search": "search", "fetch": "fetch", "read": "read", "judge": "judge", "worth": "score"}
-"""Each op the research records, by its name on the tape, as the drawing names it."""
 
 
 def section(name: str) -> None:
@@ -48,39 +46,19 @@ type Tape = tuple[tuple[str, ...], dict[str, Any]]
 """A run's op keys, in the order they committed, and the value each recorded."""
 
 
-def taped(reconcile: str | None) -> tuple[dict[str, Any], Tape]:
+def taped(reconcile: Reconciler | None) -> tuple[dict[str, Any], Tape]:
     """A Kestrel run's report and its tape."""
-    config = chosen(asking(kestrel.QUESTION, kestrel.CELLS), held=True, reconcile=reconcile)
-    asked = cfg.resolve(config, Research)
+    asked = cfg.resolve(asking(kestrel.QUESTION, kestrel.CELLS), Research)
+    wanted = requested(asked, reconcile)
+    register = registration(lambda _session: kestrel.interpreter(kestrel.Reconciling()))
     with tempfile.TemporaryDirectory() as directory:
         store = Path(directory) / "runs.db"
-        report = investigate(store, asked, lambda *_: kestrel.interpreter(kestrel.Reconciling()))
+        report = investigate(store, register, wanted).report
         with contextlib.closing(sqlite3.connect(store)) as conn:
             (task,) = conn.execute("SELECT task_id FROM tasks").fetchone()
             checkpoints = read_sqlite_conn(conn, UUID(task))
     steps = tuple(k for k in keys(checkpoints) if is_step_checkpoint(k))
     return report, (steps, {c.key.display(): c.state for c in checkpoints})
-
-
-def coordinates(key: str) -> dict[str, list[str]]:
-    """Each term of `key` by its tag, as its coordinates' atoms: the last term of a tag wins."""
-    return {
-        term.tag: [atom.text for c in term.coordinates for atom in c.atoms]
-        for term in Key.parse(key).terms()
-    }
-
-
-def op(key: str) -> str:
-    """The op a key records, as `OPS` names it."""
-    terms = coordinates(key)
-    (name,) = [atoms[0] for tag, atoms in terms.items() if tag in ("tool", "llm", "judge")]
-    return OPS[name]
-
-
-def phase(key: str) -> str:
-    """The step a key ran in and whether it acted on a lead or scored the leads found."""
-    step = int(coordinates(key)["d"][0]) + 1
-    return f"step {step}: score the new leads" if op(key) == "score" else f"step {step}: act"
 
 
 def leads(members: Sequence[str], states: dict[str, Any]) -> list[tuple[str, str]]:
@@ -107,7 +85,7 @@ def folded(tape: Tape) -> dict[str, tuple[tuple[str, str], ...]]:
     """The tape folded into its phases, in the order they ran, each with what it did."""
     order, states = tape
     phases = {}
-    for node in regroup(from_keys("run", order), phase, dropped=()).nodes:
+    for node in phased(from_keys("run", order)).nodes:
         phases[node.key] = (*leads(node.members, states), ("ops", counted(node.members)))
     return phases
 
@@ -122,11 +100,11 @@ def chain(tape: Tape, against: Tape | None = None) -> tuple[str, list[int]]:
 
 
 def settled(found: dict[str, Any] | None) -> str:
-    """A cell's value and the hosts that state it, or `unsettled`."""
+    """A cell's value and the sites that state it, or `unsettled`."""
     if found is None:
         return "unsettled"
-    hosts = ", ".join(sorted({host(url).removesuffix(".example") for url in found["sources"]}))
-    return f"{found['value']} ({hosts})"
+    sites = ", ".join(sorted({site(url).removesuffix(".example") for url in found["sources"]}))
+    return f"{found['value']} ({sites})"
 
 
 def main() -> None:

@@ -39,7 +39,7 @@ from .ar import INVARIANTS, statement
 from .cases import Case
 from .knowledge import NO_RULES, Knowledge
 from .qtc.obligation import State
-from .resolve import resolve_cash
+from .resolve import resolve
 from .settle import (
     AlreadyGranted,
     Contended,
@@ -64,7 +64,7 @@ class Last(StrEnum):
     STOPPED = "stopped"
     """The models gave no usable decision."""
     DENIED = "denied"
-    """The credit's mandate refused it, or it moved no money."""
+    """The credit's policy refused it, or it moved no money."""
     CONTENDED = "contended"
     """Other runs held the period's credit chain past the admission's retries."""
     UNPOSTED = "unposted"
@@ -176,7 +176,7 @@ def advance(
     opened = yield from has_opened(request_of(case, settlement.executor))
     if not opened and (yield from statement(case.invoice.id)).owed == 0:
         return Closed(case=case.invoice.id, attempt=None, obligation=None, owed=0, collector=None)
-    resolved = yield from resolve_cash(
+    resolved = yield from resolve(
         case, critic=critic, settlement=settlement, knowledge=knowledge
     )()
     return disposition(case, resolved)
@@ -230,7 +230,7 @@ def disposition(case: Case, result: Result) -> Open | Closed:
             return opened(Last.CONTENDED, result.final)
         case Unposted(held_by=held_by, credit=credit, generation=generation):
             why = Last.UNPOSTED if held_by is None else Last.IN_FLIGHT
-            return opened(why, False, credit, generation)
+            return opened(why, result.final, credit, generation)
         case InFlight(credit=credit, generation=generation):
             return opened(Last.IN_FLIGHT, False, credit, generation)
         case unreachable:

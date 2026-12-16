@@ -14,10 +14,12 @@ from pydantic import ValidationError
 
 from examples.agentfirm.sla.contract import (
     Contract,
+    FractionalCents,
     Incident,
     Telemetry,
     Tier,
     amount,
+    cents_of,
     entitlement,
     overclaim,
 )
@@ -166,6 +168,18 @@ def test_an_amount_is_its_cents_exactly_under_any_context(cents, written):
         narrow.prec = 6
         held = amount(cents)
     assert (str(held), held) == (written, Decimal(written))
+
+
+@pytest.mark.parametrize("cents", [0, 1, 99, 1_200_000, -5])
+def test_the_cents_of_an_amount_are_the_ones_it_was_made_from(cents):
+    assert cents_of("INV-BOB", amount(cents)) == cents
+
+
+def test_an_amount_finer_than_a_cent_is_refused_by_what_holds_it():
+    """The amount is an invoice's, a payment's, or a case's shortfall, so the refusal names what
+    holds it and says nothing of a statement."""
+    with pytest.raises(FractionalCents, match=r"^PAY-BOB holds 1\.005 dollars"):
+        cents_of("PAY-BOB", Decimal("1.005"))
 
 
 def _contract(draw: random.Random) -> Contract:

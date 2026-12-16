@@ -6,8 +6,10 @@ run-scoped answers asks again inside the branches, and the run parks inside the 
 
 from uuid import uuid4
 
+from _authority import answering
 from _conformance import Fault
 from _gate import grants_once_for_the_run
+from _steps import called
 
 from effective.api import gather, step
 from effective.domain import CallTool
@@ -42,7 +44,8 @@ def test_an_answer_held_before_a_gather_is_asked_again_in_each_branch(backend):
     task_id = backend.spawn(f"branches-{token}", f"run-{token}")
     backend.run_until_result(task_id)
     (parked,) = backend.parked(task_id)
-    answer(backend.engine, parked, {"answers": {"budget": True}}, by=Segment("operator"))
+    granted = answering(called("charge", {"n": 0}), add_dollars=1)
+    answer(backend.engine, parked, {"answers": {"budget": granted}}, by=Segment("operator"))
     snap = backend.run_until_result(task_id)
     assert (charges.charged, snap.state, snap.failure) == ([0], "waiting", None)
     (inside,) = backend.parked(task_id)

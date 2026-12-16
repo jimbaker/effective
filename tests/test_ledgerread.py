@@ -2,6 +2,7 @@
 
 import uuid
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
@@ -10,7 +11,7 @@ from _durable import DSN, pg_ready
 from effective.engines.sqlite import SqliteLedger
 from effective.keys import Segment, compose_key
 from effective.ledger import PostgresLedger
-from effective.ledgerread import pg_payloads, sqlite_payloads
+from effective.ledgerread import pg_kind, pg_payloads, sqlite_kind, sqlite_payloads
 from effective.ops import LedgerRow
 
 
@@ -76,3 +77,23 @@ def test_either_ledger_hands_an_append_back_as_handed_and_reads_it_as_jsonb_keep
     assert "-0.0" not in read[0]
     assert again[0] == again[1] == looked_up[0] == looked_up[1]
     assert "-0.0" not in again[0]
+
+
+def test_either_ledger_reads_a_kind_with_the_time_each_row_was_recorded(sqlite_app):
+    """A row read by kind carries when it was appended, as an aware UTC time, on either engine."""
+    app, run_id = sqlite_app(), str(uuid.uuid4())
+    before = datetime.now(UTC)
+    SqliteLedger(app.conn, run_id, app.write_lock).append(_row("timed", run_id))
+    postgres_ledger = PostgresLedger(DSN, workflow_run_id=run_id)
+    try:
+        postgres_ledger.append(_row("timed", run_id))
+    finally:
+        postgres_ledger.close()
+    with psycopg.connect(DSN) as conn:
+        conn.execute("SET TIME ZONE 'America/Denver'")
+        read = [sqlite_kind(app.conn, "timed"), pg_kind(conn, "timed")]
+    after = datetime.now(UTC)
+    for rows in read:
+        (row,) = [row for row in rows if row.run_id == run_id]
+        assert row.recorded_at.utcoffset() == timedelta(0)
+        assert before <= row.recorded_at <= after

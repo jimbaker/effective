@@ -42,7 +42,7 @@ from effective.keys.registry import KeyMap
 pytestmark = pytest.mark.journey
 
 RUN_ID = "cfp-2026"
-RULING = "uphold — reviewed"
+DECISION = "uphold — reviewed"
 
 
 @dataclass(frozen=True)
@@ -54,10 +54,10 @@ class Outcome:
     trace: list
     tape: list[str]
     deliveries: tuple[tuple[Key, str], ...]
-    """The park address and the ruling handed to it, in wake order — one pair per suspension.
+    """The park address and the decision handed to it, in wake order — one pair per suspension.
 
     Recorded at the driver, so it is an observation of the RUN rather than a re-reading of the
-    tape the invariants also judge. Each ruling is DISTINCT, which is what makes the delivery
+    tape the invariants also judge. Each decision is DISTINCT, which is what makes the delivery
     traceable: one constant for every lane would say how many wakes happened and nothing about
     where any of them went."""
 
@@ -84,7 +84,7 @@ def drive(submissions: tuple[Submission, ...]) -> Outcome:
     The resume loop is what lets a case park more than once: the scripted batch parks exactly
     once, and generated batches escalate up to five lanes in a single run.
 
-    Every ruling carries its wake ORDINAL, so the rulings are distinguishable in the tape. That
+    Every decision carries its wake ORDINAL, so the decisions are distinguishable in the tape. That
     is what lets an invariant ask where a delivery landed rather than only how many there were:
     the recorder wakes branches by POSITION while `awaiting` names one by address, so a resume
     loop that hands every lane the same string cannot tell the two apart."""
@@ -92,9 +92,9 @@ def drive(submissions: tuple[Submission, ...]) -> Outcome:
     outcome = handler.run(lambda: funnel.triage(RUN_ID))
     deliveries: list[tuple[Key, str]] = []
     while isinstance(outcome, Suspended):
-        ruling = f"{RULING} #{len(deliveries)}"
-        deliveries.append((outcome.awaiting, ruling))
-        outcome = outcome.resume(ruling)
+        decision = f"{DECISION} #{len(deliveries)}"
+        deliveries.append((outcome.awaiting, decision))
+        outcome = outcome.resume(decision)
     return Outcome(
         submissions=submissions,
         result=outcome,
@@ -211,8 +211,8 @@ def check_park_iff_material(run: Outcome) -> None:
     assert set(run.result.flagged) == {s.talk for s in flagged}
 
 
-def check_each_ruling_reaches_the_lane_that_asked(run: Outcome) -> None:
-    """A reviewer ruling lands in the lane whose skeptic escalated — the wake is ADDRESSED, not
+def check_each_decision_reaches_the_lane_that_asked(run: Outcome) -> None:
+    """A reviewer decision lands in the lane whose skeptic escalated — the wake is ADDRESSED, not
     merely counted. `check_park_iff_material` above says how many wakes happened; this says
     where each one went, which is the property the serialized-wake rule actually claims.
 
@@ -222,14 +222,14 @@ def check_each_ruling_reaches_the_lane_that_asked(run: Outcome) -> None:
     the first)."""
     flagged = {s.ident for s in material(run.submissions)}
     reached = set()
-    for awaiting, ruling in run.deliveries:
+    for awaiting, decision in run.deliveries:
         (asked,) = funnel.lanes_in(awaiting.stored())
-        carriers = [entry for entry in run.trace if entry.result == ruling]
-        assert len(carriers) == 1, f"{ruling!r} was recorded {len(carriers)} times, not once"
+        carriers = [entry for entry in run.trace if entry.result == decision]
+        assert len(carriers) == 1, f"{decision!r} was recorded {len(carriers)} times, not once"
         (landed,) = funnel.lanes_in(carriers[0].key.stored())
-        assert landed == asked, f"the ruling for lane {asked!r} was recorded in lane {landed!r}"
+        assert landed == asked, f"the decision for lane {asked!r} was recorded in lane {landed!r}"
         reached.add(asked)
-    assert reached == flagged, "the lanes that were ruled on are not the lanes that escalated"
+    assert reached == flagged, "the lanes that were judged are not the lanes that escalated"
 
 
 def check_tree_fold_shape(run: Outcome) -> None:
@@ -295,7 +295,7 @@ ORACLE = (
     check_route_totality,
     check_closed_book,
     check_park_iff_material,
-    check_each_ruling_reaches_the_lane_that_asked,
+    check_each_decision_reaches_the_lane_that_asked,
     check_tree_fold_shape,
     check_drift_is_the_baseline_diff,
     check_replays,

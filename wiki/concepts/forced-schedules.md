@@ -172,7 +172,7 @@ turnstile's in three ways a row has to know.
 |---|---|---|
 | the order of a gather's ops | yes | each op takes a turn, and its commit falls inside the turn |
 | the order after a park or a crash | yes | one `Turns` spans the run's claims, and its choices go on |
-| which ask an approver rules first | **no** | a gathered park wakes on its lowest branch's ask alone, so the order rulings arrive in is the test's, outside the turns |
+| which request an approver answers first | **no** | a gathered park wakes on its lowest branch's request alone, so the order decisions arrive in is the test's, outside the turns |
 | a stale attempt overlapping its resume | **no** | that is two attempts of one task; [`tests/_attempts.py`](../../tests/_attempts.py) places the stale op's one landing among the resumed attempt's calls |
 
 ## The corollary

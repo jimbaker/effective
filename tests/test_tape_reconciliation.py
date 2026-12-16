@@ -200,7 +200,9 @@ def test_scope_frames_do_not_change_the_kind():
 
 def test_a_tape_of_no_steps_is_vacuous_rather_than_clean():
     """A tape with nothing on the domain seam proves nothing about metering, and says so."""
-    verdict = unmeasured_steps(["ledger;commit:run-1", "artifact:text/plain,sha256-aa"], [])
+    verdict = unmeasured_steps(
+        ["governed", "ledger;commit:run-1", "artifact:text/plain,sha256-aa"], []
+    )
     assert verdict.violations == ()
     with pytest.raises(VacuousTape):
         verdict.require_clean()

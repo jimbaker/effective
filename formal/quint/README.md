@@ -27,6 +27,7 @@ the table is stale; `just formal-modules` writes it.
 | `erp_claim.qnt` | a settlement's apply and its undo at the ERP, across two attempts and two rounds | erp-claim |
 | `gather.qnt` | A gather round and its barrier, as the durable handler runs them (`DurableHandler._run_gather`, `_join`, and `_rearm`, `handlers/base.py`'s `branch_slot` and `barrier_errors`) | replay, budget-branches |
 | `govern_park.qnt` | a `govern` gate's park, absorbed by replay | cascade, council |
+| `operating_pipe.qnt` | `approval list \| approval approve -`, two approvers and a cancel on one approval | decision-outcome |
 | `plan_license.qnt` | an approval licenses what a settlement sends, across crashes, deploys, and rounds | plan-license |
 | `race_choice.qnt` | the choice a race saves, read against the batches its branches ended in | race-choice, race-errors |
 | `race_errors.qnt` | a race's branch errors, before and after the choice, across task retries | race-errors |
@@ -92,44 +93,47 @@ and the branches write disjoint checkpoints.
 **`govern_park.qnt`**: a `govern` gate's park, as `gate_layer` and the durable handler run it.
 A claim runs the task from the top, and each gated op builds a fresh `GateState`, asks every
 policy, and combines. `Proceed` runs the op or replays it from its checkpoint; `Refuse` raises
-`Refused` into the workflow; a `Park` awaits `GateState.park_name`, absorbing the ruling stored
-under that name and asking again, or parks the task on the name when none is stored, and refuses
-once `max_passes` rulings are absorbed. A claim keeps only checkpoints and events, so the next
-claim reads every ruling again by its name, and the protocol's safety rests on what the name
+`Refused` into the workflow; a `Park` awaits `GateState.park_name`. A decision stored
+under that name is refused as `Unbound` when it names another effect than the op's, and else is
+absorbed and the gate asks again; with none stored, the task parks on the name. The gate refuses
+once `max_passes` decisions are absorbed. A claim keeps only checkpoints and events, so the next
+claim reads every decision again by its name, and the protocol's safety rests on what the name
 holds.
 
 The workflow calls one tool twice, each call gated by two policies: `budget`, run-scoped, which
-proceeds once the run's grants total `NEED`, and `permission`, which reads the op's latest answer.
-A grantor answers the name the task is parked on with a grant and an approval or a denial, and the
-gate files each answer only under a policy that asked (`Feature.ROUTED_ANSWERS`, held by a run
-this release spawns).
+proceeds once the run's grants total `NEED`, the threshold, and `permission`, which reads the op's latest answer.
+An approver answers the name the task is parked on with a grant and an approval or a rejection, on
+the op's effect or on another, and the gate files each answer only under a policy that asked
+(`Feature.ROUTED_ANSWERS`, held by a run this release spawns).
 
 | Property | What | Tooth (`scripts/formal_checks.sh`) |
 |---|---|---|
-| `grantsCountedOnce` | when an op runs, the grants the gate counted are no more than the grantors emitted | `nameHasPass = false`: a name without `pass_n`, where the gate reads its first ruling again as its second |
+| `grantsCountedOnce` | when an op runs, the grants the gate counted are no more than the approvers gave | `nameHasPass = false`: a name without `pass_n`, where the gate reads its first decision again as its second |
 | `approvalSettlesItsOwnOp` | an op runs on an approval asked for that op | `nameHasOp = false`: the run-wide name `govern:{gate}:{run_id}:{pass_n}`, where one approval settles the later call |
-| `denialStands` | no op runs after a ruling denied it while `permission` asked | `routedAnswers = false` with `refuseDominates = false`: a park outranking a refusal, and the next ruling's approval filed |
-| `noRulingStranded` | a parked task never waits on a question already answered under another name | `passFromRecord = false`: `pass_n` from a counter in the gate's closure, which a second claim advances past the first ruling's name |
+| `rejectionStands` | no op runs after a decision rejected it while `permission` asked | `routedAnswers = false` with `refuseDominates = false`: a park outranking a refusal, and the next decision's approval filed |
+| `decidedOnItsEffect` | an op runs only on decisions made for its effect | `effectChecked = false`: a gate that absorbs a decision on another effect as one on its own |
+| `noDecisionStranded` | a parked task never waits on a question already answered under another name | `passFromRecord = false`: `pass_n` from a counter in the gate's closure, which a second claim advances past the first decision's name |
 | `liveness` | under fairness (a ready task is claimed, a parked one answered) the gate settles | none registered: removing `max_passes` makes the state graph infinite, and the counter design's stall comes from `CAP`'s cutoff |
 
-Either the routing or the refusal's rank alone keeps a denial standing: the checker finds no
-violation of `denialStands` with one of them flipped. TLC checks the complete state graph, and
+Either the routing or the refusal's rank alone keeps a rejection standing: the checker finds no
+violation of `rejectionStands` with one of them flipped. TLC checks the complete state graph, and
 `nonVacuityWitness` is expected to be violated. The tie to the code is a replay: each `neverEnds*`
 witness is a trace, and `test_each_run_of_the_govern_model_runs_as_the_model_on_both_engines` takes
 each step on both engines, comparing the tape, the name the task is parked on, the effect's count,
-and the result after every step. The observations reach both endings, a refusal at the bound, an op
-that absorbed two rulings, a park for the second call, and a submitted denial for a policy that did
-not ask, which the gate discards. An unasked grant changes nothing the replay observes in this
-instance: `budget` asks no more once satisfied.
+and the result after every step. The observations reach both endings, a refusal at `max_passes`, a
+refusal of a decision on another effect, an op that absorbed two decisions, a park for the second
+call, and a submitted rejection for a policy that did not ask, which the gate discards. An unasked
+grant changes nothing the replay observes in this instance: `budget` asks no more once satisfied.
 
-The checked instance has two calls, a grant threshold of 2, at most two rulings absorbed per op,
-and grants of 0 or 1. A ruling answers every asking policy, and no ask binds an effect. The
+The checked instance has two calls, a grant threshold of 2, at most two decisions absorbed per op,
+and grants of 0 or 1. A decision answers every asking policy, and its answers name one effect. The
 counter design's runs are cut at `CAP = 4`.
 
 Out of scope: the run and generation coordinates of the name, held by
 `test_two_runs_under_distinct_gates_are_isolated_on_both_engines` and `respawn`'s tests; the
-revocation check (`revocation.qnt`); the `announce` and `ruled` records; a ruling that leaves an
-asking policy unanswered, `Feature.PENDING_ASKS`, and `Unbound`; a run spawned before
+revocation check (`revocation.qnt`); the ledger's `approval_requested` and
+`approval_decided` rows; a decision that leaves an asking policy unanswered
+(`Feature.PENDING_REQUESTS`); a run spawned before
 `Feature.ROUTED_ANSWERS`; a claim that dies part way
 ([`ledger-window`](../sketches/ledger-window.md)); the engine's wake race at a top-level await; and
 a gated op in a gather branch.
@@ -241,7 +245,8 @@ refused, or loses its write, a store error, a park, a race failing before its de
 late, and a wake race lost. A crash can end any run, and a store error any read, of a recorded op
 too, since the store looks the checkpoint up first. A race's fresh branch error is counted with the
 clock it read before its deadline. A fresh thunk hands user code its value and stores it or its
-canonical twin: both engines give a recorded dict back with its keys in another order. A refusal
+twin, an equal value the tape gives back otherwise, such as a dict with its keys in another order.
+Both engines give back what the handler handed over, so the replay's store makes the twin. A refusal
 leaves no checkpoint, and a retry calls the domain again. The model assumes the domain refuses
 again, with the same type, reason, and fields, the contract `govern.REFUSALS` states and by which
 the table labels a refusal `record`; a condition meant to clear within a task's retries parks or
@@ -368,23 +373,23 @@ claims are ever live at once; the count is what keeps the match when they are.
 
 **`plan_license.qnt`** (an approval licenses what a settlement sends): one case in up to two
 rounds, resolved by two workers. A worker derives its terms under the code its process runs, which
-carry the plan's digest, and parks on the round's approval; the approver rules once per round, on
-the plan shown, another plan, no plan, a denial, or the proposer's own approval. The gate passes an
-approval naming the plan the worker derived; the first worker past it claims the round and records
-its plan, and the other finds the round claimed. The holder sends the memo, the payment's apply,
-and the memo's apply, each with an undo, the notice, past which nothing compensates, and the reminder, which can run out and leave
-the round unlanded for one later continuation. A crash drops a worker's place, keeps the round's
-checkpoints, and restarts the worker on whatever code is deployed, which derives and passes the
-gate again; the other worker keeps the code it started with. A deploy can find the case clean: its
-terms ask nobody and pass the gate unasked, so the claim, which records the plan it was taken for,
-is the check that stands between the clean plan and the exception's approved round. Assumed: a leg
-and its answer are one step, and a leg sent twice across a crash is `erp_claim.qnt`'s question. TLC
-enumerates the whole graph.
+carry the plan's digest, and parks on the round's approval; the approver decides once per round, on
+the plan shown, another plan, no plan, a rejection, or the proposer's own approval. The gate passes
+an approval naming the plan the worker derived; the first worker past it claims the round and
+records its plan, and the other finds the round claimed. The holder sends the memo, the payment's
+apply, and the memo's apply, each with an undo, the notice, past which nothing compensates, and the
+reminder, which can run out and leave the round unlanded for one later continuation. A crash drops
+a worker's place, keeps the round's checkpoints, and restarts the worker on whatever code is
+deployed, which derives and passes the gate again; the other worker keeps the code it started with.
+A deploy can find the case clean: its terms ask nobody and pass the gate unasked, so the claim,
+which records the plan it was taken for, is the check that stands between the clean plan and the
+exception's approved round. Assumed: a leg and its answer are one step, and a leg sent twice across
+a crash is `erp_claim.qnt`'s question. TLC enumerates the whole graph.
 
 | Invariant | the rule it checks |
 |---|---|
-| `licensed` | every act, undo, and continuation sends the plan the round's claim recorded and, for an exception, the plan the ruling named; every act and undo is sent by the claim's holder |
-| `approvedByAnother` | an exception's round is claimed only on an approval, never on a denial or the proposer's own |
+| `licensed` | every act, undo, and continuation sends the plan the round's claim recorded and, for an exception, the plan the decision named; every act and undo is sent by the claim's holder |
+| `approvedByAnother` | an exception's round is claimed only on an approval, never on a rejection or the proposer's own |
 
 The observations `reachedSent`, `reachedCompensated`, `reachedRefusedOnReplay`, `reachedReplanned`,
 `reachedContinuedLanded`, `reachedSecondRoundSent`, `reachedSuperseded`, `reachedRefusedAtClaim`,
@@ -394,20 +399,20 @@ continuation under one is refused, a continuation lands, a second round sends, a
 round claimed, a restart that finds the case clean is refused at its own claim, and a clean plan
 claimed first is sent. Each field of `design` set false is a rejected rule:
 
-An undo the ERP rejects fails the run for good. Two more teeth break `approvedByAnother`: a gate that
-takes the proposer's own approval (`anotherRules` false), and one that reads a ruling's plan and not its
-verdict, which claims a denied round.
+An undo the ERP rejects fails the run for good. Two more teeth break `approvedByAnother`: a gate
+that takes the proposer's own approval (`anotherDecides` false), and one that reads a decision's
+plan and not its answer, which claims a rejected round.
 
 | rejected | breaks `licensed` by |
 |---|---|
-| a gate that ignores the plan a ruling names | sending the derived plan under a ruling naming another |
+| a gate that ignores the plan a decision names | sending the derived plan under a decision naming another |
 | a continuation that compares no plan | a restarted worker continuing a round claimed under the earlier plan |
 | an executor mapping arguments outside the plan | code deriving the approved plan and sending another |
 | a claim that compares no plan | a restart finding the case clean, passing the gate unasked, and sending the clean plan under the exception's claim |
 
 The model checks the property the tests sample: the restart refused at the gate is the trace of
 `test_a_settlement_resumed_under_another_plan_is_refused_before_any_leg`, the refused continuation
-is `test_a_continuation_under_another_plan_is_refused_before_its_leg`'s, and a ruling on one plan
+is `test_a_continuation_under_another_plan_is_refused_before_its_leg`'s, and a decision on one plan
 reaching a worker deriving another is
 `test_a_resume_deriving_other_terms_is_refused_naming_its_approver`'s. The executor is trusted, as
 the ERP adapter is: the third tooth shows what the approval cannot see.
@@ -719,7 +724,7 @@ The liveness pattern stays in each model. `gather.qnt`, `govern_park.qnt`, `race
 | model | `fairness` |
 |---|---|
 | `gather.qnt` | weak fairness of `claim` with no late event and no failure, and of each branch's emit |
-| `govern_park.qnt` | weak fairness of `claim` and of the grantor's `answerAny`; a worker's death is not fair |
+| `govern_park.qnt` | weak fairness of `claim` and of the approver's `answerAny`; a worker's death is not fair |
 | `race_choice.qnt`, `race_stop.qnt` | weak fairness of the aggregate `progress` action; crashes, bounded by `MaxCrash`, are not fair |
 
 A shared temporal definition would take both the fairness assumption and `T` as arguments without

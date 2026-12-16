@@ -1,60 +1,145 @@
-"""The `sla-cap` case twice, once for each of two controls the firm holds.
+"""The `sla-cap` case three times, showing two controls the firm holds and what one of them
+prevents.
 
     uv run python -m examples.agentfirm.gaps
 
-| control                          | the run                                                      |
-|----------------------------------|--------------------------------------------------------------|
-| an approver holds the role       | the reviewer's approval parks again; the controller's posts  |
-| acceptance apart from completion | a $30,000 critique is evidence; the contract's $12,000 posts |
+| the run                 | what it shows                                                      |
+|-------------------------|--------------------------------------------------------------------|
+| the auditor approves    | an approver holds the role: the credit is asked for again, and the |
+| first                   | controller's approval posts it                                     |
+| no reviewer             | the models decide the whole $30,000 deducted, and the contract     |
+|                         | still credits $12,000                                              |
+| no reviewer, and no cap | with the contract's cap lifted as well, the $30,000 posts, on the  |
+|                         | controller's approval                                              |
 
-The score after each run is computed outside the firm, from the books.
+Each run goes through the operating functions every deployment of the firm uses, on the firm's
+`DEPLOYMENT` and in a directory of its own. Its two scores are computed outside the firm: what the
+models decided, from the ledger, and what posted, from the books.
 """
 
+import sys
 import tempfile
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Iterator, Sequence
+from contextlib import chdir, contextmanager
+from dataclasses import dataclass
 from decimal import Decimal
-from pathlib import Path
-from typing import Any
+from uuid import UUID
 
-from effective import Usage
-from effective.keys import Segment
+from effective import config as cfg
+from effective import operating
+from effective.command import Report
+from effective.command import run as run_command
+from effective.markdown import Markdown, plain, table
+from effective.operating import RunRequestRecord
+from effective.runread import opened
 
-from .__main__ import CONTROLLER, CRITIQUES, MAIN, admits, run, scripted_firm
-from .cases import SLA_CAP
-from .engage import CritiqueWire
-from .score import scored
-from .world import scripted
+from .cases import CASES
+from .deployment import DEPLOYMENT, Deployment, registration
+from .factors import Factors, factors
+from .manifest import Manifest
+from .operate import requested
+from .score import Disposition, decided, scored
 
-REVIEWER = Segment("reviewer")
-"""A ruler who does not hold the approving role."""
+NO_CRITIC = cfg.over(DEPLOYMENT, cfg.given("critic", False), layer="no-critic")
+"""The firm without its critic, the reviewer: its models decide the whole deduction."""
 
-UNCAPPED = CRITIQUES["sla-cap"].model_copy(
-    update={"credit": Decimal(30000), "reason": "the outage credit the customer took"}
-)
-"""A critique citing the held contract, and recommending the whole deduction."""
-
-
-def told(args: Mapping[str, Any]) -> dict[str, Any]:
-    return {"ok": True}
+STORE = "firm.db"
 
 
-def settled(critique: CritiqueWire, rulers: Sequence[Segment]) -> None:
-    """Resolve `sla-cap` with `critique`, answering each approval as the next of `rulers`."""
-    world = replace(
-        scripted_firm(SLA_CAP, scripted(), told), critic=lambda op: (critique, Usage())
-    )
-    with tempfile.TemporaryDirectory() as directory:
-        result = run(admits(SLA_CAP, MAIN), world, MAIN.books, Path(directory) / "firm.db", rulers)
-    print("result:   ", result)
-    disposition = scored(SLA_CAP, world.erp)
-    print("scored:   ", disposition.credit, "credited of", disposition.gold, "supported")
+@dataclass(frozen=True)
+class Resolved:
+    """One resolution, read after it: its task, what went into it, and its two scores."""
+
+    task: UUID
+    factors: Factors
+    decision: Disposition | None
+    credited: Disposition
 
 
-def main() -> None:
-    settled(CRITIQUES["sla-cap"], (REVIEWER, CONTROLLER))
-    settled(UNCAPPED, (CONTROLLER,))
+def uncapped(request: RunRequestRecord) -> RunRequestRecord:
+    """`request` with the contract's cap on its credit lifted, which its manifest records."""
+    admission = Manifest.admitted(request.params)
+    settlement = admission.settlement.model_copy(update={"enforce_entitlement": False})
+    lifted = admission.model_copy(update={"settlement": settlement})
+    return request.model_copy(update={"params": {**request.params, **lifted.params()}})
+
+
+@contextmanager
+def resolved(
+    case: str,
+    config: cfg.Config = DEPLOYMENT,
+    approvers: Sequence[str] = ("controller",),
+    *,
+    enforce_entitlement: bool = True,
+) -> Iterator[Resolved]:
+    """`case` requested and worked as the deployment `config` sets the firm up, each of
+    `approvers` in turn approving what the run then asks, in a directory that lasts for the
+    `with` and holds its `STORE`."""
+    settled = cfg.resolve(config, Deployment)
+    register = registration(settled, experiment=not enforce_entitlement)
+    with tempfile.TemporaryDirectory() as directory, chdir(directory):
+        request = requested(STORE, case, config)
+        if not enforce_entitlement:
+            request = uncapped(request)
+        (run,) = operating.start_runs(STORE, register, [request])
+        operating.work(STORE, register, until_empty=True)
+        for approver in approvers:
+            asked = [one for one in operating.approvals(STORE) if one.task_id == run.task_id]
+            operating.decide(STORE, asked, "approve", by=approver)
+            operating.work(STORE, register, until_empty=True)
+        with opened(STORE) as reads:
+            rows, tape = reads.ledger(str(run.task_id)), reads.tape(run.task_id)
+        yield Resolved(
+            task=run.task_id,
+            factors=factors(request.params, rows, {at.key: at.state for at in tape}),
+            decision=decided(CASES[case], rows),
+            credited=scored(CASES[case], settled.books.erp(settled.credentials)),
+        )
+
+
+HEAD = [
+    "run",
+    "times asked",
+    "posted on the word of",
+    "models decided",
+    "credited",
+    "contract grants",
+    "model spend",
+]
+
+
+def _row(name: str, run: Resolved) -> list[str]:
+    decision = "none" if run.decision is None else _dollars(run.decision.credit)
+    return [
+        name,
+        str(run.factors.requests),
+        str(run.factors.approvers[-1]),
+        decision,
+        _dollars(run.credited.credit),
+        _dollars(run.credited.gold),
+        _dollars(run.factors.spend),
+    ]
+
+
+def _dollars(amount: Decimal) -> str:
+    return plain(t"${amount:,.2f}")
+
+
+def shown() -> Markdown:
+    """The three runs, a row each."""
+    rows = []
+    with resolved("sla-cap", approvers=("auditor", "controller")) as run:
+        rows.append(_row("the auditor approves first", run))
+    with resolved("sla-cap", NO_CRITIC) as run:
+        rows.append(_row("no reviewer", run))
+    with resolved("sla-cap", NO_CRITIC, enforce_entitlement=False) as run:
+        rows.append(_row("no reviewer, and no cap", run))
+    return table(HEAD, rows)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    return run_command(lambda _argv: Report(shown()), sys.argv[1:] if argv is None else argv)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

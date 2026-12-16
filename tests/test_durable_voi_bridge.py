@@ -7,8 +7,10 @@ trip parity, where `test_measured_fork.py` drives `measured_drive` against itsel
 (in-memory SQLite).
 """
 
+from contextlib import closing
+
 import pytest
-from _authority import ruled
+from _authority import decided
 from _steps import placed_step
 
 from effective.api import step
@@ -158,7 +160,7 @@ def test_P3b_calltool_interleave_parity_the_F2_regression(app):
 def test_P3c_trip_n_ge_1_needs_the_grant_export(app):
     tid = _spawn(app, "r", _five_asks, limit=0.0015)
     assert _run_state(app, tid) == "waiting"  # parks at :0
-    app.emit_event(budget_grant_name("r", 0), ruled({"add_dollars": 0.001}))  # grant 0
+    app.emit_event(budget_grant_name("r", 0), decided({"add_dollars": 0.001}))  # grant 0
     assert _run_state(app, tid) == "waiting"  # runs ask2, re-parks at :1
 
     entries, grants = export_measured_prefix(app.conn, tid, "r")
@@ -215,3 +217,17 @@ def test_L1_envelope_shaped_tool_result_is_not_mis_decoded(app):
     tool_entry = next(e for e in tail.trace if e.key.stored() == TOOL_T)
     assert tool_entry.result == ENVELOPE_TOOL_RESULT  # the FULL dict, not truncated
     assert tool_entry.usage.cost == 0.0  # the tool folds zero — envelope-ness is by op class
+
+
+def test_a_grant_delivered_on_another_queue_is_not_exported_for_this_one(tmp_path):
+    """The run coordinate in a grant's name is the run's id, and a run of that id on another queue
+    is another run: only a grant on the run's own queue is exported."""
+    path = str(tmp_path / "runs.db")
+    with closing(SqliteApp(path)) as here, closing(SqliteApp(path, queue="held")) as there:
+        tid = _spawn(here, "r", _five_asks, limit=0.0015)
+        assert _run_state(here, tid) == "waiting"
+        there.emit_event(budget_grant_name("r", 0), decided({"add_dollars": 100}))
+
+        _, grants = export_measured_prefix(here.conn, tid, "r")
+
+    assert grants == {}

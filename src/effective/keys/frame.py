@@ -47,7 +47,7 @@ Closed is what makes a rule over this set structural rather than a denylist: it 
 Compare `RESERVED_AUTHORITY_TAGS`, which is derived from the `AuthorityTag` declarations and
 checked both ways by a lint precisely because it is not closed.
 
-`monitor` names no op in the set. It stays reserved for the arrivals monitor the name is ruled
+`monitor` names no op in the set. It stays reserved for the arrivals monitor the name is decided
 for, so no author claims it first."""
 
 
@@ -316,9 +316,9 @@ def leads_with_an_arm(key: str | Key) -> bool:
     key that OPENS with an arm is an op's own identity, and no producer ever delivers an event to
     one — so `event;step;tool:foo` is well-formed and unmintable.
 
-    **Only the LEADING tag, deliberately.** `event;approve;step;tool:charge-card` is real and
-    legitimate: the permission layer composes the address `approve;{placed_key}`, and the placed
-    key may itself be a step's. What makes that an address is that it opens with `approve`. A rule
+    **Only the LEADING tag, deliberately.** `event;govern:g,r1;step;tool:x` is real and
+    legitimate: a gate composes the address `govern:{gate},{run};{placed_key}`, and the placed key
+    may itself be a step's. What makes that an address is that it opens with `govern`. A rule
     that refused an arm anywhere in the payload would refuse the substrate's own approvals.
 
     Total: text that is not in the language leads with nothing."""
@@ -346,8 +346,8 @@ def admits(domain: Domain, payload: str | Key) -> bool:
     a search.
 
     **The leading tag decides, once frames are off the front.** Reading deeper than that would
-    refuse the substrate's own approvals — `event;approve;step;tool:charge-card` is real, and its
-    payload contains an arm. Reading less than that refuses a framed address: `gather:0,0;ev:r1`
+    refuse the substrate's own approvals: the payload of `event;govern:g,r1;step;tool:x` contains
+    an arm. Reading less than that refuses a framed address: `gather:0,0;ev:r1`
     is a branch's park, which `parked.py` mints, and its leading tag is an arm's."""
     match payload:
         case Key():

@@ -182,7 +182,7 @@ def test_this_release_records_these_features():
         Feature.ROUTED_ANSWERS,
         Feature.RECORDED_GOVERNANCE,
         Feature.ROOT_SCOPE,
-        Feature.PENDING_ASKS,
+        Feature.PENDING_REQUESTS,
         Feature.REVOCATION,
     }
 

@@ -10,9 +10,10 @@ already pinned against (`test_recurse_with_parking_leaves_serializes_wakes_throu
 Six laws, and what each one is FOR:
 
 =================================  ===========================================================
-frames concatenate                 the homomorphism on checkpoint keys, every ordered pair
+frames concatenate                 the homomorphism on checkpoint keys, every ordered pair,
+                                   each then replayed from its own trace
 the park name carries them too     the same law on the surface the defects actually used
-both, at depth three               21 frame shapes a pair cannot reach (12 -> 33, measured)
+both, at depth three               frame shapes a pair cannot reach
 no cell is SILENT                  each cell RUN; the outcome with no `Disposition` member
 a terminal is refused in a BRANCH  `fork` and `respawn`: one discriminator, two mechanisms
 a generation frames nothing        `respawn` as the OUTER — the identity element, measured
@@ -35,6 +36,8 @@ verified there and not here on purpose: `fork ∘ fork` needs a fork child's ctx
 only on the durable path (`test_fork_durable.py`).
 """
 
+from collections.abc import Callable
+from itertools import product
 from pathlib import Path
 from uuid import uuid4
 
@@ -47,6 +50,7 @@ from _composition import (
     LEAF,
     LEAF_KEY,
     PARK_EVENT,
+    PARK_REFUSED,
     SPAWN_KEY,
     TERMINALS,
     ChainState,
@@ -63,6 +67,8 @@ from _composition import (
     observed_disposition,
     pairs,
     parking_leaf,
+    refusal_of,
+    shapes,
     spawn_at_root,
     terminal_disposition,
     triples,
@@ -73,13 +79,16 @@ from effective.combinators import Again, Chain, hoisted, respawn
 from effective.domain import Spawned
 from effective.fork import join_fork
 from effective.handlers.recording import RecordingHandler, Respawned, Suspended, _qualified
+from effective.handlers.replay import ReplayHandler
 from effective.keys import Key, Name, compose_key
 from effective.ops import CompositionRefused
 from effective.skills import Pin
 
-EXPECTED_PAIRS = 64
-"""8 combinator-HOLES squared. Pinned so that a builder silently failing to register — the way a
-generated suite dies quietly — fails here instead of shrinking the table to nothing."""
+MEMBERS = {
+    "descend", "gather", "hoisted", "mutual", "race", "recurse", "recurse@fold", "route", "scoped",
+}  # fmt: skip
+"""The combinators' holes the table composes, so that a builder silently failing to register fails
+here instead of shrinking the table."""
 
 
 # One model, one law, many arms: the overlap across arms IS the design, so the unit-role
@@ -108,6 +117,7 @@ def test_frames_concatenate_in_nesting_order(outer, inner):
 
     assert actual == expected_keys(outer, inner)
     assert result == "L", "the composed workflow must return the leaf's value"
+    assert ReplayHandler(handler.trace).run(compose(outer, inner)) == result
     # Non-degeneracy of the ORACLE is `test_the_oracle_is_not_degenerate`, once, rather than
     # three clauses here that hold by construction given the equality above (measured: removing
     # the equality did not make them fire).
@@ -115,8 +125,8 @@ def test_frames_concatenate_in_nesting_order(outer, inner):
 
 def test_the_table_is_not_empty():
     """The failure mode a generated suite dies of: zero pairs, all laws vacuously true."""
-    assert len(pairs()) == EXPECTED_PAIRS
-    assert len(BUILDERS) * len(BUILDERS) == EXPECTED_PAIRS
+    composed = [(outer.name, inner.name) for outer, inner in pairs()]
+    assert sorted(composed) == sorted(product(MEMBERS, MEMBERS))
     assert {mk(0).name for mk in BUILDERS.values()} == set(BUILDERS), (
         "a builder must produce the combinator it is registered under"
     )
@@ -188,6 +198,9 @@ def test_a_relative_park_name_carries_exactly_the_frames_that_enclose_it(outer, 
     Absurd-only. The durable half is `test_conformance.py`'s park cases, and the standing triple
     below is the nested-gather shape. Green here is necessary, not sufficient."""
     handler = RecordingHandler(responses=expected_responses(outer, inner))
+    if not (outer.may_park and inner.may_park):
+        assert_refused(lambda: handler.run(compose(outer, inner, body=parking_leaf())))
+        return
     parked = handler.run(compose(outer, inner, body=parking_leaf()))
 
     assert isinstance(parked, Suspended), f"{outer.name}o{inner.name} must reach the await"
@@ -202,12 +215,10 @@ def test_both_laws_hold_at_depth_three_which_reaches_frame_shapes_a_pair_cannot(
 
     **Why depth three.** A pair already reaches the nested-gather shape
     `gather(scoped(gather(await)))`: `recurse` contributes `(GatherBranch, rec:{i})`, so
-    `recurse ∘ gather` puts the leaf under gather-scope-gather. The justification is a
-    measurement: pairs reach **12** distinct frame shapes at a maximum depth of 4; triples reach
-    **33** at a maximum depth of 6. Twenty-one shapes, `(G,G,G)`, `(G,S,G,S,G)` and so on, exist
-    only at depth three. That is what the 343 cells buy.
+    `recurse ∘ gather` puts the leaf under gather-scope-gather. Three gathers one inside another
+    are reached only by a triple, and that is what the cells buy.
 
-    One test that loops rather than 686 parametrized cases, deliberately. The value is the
+    One test that loops rather than a case per triple, deliberately. The value is the
     *closure* (no triple is unclassified), not per-cell reporting, and every failure is
     collected so a frame bug shows its whole footprint instead of one arbitrary first case."""
     key_failures: list[str] = []
@@ -219,7 +230,7 @@ def test_both_laws_hold_at_depth_three_which_reaches_frame_shapes_a_pair_cannot(
         # Each run is caught, because a wrong frame's DOMINANT failure mode is a raise, not a
         # mismatch: the qualified canned key misses and the bare fallback misses too, so
         # `_canned` raises. An uncaught one would abort the loop at the first bad triple and
-        # leave the other 342 unmeasured, making the "no triple is unclassified" claim false in
+        # leave the others unmeasured, making the "no triple is unclassified" claim false in
         # exactly the case it exists for.
         try:
             handler = RecordingHandler(responses=expected_responses(*chain))
@@ -232,6 +243,11 @@ def test_both_laws_hold_at_depth_three_which_reaches_frame_shapes_a_pair_cannot(
 
         try:
             parking = RecordingHandler(responses=expected_responses(*chain))
+            if not all(built.may_park for built in chain):
+                assert_refused(
+                    lambda run=parking.run, chain=chain: run(compose(*chain, body=parking_leaf()))
+                )
+                continue
             parked = parking.run(compose(*chain, body=parking_leaf()))
             if not isinstance(parked, Suspended):
                 park_failures.append(f"{ids}: did not park ({parked!r})")
@@ -245,11 +261,11 @@ def test_both_laws_hold_at_depth_three_which_reaches_frame_shapes_a_pair_cannot(
 
     assert not key_failures, f"{len(key_failures)} triples broke the key law: {key_failures[:5]}"
     assert not park_failures, f"{len(park_failures)} broke the park law: {park_failures[:5]}"
-    assert len(triples()) == EXPECTED_PAIRS * len(BUILDERS)  # the table did not shrink to nothing
+    assert len(triples()) == len(MEMBERS) ** 3  # the table did not shrink to nothing
 
-    # The nested-gather shape is IN here, named so a reader can see the generalization
-    # contains it.
-    assert ("gather", "scoped", "gather") in {tuple(b.name for b in c) for c in triples()}
+    only_triples = shapes(triples()) - shapes(pairs())
+    assert ("gather", "gather", "gather") in only_triples
+    assert ("race", "gather", "race") in only_triples
 
 
 # ------------------- ABSOLUTE awaits: rerouted under a scope, refused in a branch
@@ -304,12 +320,10 @@ def test_an_absolute_await_reroutes_under_a_scope_and_is_refused_in_a_branch(out
             f"{outer.name} runs its body in a gather branch and must refuse an ABSOLUTE await"
         )
         message = _flatten(caught)
-        assert "is an ABSOLUTE event name" in message
-        assert DONE_EVENT in message, "the message must name the culprit"
-        # The fix is a different SHAPE of program, so the message has to say so — an author
-        # told only "refused" would reach for a smaller edit that cannot work.
-        assert "loop" in message
-        assert "marginal_sweep" in message
+        # The culprit, and the fix. The fix is a different SHAPE of program, so the message has to
+        # say so — an author told only "refused" would reach for a smaller edit that cannot work.
+        for named in refusal_of(outer, TERMINALS["fork"]):
+            assert named in message
     else:
         parked = handler.run(workflow)
         assert isinstance(parked, Suspended), f"{outer.name} should park on the child's event"
@@ -346,6 +360,19 @@ def test_a_CANNED_absolute_await_resolves_instead_of_parking():
     outcome = handler.run(workflow)
     assert not isinstance(outcome, Suspended), "a canned absolute await must not park"
     assert [entry.key.stored() for entry in handler.trace][-1] == f"event;{DONE_EVENT}"
+
+
+def assert_refused(run: Callable[[], object]) -> None:
+    """`run` raises the refusal a race gives an await, alone or inside the branches' groups."""
+    caught: BaseException | None = None
+    try:
+        run()
+    except (CompositionRefused, BaseExceptionGroup) as exc:
+        caught = exc
+    assert caught is not None, "an await in a race branch must be refused"
+    assert all(isinstance(leaf, CompositionRefused) for leaf in _leaves(caught))
+    for named in PARK_REFUSED:
+        assert named in _flatten(caught)
 
 
 def _leaves(exc: BaseException) -> list[BaseException]:
@@ -417,7 +444,7 @@ def test_a_task_addressing_terminal_is_refused_exactly_where_the_body_runs_in_a_
     `_ChainContinues` cannot become a value at the barrier the way `_GatherPark` does. Different
     op kind, different failure, same predicate. Measured for both rather than assumed from one.
 
-    And the four OK cells are load-bearing in the other direction: `scoped ∘ respawn` is LEGAL
+    And the OK cells are load-bearing in the other direction: `scoped ∘ respawn` is LEGAL
     (ordinary namespacing; the task ends and the interpreters agree via `Ended`), so a guard that
     refused every frame would be the F4 mistake — refusing name-correct compositions."""
     handler = RecordingHandler(
@@ -438,7 +465,7 @@ def test_a_task_addressing_terminal_is_refused_exactly_where_the_body_runs_in_a_
             f"{outer.name} runs its body in a gather branch and must refuse {terminal.name}"
         )
         message = _flatten(caught)
-        for named in terminal.refusal_names:
+        for named in refusal_of(outer, terminal):
             assert named in message, f"the refusal must name {named!r}"
     else:
         result = handler.run(workflow)
@@ -448,8 +475,8 @@ def test_a_task_addressing_terminal_is_refused_exactly_where_the_body_runs_in_a_
         if isinstance(result, Respawned):
             # The INNER-direction dual of the row law's identity element: a generation boundary
             # reached from inside a frame must be the SAME boundary as one reached bare. The
-            # frames namespace the ops, not the chain. Measured identical across all four OK
-            # cells and a bare respawn.
+            # frames namespace the ops, not the chain. Measured identical across the OK cells
+            # and a bare respawn.
             bare = RecordingHandler(responses={}).run(terminal.body(None))
             assert isinstance(bare, Respawned)
             assert (result.task, result.run_id, result.generation) == (
@@ -470,7 +497,7 @@ def test_a_generation_frames_nothing_and_everything_composes_inside_one():
     ends the task and hands its enclosing combinator nothing.
 
     "Anything may sit inside a generation" is what this test measures. The converse does not
-    hold: four of the seven holes take a `respawn` inside them (the column law above), and
+    hold: a hole that runs its body in a branch refuses a `respawn` (the column law above), and
     `scoped ∘ respawn` is legal."""
     generation = generation_outer()
     assert generation.frames == (), "a generation is a fresh task; it namespaces nothing"
@@ -500,7 +527,7 @@ def test_the_diagonal_is_where_the_open_defects_live():
       durable path: the recorder has no rename to compose with itself.
     * `respawn ∘ respawn`, refused LOUD; the test below pins it.
 
-    The seven combinator-hole diagonals are all OK, which is worth asserting rather than
+    The combinator-hole diagonals are all OK, which is worth asserting rather than
     assuming: it is what makes "the diagonal is dangerous" a claim about task-addressing members
     specifically, not about self-composition in general."""
     diagonal = [cell for cell in OBSERVED if cell[0] == cell[1]]
@@ -563,9 +590,9 @@ def test_respawn_refuses_to_nest_and_the_refusal_names_the_product_carry():
     assert "one lifecycle" in message  # the reason
     assert "product" in message  # the thing the author actually wanted
     assert "its own chain" in message  # and the other one
-    # The escape hatch must be honest about what is BUILT: joining a spawned chain needs a
-    # chain-done event, which does not exist. A refusal must not recommend an unbuilt path.
-    assert "cannot JOIN one yet" in message
+    # The escape hatch must be reachable: a parent joins a spawned chain with `join_answer`, which
+    # each generation's shared done event answers once the chain is done.
+    assert "join_answer" in message
 
     # It is a `CompositionRefused`, so a fork child hitting it ANSWERS its parent rather than
     # crashing — the property the whole family shares, asserted rather than assumed.
@@ -581,7 +608,7 @@ def test_respawn_refuses_to_nest_THROUGH_any_combinator(between):
     BODY, so every combinator that is ordinary workflow code inside that body (`scoped`, `route`,
     `descend`, `hoisted`) is transparent to it at any depth — and `gather`/`recurse` interpose a
     branch, where a `Respawn` is refused earlier by the branch guard. Two different refusals
-    cover the seven cells, which is why this asserts the CLASS (`CompositionRefused`) rather than
+    cover the cells, which is why this asserts the CLASS (`CompositionRefused`) rather than
     one message.
 
     The `fork ∘ A ∘ fork` twin travels by a different mechanism (the rename lives on the ctx and
@@ -694,7 +721,7 @@ def test_no_pair_is_silent():
     `BUILDERS`. `Disposition.COSTLY` is measured by its own test rather than tagged per cell:
     both orders of the costly pair are `OK` here, which is exactly the point of having a third
     value at all."""
-    assert len(OBSERVED) == EXPECTED_PAIRS
+    assert len(OBSERVED) == len(MEMBERS) ** 2
     silent = [cell for cell, disposition in OBSERVED.items() if disposition is None]
     assert not silent, f"cells that composed, were wrong, and said nothing: {silent}"
     assert not hasattr(Disposition, "SILENT")
@@ -705,14 +732,11 @@ def test_the_oracle_is_not_degenerate():
 
     Leaf-suffix and length checks after `actual == expected_keys(...)` hold by construction,
     since `expected_keys` always appends the leaf, so they cannot guard against an empty trace.
-    The ceiling is here instead, stated as the number it is: 60 of the 64 park cells carry
-    at least one frame, and the 4 that do not are the frameless corner (`route` and `hoisted`
-    contribute nothing), where the park assertion genuinely does reduce to `ev:1 == ev:1`. That
-    is a bounded, named degeneracy rather than an unexamined one."""
-    framed = [(o.name, i.name) for o, i in pairs() if enclosing_frames(o, i)]
+    The ceiling is here instead: every cell carries a frame but the frameless corner's (`route`
+    and `hoisted` contribute nothing), where the park assertion does reduce to `ev:1 == ev:1`.
+    That is a bounded, named degeneracy rather than an unexamined one."""
     bare = [(o.name, i.name) for o, i in pairs() if not enclosing_frames(o, i)]
 
-    assert len(framed) == 60
     assert set(bare) == {(a, b) for a in ("route", "hoisted") for b in ("route", "hoisted")}
     for outer, inner in pairs():
         # `.stored()` once: this test is ABOUT the oracle's text form — that the composed name

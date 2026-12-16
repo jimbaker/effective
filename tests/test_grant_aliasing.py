@@ -8,12 +8,12 @@ settles the second.
 
 **The four cases, which is the fastest way to read this file:**
 
-| case | engine | outcome |
-|---|---|---|
-| two descents in one run | SQLite | separated: B parks |
-| the same, through a `Grantor` | SQLite | separated: B parks |
-| a real `respawn` chain | in-process | separated: each generation names its own |
-| two hand-spawned tasks, one `run_id` | Absurd | **aliases, and should** |
+| case                                 | engine     | outcome                                  |
+|--------------------------------------|------------|------------------------------------------|
+| two descents in one run              | SQLite     | separated: B parks                       |
+| the same, through a `Grantor`        | SQLite     | separated: B parks                       |
+| a real `respawn` chain               | in-process | separated: each generation names its own |
+| two hand-spawned tasks, one `run_id` | Absurd     | **aliases, and should**                  |
 
 The first two are separated by one mechanism, because the coordinate is applied by the WALK
 (`placing`), which sits above both answerers. The third is separated differently: two
@@ -38,7 +38,7 @@ import uuid
 from typing import Any
 
 import pytest
-from _authority import ruled
+from _authority import decided
 from _durable import absurd, pg_ready
 
 from effective.api import step
@@ -114,7 +114,7 @@ def _two_descents(descent_kwargs: dict[str, Any]) -> tuple[Any, list[str]]:
     app.work_batch()  # descent A runs to exhaustion and parks
     app.emit_event(
         depth_grant_name("r1", depth=1, generation=0),
-        ruled(Grant(add_depth=2).model_dump()),
+        decided(Grant(add_depth=2).model_dump()),
     )
     snapshot = app.run_until_result(task_id)
     app.close()
@@ -198,7 +198,7 @@ def test_two_generations_share_one_grant_across_tasks():
     app.work_batch()  # generation 0 exhausts and parks
     app.emit_event(
         depth_grant_name(run, depth=1, generation=0),
-        ruled(Grant(add_depth=2).model_dump()),
+        decided(Grant(add_depth=2).model_dump()),
     )
     result_0 = app.run_until_result(generation_0)
     assert result_0 is not None

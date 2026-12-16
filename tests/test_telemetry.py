@@ -2,6 +2,7 @@
 
 import io
 import json
+from dataclasses import replace
 from typing import get_args
 
 import pytest
@@ -101,7 +102,7 @@ def test_span_ids_are_deterministic_and_correctly_sized():
     a = Span(name="LM.0", kind="LLM", session_id="s1", iteration=0)
     b = Span(name="LM.0", kind="LLM", session_id="s1", iteration=0)
     c = Span(name="LM.1", kind="LLM", session_id="s1", iteration=1)
-    assert a.span_id == b.span_id  # replay re-emits the same id (idempotent)
+    assert a.span_id == b.span_id  # a span sent again keeps its id
     assert a.span_id != c.span_id
     assert len(a.span_id) == 16  # 16-hex spanId
     assert len(a.trace_id) == 32  # 32-hex traceId
@@ -382,7 +383,7 @@ def _measured_tool(key: Key, *, ns: int) -> Span:
     return Span(name="tool.t.0", kind="TOOL", session_id="s", duration_ns=ns, key=key)
 
 
-def _measured_llm(key: Key, *, ns: int, usd: float) -> Span:
+def _measured_llm(key: Key, *, ns: int, usd: float, attempt: int = 0) -> Span:
     return Span(
         name="LM.0",
         kind="LLM",
@@ -390,6 +391,7 @@ def _measured_llm(key: Key, *, ns: int, usd: float) -> Span:
         duration_ns=ns,
         usage_attributes=Usage(cost=usd).as_attributes(),
         key=key,
+        attempt=attempt,
     )
 
 
@@ -397,10 +399,29 @@ def test_measurements_sum_over_the_several_spans_one_op_can_yield():
     """One op can span more than once — each retry attempt does — so a node's figure is what that
     POSITION cost, retries included. Overwriting would silently report only the last attempt."""
     m = measurements(
-        [_measured_llm(ASKED, ns=100, usd=0.01), _measured_llm(ASKED, ns=250, usd=0.02)]
+        [
+            _measured_llm(ASKED, ns=100, usd=0.01),
+            _measured_llm(ASKED, ns=250, usd=0.02, attempt=1),
+        ]
     )
 
     assert m == {ASKED.stored(): (pytest.approx(0.03), 350)}
+
+
+def test_a_span_delivered_twice_is_counted_once(tmp_path):
+    """An exporter that retries can deliver one span twice, and a GCS batch and Trace's export can
+    both hold it. Both are the same call, so both folds count its span id once; a second call is
+    a second span id, which `test_measurements_sum_over_the_several_spans_one_op_can_yield`
+    keeps."""
+    once = _measured_llm(ASKED, ns=100, usd=0.01)
+    path = tmp_path / "spans.jsonl"
+    sink = otlp_jsonl_sink(path, clock=lambda: 1_700_000_000_000_000_000)
+    sink(once)
+    sink(once)
+
+    expected = {ASKED.stored(): (pytest.approx(0.01), 100)}
+    assert measurements([once, once]) == expected
+    assert sidecar_measurements(path) == expected
 
 
 def test_a_tool_span_reports_a_duration_and_no_cost():
@@ -413,9 +434,62 @@ def test_a_tool_span_reports_a_duration_and_no_cost():
     assert duration == 42
 
 
+def _sidecar(path, spans, *, span_id=...):
+    """`spans` written to a sidecar, each line's span id replaced by `span_id` unless omitted:
+    `None` removes the field, as another producer may."""
+    sink = otlp_jsonl_sink(path, clock=lambda: 1_700_000_000_000_000_000)
+    for span in spans:
+        sink(span)
+    if span_id is ...:
+        return
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    for line in lines:
+        for resource in line["resourceSpans"]:
+            for scope in resource["scopeSpans"]:
+                for raw in scope["spans"]:
+                    if span_id is None:
+                        del raw["spanId"]
+                    else:
+                        raw["spanId"] = span_id
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+@pytest.mark.parametrize("span_id", [None, ""], ids=["absent", "empty"])
+def test_rows_with_no_span_id_each_count(tmp_path, span_id):
+    path = tmp_path / "spans.jsonl"
+    _sidecar(
+        path,
+        [_measured_llm(ASKED, ns=100, usd=0.01), _measured_llm(TOOL_A, ns=250, usd=0.02)],
+        span_id=span_id,
+    )
+    assert sidecar_measurements(path) == {
+        ASKED.stored(): (pytest.approx(0.01), 100),
+        TOOL_A.stored(): (pytest.approx(0.02), 250),
+    }
+
+
+def test_a_redelivered_attempt_leaves_the_last_attempt_s_transcript_and_one_span(tmp_path):
+    """Attempts 0, 1, then 0 delivered again: the transcript is attempt 1's, the one that reached
+    the model last, and the run's spans are two, as a report's tally counts them."""
+    first, second = (
+        replace(
+            _measured_llm(ASKED, ns=100, usd=0.01, attempt=attempt),
+            input_messages=[{"role": "user", "content": said}],
+        )
+        for attempt, said in ((0, "first"), (1, "second"))
+    )
+    path = tmp_path / "spans.jsonl"
+    _sidecar(path, [first, second, first])
+
+    assert sidecar_transcripts(path) == {ASKED.stored(): [{"role": "user", "content": "second"}]}
+    assert len(sidecar_spans(path)) == 2
+
+
 def test_a_mixed_key_keeps_the_cost_it_has():
     """A key whose spans are part measured and part not reports the measured part, not `None`."""
-    m = measurements([_measured_tool(ASKED, ns=10), _measured_llm(ASKED, ns=5, usd=0.25)])
+    m = measurements(
+        [_measured_tool(ASKED, ns=10), _measured_llm(ASKED, ns=5, usd=0.25, attempt=1)]
+    )
 
     assert m == {ASKED.stored(): (pytest.approx(0.25), 15)}
 
@@ -431,7 +505,7 @@ def test_the_sidecar_reader_agrees_with_the_live_fold(tmp_path):
     the sidecar and a benchmark holds the spans; if these ever disagree, one surface is lying."""
     spans = [
         _measured_llm(ASKED, ns=100, usd=0.01),
-        _measured_llm(ASKED, ns=250, usd=0.02),  # the same op, a second attempt
+        _measured_llm(ASKED, ns=250, usd=0.02, attempt=1),  # the same op, a second attempt
         _measured_tool(TOOL_B, ns=42),
     ]
     path = tmp_path / "spans.jsonl"
@@ -527,8 +601,8 @@ def test_sidecar_spans_reads_one_runs_span_rows_and_refuses_an_unnamed_mix(tmp_p
     """The rows a projection folds, for the run named."""
     path = tmp_path / "spans.jsonl"
     sink = otlp_jsonl_sink(path, clock=lambda: 1_700_000_000_000_000_000)
-    for session, tool in (("run-A", "a"), ("run-A", "b"), ("run-B", "c")):
-        sink(Span(name="tool", kind="TOOL", session_id=session, tool_name=tool))
+    for turn, (session, tool) in enumerate((("run-A", "a"), ("run-A", "b"), ("run-B", "c"))):
+        sink(Span(name="tool", kind="TOOL", session_id=session, tool_name=tool, iteration=turn))
 
     with pytest.raises(MixedSessions, match="2 runs"):
         sidecar_spans(path)

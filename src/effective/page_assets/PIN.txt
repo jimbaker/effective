@@ -1,0 +1,26 @@
+# The stylesheet and the script the served pages are built from, as published, unmodified.
+# Re-record every line of an entry together when it is copied again.
+
+knadh/oat
+tag: v1.1.0
+commit: 9e9338096548347644b5c4c5f800e5af058440fe
+from: src/css
+license: MIT, oat/LICENSE
+
+bigskysoftware/htmx
+tag: v2.0.11
+commit: fa978b24e75fb03c137bf2cdae4fef0e711cf8a1
+from: dist
+license: 0BSD, htmx/LICENSE
+
+# `sha256sum oat/* htmx/*` in this directory, recorded 2026-12-12.
+3e7c2fdf7c3450184a56ed43889fb93e2a93d86b2cc4ca5eb4b6351ab9822f1a  oat/00-base.css
+26ae3de74fac2cc7e8b315bad6e3a8b76b940ea7fd19b509c08da0fcfbae07fb  oat/01-theme.css
+8e689e72c5de68083003ef22e99ffc875322968251eaf47dd88cbf33969e6326  oat/LICENSE
+2f1bbc92b2d7339b23a3643e6ba991a0600285f73d6a32a4763049d8ae37f053  oat/accordion.css
+8c559744950c7b3cc53ff440e6ad87e748d5e586eba58904f9e9eb4ab12ebd23  oat/button.css
+f0e6ccbf723e45e2d5acc2d0573206ddabe5f8c954c186b1469d4a71a2214e64  oat/card.css
+98f9142d3b2852f0af922f0c8d347cb28b3da00c9a6e3698eb15164e1f00c1a3  oat/form.css
+73072f55d7c0ed7eb7c001e059a7334309a8fb1ade0c1adadc85d3ab8582ce6e  oat/table.css
+d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38  htmx/LICENSE
+d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717  htmx/htmx.min.js

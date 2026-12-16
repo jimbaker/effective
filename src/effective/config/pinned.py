@@ -37,6 +37,7 @@ from effective.config.combinator import (
     Schema,
     UnboundName,
     bindings,
+    declarations,
     over_bindings,
     path,
     spelled,
@@ -180,7 +181,9 @@ def pin(subject: str, source: Environ | Profile, base: Config, *, layer: str) ->
     request = ReadRequest(
         subject=subject,
         source=source,
-        schemas={".".join(at): spelled(schema) for at, schema in sorted(base.schemas.items())},
+        schemas={
+            ".".join(at): spelled(schema) for at, schema in sorted(declarations(base).items())
+        },
     )
     call = CallTool(name=READ, args=request.model_dump(mode="json"), result_schema=ConfigWire)
     found = yield from step(compose_key(t"config:{Name(subject)}"), call)

@@ -77,7 +77,7 @@ def _outcomes(month: Month, position: int) -> list[str]:
 
 def _approved(month: Month) -> Settled:
     task = month.settle(filing("deduction"))
-    month.rule(task, "approve")
+    month.decide(task, "approve")
     return Settled.model_validate(month.result(task))
 
 
@@ -178,7 +178,7 @@ def test_a_notice_handed_while_another_settlement_spawns_the_collector_is_sent_o
         )
     )
     task = month.settle(filing("deduction"))
-    month.rule(task, "deny")
+    month.decide(task, "reject")
     assert Denied.model_validate(month.result(task)).collector is None
     assert channel.calls == []
     params = {
@@ -239,7 +239,7 @@ def test_an_earlier_credit_the_settlement_posted_is_in_its_notice(sqlite_app):
     $12,000 it posted."""
     month = Month(sqlite_app, rejecting="sla-memo:apply-credit")
     first = month.settle(filing("deduction"))
-    month.rule(first, "approve")
+    month.decide(first, "approve")
     assert month.result(first)["result"] == "unposted"
     later = month.result(month.settle(filing("email", paid=False), executor="run-2"))
     assert later["result"] == "exhausted"
@@ -268,7 +268,7 @@ def test_a_notice_handed_after_another_settlement_failed_before_spawning_is_sent
     assert month.app.fetch_task_result(owner).state == "failed"
     month.world.operations = {**month.world.operations, SPAWN_TOOL: spawn}
     task = month.settle(filing("email", paid=False), executor="run-2")
-    month.rule(task, "deny")
+    month.decide(task, "reject")
     collector = Denied.model_validate(month.result(task)).collector
     assert collector is not None
     assert [row["abandoned"] for row in _rows(month, TAKEOVER)] != []
@@ -295,7 +295,7 @@ def test_a_later_call_hands_a_notice_whose_collector_claim_was_since_abandoned(m
         )
     )
     task = month.settle(filing("deduction"))
-    month.rule(task, "deny")
+    month.decide(task, "reject")
     assert Denied.model_validate(month.result(task)).collector is None
     assert month.app.fetch_task_result(holder).state == "waiting"
     month.app.emit_event(release, {})
@@ -327,7 +327,7 @@ def test_an_abandoned_claim_another_settlement_took_over_is_left_to_it(month):
         )
     )
     task = month.settle(filing("email", paid=False), executor="run-2")
-    month.rule(task, "deny")
+    month.decide(task, "reject")
     assert Denied.model_validate(month.result(task)).collector is None
     spawned = month.app.conn.execute("SELECT count(*) FROM tasks WHERE name = 'collect'")
     assert spawned.fetchone()[0] == 0
@@ -340,7 +340,7 @@ def test_a_dispute_open_on_the_invoice_holds_the_reminder(month):
     task = month.settle(filing("deduction"))
     _past_due(month)
     assert [args["what"] for _, args in channel.calls] == []
-    month.rule(task, "approve")
+    month.decide(task, "approve")
     assert Settled.model_validate(month.result(task)).credit is not None
 
 
@@ -360,7 +360,7 @@ def test_a_takeover_whose_owner_also_failed_is_taken_over_in_turn(month):
     assert [month.app.fetch_task_result(t).state for t in (first, second)] == ["failed", "failed"]
     month.world.operations = {**month.world.operations, SPAWN_TOOL: spawn}
     third = month.settle(filing("portal", paid=False), executor="run-3")
-    month.rule(third, "deny")
+    month.decide(third, "reject")
     assert Denied.model_validate(month.result(third)).collector is not None
     assert len(_rows(month, TAKEOVER)) == 2
     _past_due(month)

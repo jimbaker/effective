@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from _odoo import environ_credentials
 from pydantic import BaseModel, PrivateAttr
 
 from agent.bench_telemetry import ToolContext
@@ -26,7 +27,7 @@ from effective.interpreters.tools import make_tool_runner, subagent_runner
 from effective.monty import MontyEngine
 from effective.react import Tool, ToolLog, ToolResult, run_agent, run_turns, typed_act
 from effective.smol import smol
-from examples.agentfirm.erp.odoo import OdooErp, XmlRpc, environ_credentials
+from examples.agentfirm.erp.odoo import OdooErp, XmlRpc
 from examples.agentfirm.world import World
 
 REF = SecretRef(scope="firm", name="ledger", purpose="erp")

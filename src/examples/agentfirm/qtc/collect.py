@@ -15,7 +15,7 @@ writes the obligation's next revision.
 An office offered the obligation has `offer_days` to accept, counted from its due date, or from
 the deadline of the last offer declined when that is later.
 
-A write-off is gated by `write_off_mandate`: the office proposing it cannot approve it, and an
+A write-off is gated by `write_off_policy`: the office proposing it cannot approve it, and an
 approver's limit must cover the amount. Approved, it posts and applies a memo, so the books, not
 the obligation, say the invoice owes nothing; refused, the obligation is breached and stays on the
 record against the office that held it.
@@ -62,17 +62,15 @@ from typing import Annotated, assert_never
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from effective.api import Effect, claim_ledger, read_ledger, scoped, step
+from effective.api import Effect, claim_ledger, read_ledger, scoped
 from effective.combinators import Converged, Unconverged, fixpoint
-from effective.domain import CallTool
 from effective.govern import Refusal, Refused, Unbound
 from effective.keys import Index, Key, Name, Subject, compose_key
 from effective.ops import Arrived, Expired, LedgerRow, Named, WaitOutcome
-from effective.permission import MandateConfig
+from effective.permission import ApprovalPolicy
 
-from ..ar import ERP, key_of, performed, retired, statement
+from ..ar import answered, key_of, performed, retired, statement
 from ..erp.port import (
-    RESULTS,
     Applied,
     Apply,
     ErpResult,
@@ -80,7 +78,6 @@ from ..erp.port import (
     Retire,
     Retired,
     Reverse,
-    Statement,
     Unapply,
 )
 from ..erp.port import Refused as Declined
@@ -88,7 +85,7 @@ from ..erp.port import (
     Refused as ErpRefused,
 )
 from ..saga import Landed, Outcome, Rejected
-from ..sla.contract import Cents, amount
+from ..sla.contract import Cents, amount, cents_of
 from . import notices
 from .disputes import unresolved
 from .events import OfferAnswer, Remittance, midnight, offer_event, remit_event, world_event_until
@@ -97,6 +94,9 @@ from .obligation import Obligation, StaleObligation, State, head, settled, writt
 
 WRITE_OFF = "approve-write-off"
 """The policy that gates a write-off, and the name its answer comes back under."""
+
+WRITTEN_OFF = "write-off"
+"""The reason the books give for a memo that forgives what an invoice still owes."""
 
 WRITE_OFF_KIND = "write-off"
 """The ledger kind of a proposed write-off."""
@@ -199,26 +199,16 @@ class UnreadableWriteOff(RuntimeError):
         )
 
 
-class FractionalCents(ValueError):
-    """A statement owing an amount that is not a whole number of cents."""
-
-    def __init__(self, invoice: str, owed: Decimal) -> None:
-        super().__init__(invoice, owed)
-        self.invoice, self.owed = invoice, owed
-
-    def __str__(self) -> str:
-        return f"the statement of {self.invoice} owes {self.owed}, not a whole number of cents"
-
-
-def write_off_mandate(rulers: dict[str, Cents]) -> MandateConfig:
-    """Every write-off is asked of a ruler other than the office proposing it whose limit, in
-    cents, covers what it forgives."""
-    return MandateConfig(
+def write_off_policy(approvers: dict[str, Cents]) -> ApprovalPolicy:
+    """Every write-off of a cent or more is asked of an approver other than the office proposing it
+    whose limit, in cents, covers what it forgives."""
+    return ApprovalPolicy(
         policy=WRITE_OFF,
         row=WRITE_OFF_KIND,
         prompt="approve this write-off?",
         measure="amount",
-        rulers=rulers,
+        approvers=approvers,
+        threshold=1,
         terms=("obligation", "invoice", "amount", "revision"),
     )
 
@@ -395,13 +385,6 @@ def above(ladder: tuple[str, ...], office: str, declined: tuple[str, ...] = ()) 
     return next((up for up in ladder[at:] if up not in declined), None)
 
 
-def _cents(invoice: str, read: Statement) -> Cents:
-    cents = read.owed * 100
-    if cents != cents.to_integral_value():
-        raise FractionalCents(invoice, read.owed)
-    return int(cents)
-
-
 def _remitted(watch: Watch, invoice: str, remittance: Remittance) -> Effect[Watch]:
     obligation, payment = watch.obligation, remittance.payment
     fact = Named(compose_key(t"collect:{Subject(invoice)},{Subject(payment)}"))
@@ -409,10 +392,12 @@ def _remitted(watch: Watch, invoice: str, remittance: Remittance) -> Effect[Watc
         "apply-remittance", Apply(entry=payment, invoice=invoice), fact
     )
     read = yield from statement(invoice)
-    owed, evidence = _cents(invoice, read), evidence_of(read)
+    owed, evidence = cents_of(invoice, read.owed), evidence_of(read)
     match applied:
-        case Landed():
-            note, detail = "remittance applied", {"payment": payment}
+        case Landed(value=left):
+            note = "remittance applied"
+            unapplied = str(cents_of(invoice, left))
+            detail = {"payment": payment, "amount": str(remittance.amount), "unapplied": unapplied}
         case Rejected(reason=reason):
             note, detail = "remittance not applied", {"payment": payment, "reason": reason}
         case unreachable:
@@ -440,8 +425,8 @@ def _proposed(obligation: Obligation, invoice: str) -> LedgerRow:
 
 
 def _changed(watch: Watch, invoice: str) -> Effect[Watch | None]:
-    """The watch a write-off of the watch's revision gives way to, read again before the ask
-    and after the approval; `None` when nothing changed:
+    """The watch a write-off of the watch's revision gives way to, read again before the
+    request and after the approval; `None` when nothing changed:
 
     | what is read                                  | the watch it gives way to          |
     |-----------------------------------------------|------------------------------------|
@@ -458,7 +443,7 @@ def _changed(watch: Watch, invoice: str) -> Effect[Watch | None]:
         return watch.model_copy(update={"held": True})
     obligation = watch.obligation
     read = yield from statement(invoice)
-    owed = _cents(invoice, read)
+    owed = cents_of(invoice, read.owed)
     if owed == obligation.owed:
         return None
     note = "the statement read before a write-off"
@@ -483,14 +468,14 @@ def _written_off(watch: Watch, invoice: str) -> Effect[Watch]:
     try:
         yield from claim_ledger(_proposed(obligation, invoice))
     except Unbound:
-        # A ruling on another effect is no denial: the terms changed under it.
+        # A decision on another effect is no denial: the terms changed under it.
         raise
     except Refused as refused:
-        # Only the mandate's refusal, alone, breaches the obligation. Any other, a budget's
+        # Only the approval policy's refusal, alone, breaches the obligation. Any other, a budget's
         # among them, is the run's to answer, and a budget's ends the supervisor governed.
         match refused.refusals:
             case (Refusal(policy=policy, by=by, reason=reason),) if policy == WRITE_OFF:
-                detail = {"ruler": str(by or ""), "reason": reason}
+                detail = {"approver": str(by or ""), "reason": reason}
                 breach = obligation.breached(obligation.office, "write-off refused", detail)
                 return (yield from _moved(watch, breach))
             case _:
@@ -509,10 +494,7 @@ def _applied(writing: Obligation, entry: str, invoice: str) -> Effect[Decimal | 
     """The memo `entry` applied to `invoice`: what it has left to match, or `None` when the ERP
     refused the application."""
     op = Apply(entry=entry, invoice=invoice)
-    call = CallTool(name=ERP, args=op.model_dump(mode="json"), result_schema=dict)
-    result: ErpResult = RESULTS.validate_python(
-        (yield from step(APPLY, call, idempotency_key=_keyed(writing, APPLY)))
-    )
+    result: ErpResult = yield from answered(APPLY, op, _keyed(writing, APPLY))
     match result:
         case Applied(residual=residual):
             return residual
@@ -585,7 +567,7 @@ def _posted(watch: Watch, invoice: str) -> Effect[Watch]:
         invoice=invoice,
         amount=amount(writing.owed),
         date=writing.due.isoformat(),
-        reason="write-off",
+        reason=WRITTEN_OFF,
     )
     posted: Outcome = yield from performed(MEMO, memo, _keyed(writing, MEMO))
     match posted:
@@ -600,7 +582,7 @@ def _posted(watch: Watch, invoice: str) -> Effect[Watch]:
             assert_never(unreachable)
     left = yield from _applied(writing, entry, invoice)
     read = yield from statement(invoice)
-    if left == 0 and _cents(invoice, read) == 0:
+    if left == 0 and cents_of(invoice, read.owed) == 0:
         kept = writing.written_off(by, 0, evidence_of(read), "written off", {"memo": entry})
         return (yield from _moved(watch, kept))
     return (yield from _undone(watch, invoice, entry, {"memo": entry, "left": str(left)}))
@@ -630,7 +612,7 @@ def _closed(watch: Watch, invoice: str, detail: dict[str, str]) -> Effect[Watch]
     writing = watch.obligation
     read = yield from statement(invoice)
     back = writing.taken_back(
-        writing.office, _cents(invoice, read), evidence_of(read), UNDONE, detail
+        writing.office, cents_of(invoice, read.owed), evidence_of(read), UNDONE, detail
     )
     return (yield from _moved(watch, back))
 
@@ -677,12 +659,11 @@ __all__ = [
     "WRITE_OFF",
     "WRITE_OFF_KIND",
     "Collected",
-    "FractionalCents",
     "MissingObligation",
     "Supervision",
     "Watch",
     "above",
     "collect",
     "stranded_of",
-    "write_off_mandate",
+    "write_off_policy",
 ]

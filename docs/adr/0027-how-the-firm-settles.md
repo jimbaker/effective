@@ -6,26 +6,25 @@
   replaces a collector when no settlement is coming, in §14).
 - **Status:** Accepted, 2026-11-15; built in part, as the table below says.
 - **Relates to:** [ADR-0025](0025-race-and-quorum.md) (the gather a pass's cases run in),
-  [ADR-0018](0018-measured-spend-accrual.md) (the recorded format an answer is read under), the
-  agent firm ([`wiki/concepts/agent-firm.md`](../../wiki/concepts/agent-firm.md)), and the quote to
-  cash's design record, kept in effective-workspace (its section "One settlement").
+  [ADR-0018](0018-measured-spend-accrual.md) (the recorded format an answer is read under), and the
+  agent firm ([`wiki/concepts/agent-firm.md`](../../wiki/concepts/agent-firm.md)).
 
 ## What is built
 
 | § | built |
 |---|---|
-| 1 | the firm's passes, the command line, the gaps example and the test month settle through `settle_cash`, their tasks registered under one gate (`assembly.py`); the round-based `resolve` stays for the knowledge, factors and interaction suites until §13 |
+| 1 | the firm's passes, the operating commands, the gaps example and the test month settle through `settle_cash`, their tasks registered under one gate (`assembly.py`); `ar.settle`, the round-based settlement, stays as a library with its own tests (§15) |
 | 2 to 6 | yes |
 | 7 | yes |
 | 8 | yes |
 | 9 | yes |
-| 10 | the credit's mandate and the positive-amount policy, the write-off's mandate on the collector, and the posting plan's digest and date on the credit row, checked before any leg (`sla.posting`) |
+| 10 | the credit's approval policy and the positive-amount policy, the write-off's approval policy on the collector, and the posting plan's digest and date on the credit row, checked before any leg (`sla.posting`) |
 | 11 | yes; the ending attempt logs and hands its notice before its ending row, so a pass finds no ended settlement whose notice is unlogged, and a notice handed while another settlement holds the collector's claim waits for that settlement's spawn, or for the claim's takeover once that settlement has ended without one (§14) |
 | 12 | yes, with §11's exception |
-| 13 | no |
+| 13 | yes: `score.decided` beside `score.scored`, and `Settlement.enforce_entitlement`, which `gaps` turns off in its last run and a deployment's worker refuses |
 | 14 | the obligation's supervisor spawned before an attempt can park on its approval, a successor for one that ended, write-offs held while a filing's settlement is open, a write-off held by a revision of its own and kept only when its memo matched what was owed, a successor taking back a write-off its predecessor left under way, a supervisor of an earlier episode stopping, and the notices and reminders; a settlement that finds the supervisor claimed by another settlement, its task not yet recorded, ends naming no supervisor rather than staying in flight: its notice waits for the supervisor the claim's holder spawns, and once the holder's task ends with none spawned, the next settlement of the invoice, or the next call on this one, takes the claim over and spawns it, a takeover whose own holder ends without spawning being taken over in turn; a supervisor the ended settlement spawned and did not record can run beside the takeover's, and the delivery keys keep each notice sent once; not the recovery pass for an obligation no settlement is coming for |
 | 15 | yes |
-| 16 | the settlement, resolution, fixpoint and assembly suites, and the README, example, config and gaps tests on the command line's new route; the posting plan's tests; the notices' tests (`tests/test_agentfirm_notices.py`); not the decision score's tests, `gaps`'s setting that turns the entitlement off, or the round-based suites' controls still to port |
+| 16 | the settlement, resolution, fixpoint and assembly suites, and the controls, factors, interaction, deployment and gaps tests, all on the one route; the posting plan's tests; the notices' tests (`tests/test_agentfirm_notices.py`) |
 
 ## 1. The decision
 
@@ -33,16 +32,16 @@ The firm settles every case through `settle_cash`, repeating passes over the ope
 passes agree and no case can advance, or the pass budget runs out. A settlement applies the cash and records what the invoice
 still owes before any model runs; the models' decision is evidence for the approver and is
 scored, and the credit is what the contract computes. An approval covers exactly the effect it
-was asked about: the approver's ruling names the digest of that effect, and the gate refuses the
+was asked about: the approver's decision names the digest of that effect, and the gate refuses the
 op unless its effect has that digest. `ar.settle` stays as a library: an example of round
 ownership and of a compensable, pivot and retriable saga, with its own tests (§15).
 
 | question | answered by |
 |---|---|
 | who owns an ERP match two settlements share | every live claim on it; the last release removes it (§2) |
-| what an approval names, and where the check runs | the digest of the gated op's effect, checked in `govern` when a ruling arrives (§3, §4) |
-| who refused | every refusal names its policy and its ruler (§5) |
-| what an older record does | an answer to a binding ask without a digest is refused by name (§6) |
+| what an approval names, and where the check runs | the digest of the gated op's effect, checked in `govern` when a decision arrives (§3, §4) |
+| who refused | every refusal names its policy and its approver (§5) |
+| what an older record does | an answer to a binding request without a digest is refused by name (§6) |
 | what is recorded of a settlement, and where | §7 |
 | what a case's request is | §8 |
 | what the credit is, and what the models decide | §9 |
@@ -53,7 +52,7 @@ ownership and of a compensable, pivot and retriable saga, with its own tests (§
 | who tells the customer | §14 |
 | how the round-based workflow settles a case | §15 |
 
-Why: the paper's settlement applies the undisputed cash whatever the ruling, takes one entitlement
+Why: the paper's settlement applies the undisputed cash whatever the decision, takes one entitlement
 per period however a claim is filed, and hands what is left to an accountable office. `ar.settle`
 applies the payment only with the credit, as a compensable leg, so a denied credit leaves $100,000
 open and $70,000 unapplied, and nothing owns the remainder.
@@ -106,53 +105,54 @@ a wake time. The digest of an effect is `digest_atom(effect_of(op))`, an algorit
 Two effects that differ in any field digest apart; the idempotency key is outside the effect, so a
 retried step keeps its digest.
 
-## 4. A binding ask, and the ruling that answers it
+## 4. A binding request, and the decision that answers it
 
-An `Ask` may bind the effect it asks about: `binds` holds the op's digest, and the ask's row shows
-it beside the terms. A ruling on a binding ask names the effect it rules on under `effect`, for an
-approval and a denial alike.
+The gate binds every request to the effect of the op it holds. The request's row records that
+effect's digest in `binds`, under each asking policy's name, beside the terms. A decision names the
+effect it is on under `effect`, for an approval and a rejection alike.
 
-| the ruling | the gate |
+| the decision | the gate |
 |---|---|
-| names the bound digest | hands the answer to the policy, as for any ask |
-| names another digest | refuses the op, `Unbound`, naming the policy, the ruler and both digests |
+| names the bound digest | hands the answer to the policy |
+| names another digest | refuses the op, `Unbound`, naming the policy, the approver, and both digests |
 | names no digest | refuses the op the same way |
 
-The check runs when the ruling arrives, before the gate records who ruled and before any policy
-reads the answer, so a ruling on another effect reaches no policy. Its refusal is not a denial: the
-ruler rejected nothing, and the op changed under the ruling.
+The check runs when the decision arrives, before the gate records who decided and before any policy
+reads the answer, so a decision on another effect reaches no policy. Its refusal is not a
+rejection: the approver rejected nothing, and the op changed under the decision.
 
 The park's name does not change. A name carrying the digest would park a resumed claim again
 under a fresh name after the claim had committed, and nothing would answer it.
 
 The case this closes is a resume that derives different terms. A run approved for credit C crashes
-after the ruling and before its claim commits; a resume whose code or knowledge derives C′ parks
-under the same name, replay delivers the ruling on C, and the gate refuses C′.
+after the decision and before its claim commits; a resume whose code or knowledge derives C′ parks
+under the same name, replay delivers the decision on C, and the gate refuses C′.
 
-An approver finds the digest on the firm's ask row, which names its park and the frames it runs
+An approver finds the digest on the firm's request row, which names its park and the frames it runs
 under, so two gathered settlements of one case are told apart.
 
 ## 5. A refusal names who refused
 
 A gate folds every refusing policy into one verdict, so one refusal can carry several reasons. Each
-reason is a `Refusal`: the policy, the sentence, and who ruled when a ruling caused it. `Refused`
+reason is a `Refusal`: the policy, the sentence, and who decided when a decision caused it. `Refused`
 carries the tuple; a refusal the substrate raises outside any policy carries none. A binding
-refusal gives one per policy whose ask the ruling missed, with a fixed sentence; its message names
+refusal gives one per policy whose request the decision missed, with a fixed sentence; its message names
 the digests.
 
 | the firm reads | as |
 |---|---|
-| the approval policy refusing alone, with a ruler | a denial, `Denied`, naming the ruler |
-| a binding refusal | raised: the op changed under its ruling |
+| the approval policy refusing alone | `Denied`, naming the approver who rejected it, or none when nobody's limit covers the credit |
+| the positive-amount policy refusing alone | `Denied`, with no approver |
+| a binding refusal | raised: the op changed under its decision |
 | a budget refusal | raised: every later metered op is refused the same way |
 | any other policy's refusal | raised |
 
-A child's refusal climbs a spawn tree with its type and message; its rulers stay in the child.
+A child's refusal climbs a spawn tree with its type and message; its approvers stay in the child.
 
 ## 6. Format
 
-An answer to a binding ask that names no digest is refused by name. The recorded format that
-carries rulings has not shipped with a binding ask, and no banked run parks at one, so the rule
+An answer to a binding request that names no digest is refused by name. The recorded format that
+carries decisions has not shipped with a binding request, and no banked run parks at one, so the rule
 needs no new format version.
 
 ## 7. A settlement is a record of its own
@@ -238,8 +238,8 @@ approver reads it beside the admitted credit, and the experiments score it (§13
 
 A decision above the deduction is refused by the proposal's or the critique's channel, as today.
 A claimed total of zero or less is refused by the positive-amount policy before anyone is asked;
-an admitted credit above every ruler's mandate is refused unasked (`effective.permission.mandate`). Both end the
-settlement `denied`, naming the policy and no ruler. A discount is the term's and asks nobody.
+an admitted credit above every approver's limit is refused unasked (`effective.permission.approval_policy`). Both end the
+settlement `denied`, naming the policy and no approver. A discount is the term's and asks nobody.
 
 ## 10. Each act's authority
 
@@ -247,11 +247,11 @@ settlement `denied`, naming the policy and no ruler. A discount is the term's an
 |---|---|
 | the cash's application | the remittance itself: the customer's payment against its invoice |
 | the discount | the deal's agreed term |
-| an admitted credit and its posting | `credit_mandate`: a ruler other than the proposer whose limit, in cents, covers it, approving the credit row |
+| an admitted credit and its posting | `credit_policy`: an approver other than the proposer whose limit, in cents, covers it, approving the credit row |
 | the obligation's revisions | its accountable office (`qtc.obligation`) |
-| collection, notices and write-offs | the obligation's supervisor (`qtc.collect`), and the write-off mandate |
+| collection, notices and write-offs | the obligation's supervisor (`qtc.collect`), and the write-off's approval policy |
 
-The binding of §4 holds for the credit: the ruling names the digest of the credit row's effect.
+The binding of §4 holds for the credit: the decision names the digest of the credit row's effect.
 The credit row carries `plan`, the digest of the posting plan, and the plan covers the credit's
 posting only, where `ar.settle`'s terms row covers its whole saga (§15). The cash, the discount,
 the notices and collection are under the authorities above, not the credit's approval.
@@ -288,6 +288,11 @@ paid in full before any settlement opened closes its case unasked, since a filin
 against it would claim a deduction no payment made; once a settlement has opened, its records
 decide the case whatever the statement shows since.
 
+A credit posts whole even when its invoice has room for only part of it, or for none, because the
+customer paid while the credit waited: the memo stands on the customer's account, and its posting's
+row records what was left unmatched. A discount does too, when the customer paid on time and left no
+room for it. Any other refusal of its application undoes the posting.
+
 An attempt's unposted ending records what happened; the credit's posting generations say what
 remains possible, and the pass reads them:
 
@@ -318,12 +323,12 @@ same dispositions and no case is one a pass can advance: an attempt this invocat
 open, an admitted credit whose posting is unclaimed or compensated (read from its generations, as
 §11 does), or a notice not yet handed. A case waiting on another invocation's attempt or generation
 is not advanceable by this run, and is reported in flight. A case stopped at every attempt ends
-stopped once the bound is reached, so it converges as dissent, as the round-based workflow's stopped case does;
+stopped once the bound is reached, so it converges as dissent;
 until then each pass asks again. Denied and stopped settlements are reported apart, as the firm's
 dissent; what the firm is still owed is reported from the obligations, beside the dispositions.
 
-Under fixed external inputs (the supervisors stopped, no remittance arriving), the round-based
-fixpoint's falsifiers (§15) hold of the firm, restated: a second run of a converged firm credits
+Under fixed external inputs (the supervisors stopped, no remittance arriving), these hold of the
+firm: a second run of a converged firm credits
 nothing again and tells the customer nothing again; a replay reads no external state; a denial
 leaves its siblings settling; the firm does not converge while a case can still be advanced.
 
@@ -335,7 +340,7 @@ credit against the contract's credit, measured before the contract decides. Unde
 case the critic and no-critic runs settle to the same books, and their decisions differ; the
 experiments report both, with each run's model spend and the approver's work.
 
-`gaps` keeps its weakened control by disabling the entitlement's enforcement in its second run: a
+`gaps` keeps its weakened control by disabling the entitlement's enforcement in its last run: a
 setting of the process, recorded in the admitted manifest, under which the admitted credit is the
 decided credit at most the deduction. Approval, the positive-amount policy, the deduction bound,
 the chain's atomic admission and its once-per-period protection stay in force. Its books must
@@ -354,7 +359,7 @@ The hand is durable, and the settlement need not wait for the delivery:
 | the obligation's supervisor | the hand |
 |---|---|
 | running | the notice row is the supervisor's to read; it sends every unsent notice of its obligation on its next watch |
-| claimed by another settlement, its task not yet recorded | the case stays in flight until the task is recorded |
+| claimed by another settlement, its task not yet recorded | the settlement ends naming no collector; a later call on it takes the claim over once its holder has ended, and spawns the supervisor |
 | none, or ended (settled, or out of watches) | the settlement spawns a supervisor for the obligation's notices, claimed once per notice, which sends them and ends when the obligation is settled and no notice is unsent |
 
 A supervisor ends only once every notice of its obligation is sent, or is in a delivery row a
@@ -378,7 +383,7 @@ records, a dispute resolved, a payment or a deadline passed, rather than on ever
 firm, so a supervisor stopped by a dispute that has not changed stays stopped and the firm's
 passes still converge. Until that pass is built, a person replaces the supervisor.
 
-The supervisor watches while a filing's credit waits on its ruling, so a filing's attempt opens
+The supervisor watches while a filing's credit waits on its decision, so a filing's attempt opens
 the settlement's dispute on the invoice before it can park, and the attempt that ends the
 settlement resolves it (`qtc.disputes`): a credit left unposted holds every write-off until it
 posts. Before a write-off is asked and again once it is approved, the supervisor reads the
@@ -413,28 +418,24 @@ its late ERP calls, a reopened episode, a payment and a chargeback.
 
 ## 15. The round-based workflow: rounds of the books
 
-The round-based workflow repeats `reconcile`, `resolve` and `ar.settle` over the open cases until
-its fixpoint converges or its budget runs out. Each pass is a round of the books, a round starts
-only when the one before it has ended, and what it cannot settle comes back as dissent rather than
-as an error. `ar.settle` runs one round's saga; its payment's apply is keyed by its round, which
-keeps adoption inside it; the firm's cash apply carries no round (§11).
+`ar.settle` is the library's settlement: a workflow calls it once for each round of the books, and
+a round starts only when the one before it has ended. The firm does not call it. It runs one
+round's saga; its payment's apply is keyed by its round, which keeps adoption inside it; the firm's
+cash apply carries no round (§11). §12 says how the firm's own passes converge.
 
 ### Rounds end in the ledger
 
 A settlement appends one more ledger row after its saga, naming its round and its ending:
 `completed`, `compensated` or `unlanded`, and a continuation of an unlanded round appends its own.
 A round opens only when the round before it, or its last continuation, ended compensated; `settle`
-answers `Unopened` otherwise, and a run that finds the earlier round claimed and not ended leaves
-the case open as in flight.
+answers `Unopened` otherwise.
 
 | round k ended | round k+1 |
 |---|---|
-| completed | closes the case |
+| completed | does not open |
 | superseded | follows its holder's ending, which is the round's |
-| compensated | reopens the case, under round k+1's keys |
-| stopped (a model gave no usable answer) | asks again |
+| compensated | opens, under its own keys |
 | unlanded (a retriable leg ran out) | continues round k's retriable leg under round k's keys; no new round |
-| denied (the approver refused) | leaves the case open, denied |
 
 Within one round, the first approved proposal the run resumes owns it. A gathered park exposes one
 wake, its lowest parked branch's, and no engine waits on any of several events, so an approver who
@@ -443,53 +444,8 @@ wants a different proposal to own the round refuses the first.
 **Falsified if:** a round's settlement starts before the earlier round's ending is a row; a
 completed case is credited again; an unlanded case opens a new round.
 **Checked by** `test_a_round_waits_for_the_earlier_round_to_end`,
-`test_a_round_does_not_open_after_one_that_completed_or_ended_unlanded`, a pin per ending in
-`tests/test_agentfirm_fixpoint.py`, and the claim model's `noRoundBeforeEnded` and `creditedOnce`.
-
-### What a round's pass reads
-
-A case's state is the ledger's: its latest round's terms and ending. A settled case can owe money
-(a credit smaller than the deduction leaves the rest owed and reminded), so the books cannot say
-whether the run is done with it. The books say what it did not do, such as a second payment,
-through a recorded port op, `Read(invoice) -> Statement`, which a replay serves without the ERP.
-
-**Falsified if:** a pass reopens a settled case because its invoice still owes; or a replay calls
-the ERP to read.
-**Checked by** `test_a_read_answers_the_books_as_they_stand_under_any_key` on both arms,
-`test_a_case_whose_invoice_was_paid_closes_asking_no_model`, and
-`test_a_replayed_pass_reads_what_the_run_read`.
-
-### The fixpoint over rounds, and dissent
-
-Each iteration is a pass over the open cases, and each case is in the round its ledger says. The
-value compared between two passes is the open cases, each with its round and what keeps it open,
-and the run does not converge while an open case is unlanded or compensated, since a pass can
-still run it:
-
-| an open case's last disposition | means |
-|---|---|
-| stopped | a model gave no usable answer |
-| denied | the approver refused the proposal |
-| in flight | another run holds a round that has not ended |
-| unlanded | a retriable leg ran out; the next pass continues it |
-| compensated | the settlement was undone; the next pass resolves the case in the next round |
-
-`Converged` with open cases is preserved dissent, each open case stopped, denied or in flight:
-what was agreed and what was not. `Unconverged` is the budget running out while a case still
-moved or could still be run. A denial is a value of its case, and only the approval's refusal of
-the round's claim is one, so one denied case leaves its siblings settling.
-
-Two runs over the same books, the first converged with every case closed, equal one in the books
-and in what the customer is told. A case the first left stopped is asked again by the second, and
-may settle there. They differ in recorded reads and ERP calls, since each read is a step of the run
-that made it.
-
-**Falsified if:** a run again after it converged with every case closed changes the books or tells
-the customer again; a denial ends the run; the run converges with a case unlanded or compensated;
-it fails to converge on the canonical cases within two passes, three with a stopped case.
-**Checked by** the convergence pins and the done pins in `tests/test_agentfirm_fixpoint.py`: the
-canonical firm run twice, two runs of one case in every schedule within one switch, and one run
-crashed at every op, each settling a credit that leaves the invoice owing.
+`test_a_round_does_not_open_after_one_that_completed_or_ended_unlanded`, and the claim model's
+`noRoundBeforeEnded` and `creditedOnce`.
 
 ### The round's plan is data, and rides in its terms
 
@@ -526,13 +482,13 @@ it decides how many attempts a collection gets, and the attempts send the step t
 
 | tests | change |
 |---|---|
-| `tests/test_agentfirm_resolve.py` | the act stage's results are `settle_cash`'s; cash and the obligation before the models; the decision recorded |
+| `tests/test_agentfirm_resolution.py`, `tests/test_agentfirm_controls.py` | the act stage's results are `settle_cash`'s; cash and the obligation before the models; the decision recorded; the approval's controls |
 | `tests/test_agentfirm_settle.py` | the settlement's rows and attempts of §7, crashes after each, and its resume |
 | `tests/test_agentfirm_posting.py` | the plan as data: the digest across generations, a changed date or undo argument refused, an earlier credit posted by a later filing |
-| `tests/test_agentfirm_fixpoint.py` | every disposition of §11, its precedence, convergence and its falsifiers (§12); concurrent firm runs, an invocation's resume, another invocation's block under any executor |
-| `tests/test_agentfirm_binding.py` | its `ar.settle` pins stay; credit-row binding pins are added |
+| `tests/test_agentfirm_fixpoint.py` | every disposition of §11, its precedence, convergence, and what §12 holds of it; concurrent firm runs, an invocation's resume, another invocation's block under any executor |
+| `tests/test_agentfirm_binding.py` | its `ar.settle` pins stay, driving it directly; the credit's own are in the posting and controls tests |
 | `tests/test_agentfirm_notices.py` | notices and reminders, refused and unknown deliveries, the delivery bound, and a notice handed to a running, a claimed, an ended and a closed supervisor |
-| `factors`, `score`, `interaction`, `gaps`, `config` and example tests | the books score and the decision score; `gaps`'s setting |
+| `factors`, `interaction` and `gaps` tests | the books score and the decision score; `gaps`'s setting |
 | `tests/test_agentfirm_saga.py`, `tests/test_agentfirm_stale_apply.py` | unchanged: they test `ar.settle` |
 | the README's firm section | its diagram, the no-critic row ($12,000 credited, $18,000 open), and the output from the example as it then runs |
 
@@ -552,13 +508,12 @@ supervisor that has ended; a claimed supervisor whose task is not yet recorded.
 | waking a gathered park on any branch's ask | not built; no engine wakes a gathered park on any branch's ask |
 | `settle` as a substrate combinator choosing within an envelope | not built; the firm's loop is named `firm` |
 | a separate authorization type beside the answer's `effect` | not taken; one surface approves, and the answer's `effect` carries its digest |
-| the `human` tier's park, which names its op by key | `permission`'s own question; its ask binds nothing |
 | revoking an approval | not built |
 | a recorded `Proceed`, which would keep a committed op's verdict across a deploy | not built |
-| a park a fork renamed, which the ask row's lookup does not find | not built |
+| a park a fork renamed, which the request row's lookup does not find | not built |
 | a race branch's refusal, re-served with its sentence alone | not built |
-| the ruler of a budget's `stop`, which its refusal does not name | not built |
-| a dashboard reader of the firm's ask row | not built |
+| the approver of a budget's `stop`, which its refusal does not name | not built |
+| a dashboard reader of the firm's request row | not built |
 
 ## 18. Decisions
 

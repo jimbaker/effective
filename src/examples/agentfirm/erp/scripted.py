@@ -3,6 +3,7 @@ answers them.
 
 | call                                     | what it does, as Odoo does                     |
 |------------------------------------------|------------------------------------------------|
+| `load` of a customer                     | creates it, or writes the one its name holds   |
 | `load` with no key                       | creates a draft                                |
 | `load` under a new key                   | creates a draft and the key                    |
 | `load` under a key whose move is a draft | appends the row's line to it                   |
@@ -17,6 +18,10 @@ answers them.
 | `js_assign_outstanding_line`             | matches an entry line, as a person does        |
 | `run` of an action holding other code    | raises, since only `FENCE`'s semantics run     |
 
+`KeptOdoo` keeps a scripted Odoo's books in a file, so each process a deployment runs, a worker
+or the server, reads and writes the same books: a call reads them, is answered, and writes them
+back, under a lock on the directory that holds the file, as one transaction.
+
 The fence's run is `FENCE`'s semantics written in Python; its text is run by the live Odoo only,
 which the live arm exercises. One lock serializes every call, so a call is one transaction under
 threads, as a database makes it, and a call's arguments marshal as XML-RPC's do. A move carries one
@@ -24,14 +29,21 @@ receivable line per installment of its terms, a debit for an invoice and a credi
 payment; a search answers in id order.
 """
 
+import fcntl
+import os
 import xmlrpc.client
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from itertools import count
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Lock
 from typing import Any
+
+from pydantic import BaseModel, ConfigDict
 
 from ..cases import Case
 from .odoo import FENCE, MODULE, Claim, OdooErp
@@ -59,6 +71,7 @@ class _Move:
     reverses: int | None = None
     narration: str = ""
     due: str | None = None
+    origin: str = ""
     terms: tuple[Decimal, ...] = (Decimal(1),)
     """The share of the total each installment's receivable line carries."""
 
@@ -95,6 +108,14 @@ class NotAnswered(Unknown):
 
     def __str__(self) -> str:
         return f"the scripted Odoo does not answer {self.model}.{self.method} with {self.given!r}"
+
+
+@dataclass
+class Partner:
+    """A customer, with the name of the books it was opened in, or none."""
+
+    name: str
+    ref: str
 
 
 @dataclass
@@ -149,7 +170,7 @@ def _holds(row: Mapping[str, Any], domain: Sequence[tuple[str, str, Any]]) -> bo
 
 @dataclass
 class ScriptedOdoo:
-    partners: dict[int, str] = field(default_factory=dict)
+    partners: dict[int, Partner] = field(default_factory=dict)
     moves: dict[int, _Move] = field(default_factory=dict)
     matches: dict[int, _Match] = field(default_factory=dict)
     keys: dict[str, int] = field(default_factory=dict)
@@ -179,7 +200,7 @@ class ScriptedOdoo:
         for case in cases:
             invoice, payment = case.invoice, case.payment
             partner = next(odoo.ids)
-            odoo.partners[partner] = invoice.customer
+            odoo.partners[partner] = Partner(invoice.customer, "")
             move = odoo.posted("out_invoice", partner, invoice.issued, invoice.id, invoice.amount)
             paid = odoo.posted("entry", partner, payment.received, payment.id, payment.amount)
             odoo.documents |= {invoice.id: move, payment.id: paid}
@@ -277,28 +298,40 @@ class ScriptedOdoo:
 
     def _write(self, model: str, method: str, args: Sequence[Any]) -> Any:
         match model, method, args:
-            case "account.move", "unlink", ([*moves],):
-                return self._unlink(moves)
+            case "account.move", str(), _:
+                return self._write_move(method, args)
             case "ir.model.data", str(), _:
                 return self._write_claims(method, args)
             case "account.payment", str(), _:
                 return self._write_payment(method, args)
+            case "res.partner", "load", (
+                ["id", "name", "ref"],
+                [[str(held), str(name), str(ref)]],
+            ):
+                return self._load_partner(held, Partner(name, ref))
             case "ir.actions.server", "create", ({"name": str(), "code": str()} as action,):
                 id = next(self.ids)
                 self.actions[id] = {"id": id, **action}
                 return id
-            case "account.move", "load", (fields, [row]):
+            case _:
+                raise Unknown(f"the scripted Odoo does not answer {model}.{method}")
+
+    def _write_move(self, method: str, args: Sequence[Any]) -> Any:
+        match method, args:
+            case "unlink", ([*moves],):
+                return self._unlink(moves)
+            case "load", (fields, [row]):
                 return self._load(dict(zip(fields, row, strict=True)))
-            case "account.move", "js_assign_outstanding_line", ([invoice], int(line)):
+            case "js_assign_outstanding_line", ([invoice], int(line)):
                 for receivable in self.moves[invoice].receivables:
                     self._assign(receivable, line)
                 return True
-            case "account.move", "action_post", ([*moves],):
+            case "action_post", ([*moves],):
                 for move in moves:
                     self._post(self.moves[move])
                 return False
             case _:
-                raise Unknown(f"the scripted Odoo does not answer {model}.{method}")
+                raise NotAnswered("account.move", method)
 
     def _unlink(self, moves: Sequence[int]) -> bool:
         if missing := [move for move in moves if move not in self.moves]:
@@ -455,6 +488,11 @@ class ScriptedOdoo:
                 return [self._payment_row(payment) for payment in self.payments.values()]
             case "account.journal":
                 return [{"id": 1, "type": "bank", "name": "Bank"}]
+            case "res.partner":
+                return [
+                    {"id": id, "name": partner.name, "ref": partner.ref}
+                    for id, partner in self.partners.items()
+                ]
             case "ir.model":
                 return [{"id": 1, "model": "account.move"}]
             case "ir.actions.server":
@@ -467,7 +505,7 @@ class ScriptedOdoo:
             "id": payment.id,
             "state": payment.state,
             "payment_type": "inbound",
-            "partner_id": [payment.partner, self.partners[payment.partner]],
+            "partner_id": [payment.partner, self.partners[payment.partner].name],
             "amount": float(payment.amount),
             "date": payment.date,
             "memo": payment.memo,
@@ -480,13 +518,14 @@ class ScriptedOdoo:
         return {
             "id": move.id,
             "move_type": move.kind,
-            "partner_id": [move.partner, self.partners[move.partner]],
+            "partner_id": [move.partner, self.partners[move.partner].name],
             "state": move.state,
             "date": move.date,
             "invoice_date": move.date,
             "invoice_date_due": move.due or move.date,
             "ref": move.ref,
             "narration": move.narration,
+            "invoice_origin": move.origin or False,
             "amount_total": float(sum(move.lines)),
             "reversed_entry_id": [move.reverses, ""] if move.reverses else False,
             "origin_payment_id": [move.id, move.ref] if move.kind == "entry" else False,
@@ -507,6 +546,15 @@ class ScriptedOdoo:
     def _residual(self, line: int) -> Decimal:
         matched = (m.amount for m in self.matches.values() if line in (m.debit, m.credit))
         return self.moves[line // LINES].receivables[line] - sum(matched, Decimal(0))
+
+    def _load_partner(self, held: str, partner: Partner) -> dict[str, Any]:
+        module, name = held.split(".", 1)
+        loaded = self.named.get(module, {}).get(name)
+        if loaded is None:
+            loaded = next(self.ids)
+            self._claim(module, name, loaded, "res.partner")
+        self.partners[loaded] = partner
+        return {"ids": [loaded], "messages": [], "nextrow": 0}
 
     def _load(self, row: Mapping[str, str]) -> dict[str, Any]:
         name = row["id"].split(".", 1)[1] if row.get("id") else None
@@ -539,6 +587,7 @@ class ScriptedOdoo:
             reverses=int(reverses) if reverses else None,
             narration=row["narration"],
             due=due,
+            origin=row["invoice_origin"],
         )
         self.moves[move.id] = move
         if name is not None:
@@ -565,3 +614,130 @@ class ScriptedOdoo:
         if amount := min(self._residual(debit), self._residual(credit)):
             match = _Match(next(self.ids), debit, credit, amount)
             self.matches[match.id] = match
+
+
+class _Kept(BaseModel):
+    """A scripted Odoo's books as its file holds them: each map keyed by a pair as a list of
+    pairs, and the next id it would give."""
+
+    model_config = ConfigDict(extra="forbid")
+    partners: dict[int, Partner]
+    moves: dict[int, _Move]
+    matches: dict[int, _Match]
+    keys: dict[str, int]
+    named: dict[str, dict[str, int]]
+    models: list[tuple[tuple[str, str], str]]
+    claim_ids: list[tuple[tuple[str, str], int]]
+    payments: dict[int, _Payment]
+    claims: list[tuple[tuple[Claim, str], int]]
+    holds: list[tuple[str, int]]
+    actions: dict[int, dict[str, Any]]
+    locked: str | None
+    documents: dict[str, int]
+    next_id: int
+
+    @classmethod
+    def of(cls, odoo: ScriptedOdoo) -> _Kept:
+        next_id = next(odoo.ids)
+        odoo.ids = count(next_id)
+        return cls(
+            partners=odoo.partners,
+            moves=odoo.moves,
+            matches=odoo.matches,
+            keys=odoo.keys,
+            named=odoo.named,
+            models=list(odoo.models.items()),
+            claim_ids=list(odoo.claim_ids.items()),
+            payments=odoo.payments,
+            claims=list(odoo.claims.items()),
+            holds=sorted(odoo.holds),
+            actions=odoo.actions,
+            locked=odoo.locked,
+            documents=odoo.documents,
+            next_id=next_id,
+        )
+
+    def odoo(self) -> ScriptedOdoo:
+        return ScriptedOdoo(
+            partners=self.partners,
+            moves=self.moves,
+            matches=self.matches,
+            keys=self.keys,
+            named=self.named,
+            models=dict(self.models),
+            claim_ids=dict(self.claim_ids),
+            payments=self.payments,
+            claims=dict(self.claims),
+            holds=set(self.holds),
+            actions=self.actions,
+            locked=self.locked,
+            documents=self.documents,
+            ids=count(self.next_id),
+        )
+
+
+@dataclass(frozen=True)
+class KeptOdoo:
+    """A scripted Odoo whose books the file `path` keeps, seeded with `cases` when the file is
+    first made. Each call reads the books, is answered, and writes them back, under an exclusive
+    lock on the directory that holds `path`, so every process naming `path` keeps one set of
+    books."""
+
+    path: Path
+    cases: tuple[Case, ...]
+
+    def call(self, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
+        """The call answered on the books as the file holds them, which keep what it wrote only
+        when it returns: a call that raises leaves them as they were, as a database rolls back."""
+        with self._locked():
+            odoo = self._read()
+            answered = odoo.call(model, method, *args, **kwargs)
+            self._write(odoo)
+            return answered
+
+    def erp(self) -> OdooErp:
+        """The ERP port on these books."""
+        with self._locked():
+            documents = dict(self._read().documents)
+        return OdooErp(self, documents)
+
+    def _locked(self) -> AbstractContextManager[None]:
+        return _locked(self.path.parent)
+
+    def _read(self) -> ScriptedOdoo:
+        if not self.path.exists():
+            odoo = ScriptedOdoo.seeded(self.cases)
+            self._write(odoo)
+            return odoo
+        return _Kept.model_validate_json(self.path.read_bytes()).odoo()
+
+    def _write(self, odoo: ScriptedOdoo) -> None:
+        """Write the books whole, through a file of their own beside them, so a reader never sees
+        them half written."""
+        with NamedTemporaryFile(
+            "wb", dir=self.path.parent, prefix=self.path.name, delete=False
+        ) as written:
+            staged = Path(written.name)
+            try:
+                written.write(_Kept.of(odoo).model_dump_json().encode())
+            except BaseException:
+                written.close()
+                staged.unlink(missing_ok=True)
+                raise
+        try:
+            staged.replace(self.path)
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+
+
+@contextmanager
+def _locked(directory: Path) -> Iterator[None]:
+    """An exclusive lock on `directory`, held for the `with`, which it makes if need be."""
+    directory.mkdir(parents=True, exist_ok=True)
+    held = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(held)

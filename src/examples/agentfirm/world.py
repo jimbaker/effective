@@ -2,14 +2,15 @@
 
 import threading
 from collections import Counter
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from effective import MeteredInterpreter, Usage
 from effective.domain import AskLLM, CallTool, Judge
+from effective.layers import DomainLayer
 
-from .cases import CASES
+from .cases import CASES, Case
 from .erp.port import OPS, Erp
 from .erp.scripted import ScriptedOdoo
 from .knowledge import NO_RULES, WITH_SLA_RULE, Knowledge
@@ -18,6 +19,10 @@ from .knowledge import NO_RULES, WITH_SLA_RULE, Knowledge
 def scripted() -> Erp:
     """The ERP port on a scripted Odoo holding every case's books."""
     return ScriptedOdoo.seeded(CASES.values()).erp()
+
+
+type Scripted = tuple[Callable[[AskLLM[Any]], Any], Callable[[AskLLM[Any]], tuple[Any, Usage]]]
+"""A case's scripted model and critic."""
 
 
 @dataclass
@@ -56,6 +61,9 @@ class World:
         }
     )
     """The snapshots of the firm's knowledge, by digest."""
+    scripts: Callable[[Case], Scripted] | None = None
+    """The firm's model and its critic as a script answers them for a case, for a world that
+    serves every case: `facing` puts them in place for the case a run resolves."""
     calls: Counter[str] = field(default_factory=Counter)
     """Each call by kind, as the world received it: a repeat answered from `answered` counts."""
     asked: Counter[str] = field(default_factory=Counter)
@@ -111,8 +119,19 @@ class World:
             self.calls["judge"] += 1
         return self.judge(op), Usage(cost=self.price["judge"])
 
-    def domain(self) -> MeteredInterpreter:
-        return MeteredInterpreter(llm=self._model, tools=self._tool, judge=self._judged)
+    def facing(self, case: Case) -> World:
+        """This world as a run resolving `case` reaches it: its scripts' model and critic for the
+        case, and everything else this world's own, its counts, answers, and lock included."""
+        if self.scripts is None:
+            return self
+        llm, critic = self.scripts(case)
+        return replace(self, llm=llm, critic=critic)
+
+    def domain(self, layers: Sequence[DomainLayer[Any]] = ()) -> MeteredInterpreter:
+        """The interpreter the firm's ops run on, under `layers`, such as a claim's tracing."""
+        return MeteredInterpreter(
+            llm=self._model, tools=self._tool, judge=self._judged, domain_layers=tuple(layers)
+        )
 
 
 def op_name(op: AskLLM[Any]) -> str:

@@ -50,7 +50,7 @@ from tdom import Markup
 from tdom import svg as render_svg
 
 from effective.graph.layout.model import EdgeSection, Geometry, LayoutGraph, LayoutNode, Rect
-from effective.graph.view import format_cost
+from effective.graph.view import format_cost, format_duration
 
 GRAPH_CSS = """
 .ev-g {
@@ -162,7 +162,7 @@ def _detail(node: LayoutNode) -> str:
     if node.cost is not None:
         parts.append(format_cost(node.cost))
     if node.duration_ns is not None:
-        parts.append(f"{node.duration_ns / 1e6:.0f}ms")
+        parts.append(format_duration(node.duration_ns))
     return " · ".join(parts)
 
 

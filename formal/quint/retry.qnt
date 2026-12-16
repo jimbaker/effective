@@ -179,8 +179,8 @@ module retry {
     val i = cur.pc
     val kind = prog.ops[i]
     nondet v = oneOf(Set("good", "bad"))
-    // A thunk's value reaches the tape as itself or as its canonical twin (a dict whose keys the
-    // tape gives back in another order), and user code is handed the value the thunk returned.
+    // A thunk's value reaches the tape as itself or as its twin, an equal value the tape
+    // gives back otherwise (a dict, its keys in another order), and user code is handed the value the thunk returned.
     nondet stored = oneOf(Set(v, "canon"))
     nondet outcome = oneOf(Set(
       "hit", "written", "thunkRaised", "refused", "writeLost", "storeRaised", "parked",

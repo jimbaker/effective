@@ -25,15 +25,16 @@ that loses the chain as many times as its `attempts` allow is `Contended`, and c
 """
 
 from collections.abc import Callable, Mapping
-from typing import Any, assert_never
+from functools import partial
+from typing import assert_never
 
 from pydantic import BaseModel, ConfigDict
 
-from effective.api import Effect, claim_ledger, read_ledger
-from effective.handlers.base import content_digest
+from effective.api import Effect, claim_ledger
 from effective.keys import Index, Key, Subject, compose_key
 from effective.ops import LedgerRow
 
+from .. import revisions
 from .contract import Cents, Entitlement
 
 ENTITLEMENT, CREDIT = "sla-entitlement", "sla-credit"
@@ -65,11 +66,9 @@ def credit_of(customer: str, service: str, period: str, revision: int) -> Key:
     )
 
 
-class Credit(BaseModel):
+class Credit(revisions.Revision):
     """The `revision`th credit drawn from one entitlement: its `amount`, and the total `granted`
     once it lands."""
-
-    model_config = ConfigDict(frozen=True)
 
     customer: str
     service: str
@@ -87,10 +86,6 @@ class Credit(BaseModel):
     proposed_by: str
     claimant: str
     """The run that proposed this credit."""
-
-    @property
-    def digest(self) -> str:
-        return content_digest(self.model_dump(mode="json"))
 
     def row(self, evidence: Mapping[str, str] | None = None) -> LedgerRow:
         """The credit's ledger row, with `evidence` for whoever approves it: what the models
@@ -134,10 +129,6 @@ class StaleCredit(BaseModel):
     held: Credit
 
 
-def _loaded(row: dict[str, Any]) -> Credit:
-    return Credit.model_validate({k: v for k, v in row.items() if k in Credit.model_fields})
-
-
 def entitled(claim: Claim, found: Entitlement) -> Effect[Cents]:
     """The entitlement on record for `claim`'s customer, service and period: `found`, unless
     another claim recorded one first."""
@@ -158,21 +149,8 @@ def entitled(claim: Claim, found: Entitlement) -> Effect[Cents]:
 
 def latest(claim: Claim) -> Effect[Credit | None]:
     """The latest credit drawn from `claim`'s entitlement, read upward from the first."""
-    head: Credit | None = None
-    while (
-        row := (
-            yield from read_ledger(
-                credit_of(
-                    claim.customer,
-                    claim.service,
-                    claim.period,
-                    1 if head is None else head.revision + 1,
-                )
-            )
-        )
-    ) is not None:
-        head = _loaded(row)
-    return head
+    drawn = partial(credit_of, claim.customer, claim.service, claim.period)
+    return (yield from revisions.latest(Credit, drawn, 1))
 
 
 def proposed(
@@ -210,10 +188,8 @@ def committed(
 ) -> Effect[Credit | StaleCredit]:
     """Claim `credit`'s revision, its row carrying `evidence`: it lands, or another credit holds
     it."""
-    held = yield from claim_ledger(credit.row(evidence))
-    if held.get("digest") == credit.digest:
-        return credit
-    return StaleCredit(tried=credit, held=_loaded(held))
+    held = yield from revisions.landed(credit, credit.row(evidence))
+    return credit if held is credit else StaleCredit(tried=credit, held=held)
 
 
 def admitted(
@@ -225,11 +201,16 @@ def admitted(
     *,
     attempts: int,
     commit: Callable[[Credit], Effect[Credit | StaleCredit]] = committed,
+    capped: bool = True,
 ) -> Effect[Credit | Exhausted | AlreadyGranted | Contended]:
     """Admit `claim` against its period's one entitlement: the credit that landed, or what the
     entitlement had left when nothing could. `attempts` is how many credit revisions it proposes
-    before it stops reading the chain; `commit` claims a proposed revision."""
+    before it stops reading the chain; `commit` claims a proposed revision. Not `capped`, this one
+    claim may draw all it states: the entitlement on record is the contract's either way, for the
+    claims after it."""
     cents = yield from entitled(claim, found)
+    if not capped:
+        cents = max(cents, claim.claimed)
     for _ in range(attempts):
         match (yield from proposed(claim, found, cents, recipient, proposed_by, claimant)):
             case Exhausted() | AlreadyGranted() as nothing:

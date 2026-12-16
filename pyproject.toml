@@ -28,10 +28,17 @@ dependencies = [
     "openai>=3.24.0",
     # `effective.cards.render_shiny` lowers a CardSpec into an htmltools tag tree.
     "htmltools>=0.7.0",
+    # The `.env` credential store (`effective.config.stores.dotenv`); uvicorn's `standard` extra
+    # already installs it.
+    "python-dotenv>=1.2",
+    # The OIDC sign-in (`effective.signin`) checks an issuer's tokens, RS256 and ES256 among them.
+    "pyjwt[crypto]>=2.10",
 ]
 
 [project.scripts]
 deep-research = "examples.deep_research.__main__:main"
+effective = "effective.nouns:main"
+firm = "examples.agentfirm.operate:main"
 
 [project.urls]
 Homepage = "https://github.com/jimbaker/effective"
@@ -70,11 +77,25 @@ coding = [
 binary = [
     "psycopg-binary>=3.3",
 ]
+# The cloud credential stores: Google Secret Manager (`effective.config.gcp`) and AWS Secrets
+# Manager (`effective.config.aws`), each the store kind a config names.
+gcp = [
+    "google-auth[requests]>=2.40",
+    "google-crc32c>=1.7",
+]
+aws = [
+    "botocore>=1.40",
+]
 # Kept so `effective[cli]` still installs: cyclopts, its parser, is in the core.
 cli = []
-# The `deep-research` command's Jev, which scores its leads.
+# The `deep-research` command's Jev, which scores its leads, and the public suffix list, which
+# tells one owner's hosts (`docs.langchain.com`, `langchain.com`) from a shared host's tenants
+# (`alice.github.io`, `bob.github.io`) when sources are counted.
 research = [
     "typesafe-sdk==0.7.2",
+    "publicsuffixlist>=1.0",
+    # The spelling of a non-ASCII host name that httpx fetches it by.
+    "idna>=3.10",
 ]
 
 [dependency-groups]
@@ -103,7 +124,9 @@ free-threaded = [
     "effective[tui]",
     "effective[bridge]",
     "effective[judge]",
+    "effective[research]",
     "effective[cli]",
+    "effective[aws]",
     "pytest-randomly>=5.0.0",
     # Co-versioned with the `ast-grep-py` binding in the `coding` extra; `scripts/whouses.py`
     # shells to it.
@@ -114,6 +137,8 @@ dev = [
     # The lint and the coding machine's tools, which `just check` runs.
     "effective[coding]",
     "effective[binary]",
+    # google-crc32c's C build ships no free-threaded wheel.
+    "effective[gcp]",
 ]
 
 [tool.ty.environment]
@@ -152,16 +177,17 @@ channels = [
     "src/examples/coder/machine.py",
     "src/examples/deep_research/research.py",
     "src/examples/deep_research/judging.py",
-    "src/examples/deep_research/reconciliation.py",
+    "src/examples/deep_research/grouping.py",
     "src/examples/startup/asking.py",
     "src/examples/startup/incident.py",
     "src/examples/startup/voice.py",
     "examples/first_workflow.py",
+    "examples/operated_workflow.py",
 ]
 deps = ["src/effective", "src/agent", "src/tui", "src/examples"]
 "ledger-reads" = ["src/effective", "src/agent", "scripts"]
 "sql-templates" = ["src/effective", "src/agent", "src/examples"]
-"ruling-mint" = ["src", "scripts", "examples"]
+"decision-mint" = ["src", "scripts", "examples"]
 totality = ["src"]
 "ordered-arms" = ["src"]
 "totality-escapes" = ["src"]
@@ -220,6 +246,7 @@ markers = [
     # A tier identifies where a test runs; a role identifies what its pass proves.
     "odoo: reaches the live Odoo `just odoo-up` starts; `just odoo-test` runs these and `just test` leaves them out",
     "tavily: sends a paid search to Tavily's API; `just tavily-test` runs these and `just test` leaves them out",
+    "claude: asks `claude -p`, which spends on its subscription; `just claude-test` runs these and `just test` leaves them out",
 ]
 
 [tool.coverage.run]

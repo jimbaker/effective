@@ -2,7 +2,7 @@
 
 **Needs.** [`replay`](replay.md), [`branch-wait`](branch-wait.md).
 
-**What can go wrong.** A ruler can revoke an approval, before or after giving it, and the
+**What can go wrong.** An approver can revoke an approval, before or after giving it, and the
 revocation lands at any moment. Before an approved op runs, the gate checks whether the approval's
 revocation has been emitted. A check that reads the store and records nothing can answer one way
 on the first run and the other on a replay: the op runs, a revocation lands, the worker dies, and

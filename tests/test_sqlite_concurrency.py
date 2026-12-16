@@ -28,7 +28,7 @@ from collections import Counter
 from uuid import UUID
 
 import pytest
-from _authority import ruled
+from _authority import decided
 from _steps import placed_step
 
 from effective.api import GatherBranch, qualified_event_name
@@ -45,9 +45,9 @@ ITERATIONS = 2000
 
 APPROVED = Key.parse("gather:0,0;approve:r-1")
 UNAPPROVED = Key.parse("gather:0,1;approve:r-1")
-APPROVAL = ruled({"decision": "approve"})
-STORED_APPROVAL = {"__ruling__": {"by": "test", "answer": {"decision": "approve"}}}
-"""What a ctx's peek reads back for `APPROVAL`: the ruling in its stored shape."""
+APPROVAL = decided({"decision": "approve"})
+STORED_APPROVAL = {"__decision__": {"by": "test", "answer": {"decision": "approve"}}}
+"""What a ctx's peek reads back for `APPROVAL`: the decision in its stored shape."""
 
 
 def _ctx(sqlite_app) -> tuple[SqliteApp, SqliteTaskContext]:

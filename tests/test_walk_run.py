@@ -10,21 +10,18 @@ disagree. So the test that matters is the parametrized one: drive the same probe
 interpreter and assert they read the same.
 """
 
-from dataclasses import dataclass
-
 import pytest
 
-from effective.api import await_event, call_tool, gather, race, step
+from effective.api import await_event, gather, race, step
 from effective.choice import Chosen, Won
 from effective.combinators import Chain, Done, Turn, respawn
 from effective.domain import CallTool
 from effective.handlers.base import walk_run
 from effective.handlers.recording import RecordingHandler, Suspended
 from effective.handlers.replay import ReplayHandler
-from effective.keys import Key, Segment, compose_key
-from effective.layers import layer_run_state, run_scope
-from effective.ops import CHAIN_DEPTH, CHAIN_GENERATION, AwaitEvent, current_generation
-from effective.permission import human
+from effective.keys import Segment, compose_key
+from effective.layers import layer_run_state
+from effective.ops import CHAIN_DEPTH, CHAIN_GENERATION, current_generation
 from effective.refusals import Unretryable
 
 CELL = compose_key(t"probe:{Segment('cell')}")
@@ -218,22 +215,12 @@ def _parks_in_generation_one(seen: list[int]):
     return program
 
 
-@dataclass
-class _Approval:
-    decision: str
-
-
 def test_a_run_parked_in_a_chain_hands_back_the_chain_state_it_found():
     """The parked generator stays referenced and its step never finishes, so the run's exit is
-    what restores the caller's chain state. An approval composed after it names no generation."""
+    what restores the caller's chain state."""
     parked = RecordingHandler().run(_parks_in_generation_one([]))
     assert isinstance(parked, Suspended)
     assert (CHAIN_DEPTH.get(), CHAIN_GENERATION.get()) == (0, None)
-    with run_scope():
-        charge = next(call_tool("charge_card", {"amount": 5}, dict))
-        parked_on = next(human(_Approval)(charge))
-        assert isinstance(parked_on, AwaitEvent)
-        assert parked_on.name == Key.parse("approve;step;tool:charge_card")
 
 
 def test_a_resumed_park_continues_in_the_generation_it_parked_in():

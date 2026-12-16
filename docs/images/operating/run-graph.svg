@@ -1,0 +1,114 @@
+<svg class="ev-g" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 347 816" width="347" height="816" data-graph-id="01a27661-7991-7040-9212-b77858aa52c8">
+
+      <style>.ev-g {
+  --ev-ink: #1e2a2e;
+  --ev-ink-muted: #4b5a5f;
+  --ev-ink-badge: #3d4c51;
+  --ev-line: #7e9095;
+  --ev-fill: #f7f9f9;
+  --ev-fill-sunken: #e9eeee;
+  --ev-green: #5f8a44;
+  --ev-parked: #c07408;
+  --ev-failed: #96261c;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  .ev-g {
+    --ev-ink: #b9c6c2;
+    --ev-ink-muted: #9fb0b2;
+    --ev-ink-badge: #aebdbd;
+    --ev-line: #5d7075;
+    --ev-fill: #1e2a2e;
+    --ev-fill-sunken: #182226;
+    --ev-green: #94b56e;
+    --ev-parked: #bf8a22;
+    --ev-failed: #d95a6e;
+  }
+}
+.ev-g-node rect, .ev-g-node polygon, .ev-g-node path, .ev-g-node ellipse {
+  fill: var(--ev-fill); stroke: var(--ev-line); stroke-width: 1.5;
+}
+.ev-g-node text { fill: var(--ev-ink); font-size: 13px; }
+.ev-g-node .ev-g-detail { fill: var(--ev-ink-muted); font-size: 11px; }
+.ev-g-node .ev-g-badge { fill: var(--ev-ink-badge); font-size: 11px; font-weight: 600; }
+.ev-g-node--ledger rect { fill: var(--ev-fill-sunken); stroke: var(--ev-ink-muted); }
+.ev-g-node--sleep rect { stroke-dasharray: 3 3; }
+.ev-g-node--parked :is(rect, polygon, path) { stroke: var(--ev-parked); stroke-width: 3; }
+.ev-g-node--parked text { fill: var(--ev-ink); }
+.ev-g-node--failed :is(rect, polygon, path) { stroke: var(--ev-failed); stroke-width: 3; }
+.ev-g-node--refused :is(rect, polygon, path) {
+  stroke: var(--ev-failed); stroke-width: 3; stroke-dasharray: 4 3;
+}
+.ev-g-node--hypothetical :is(rect, polygon, path) { stroke-dasharray: 5 4; opacity: 0.75; }
+.ev-g-edge path { fill: none; stroke: var(--ev-line); stroke-width: 1.5; }
+.ev-g-edge--feedback path { stroke: var(--ev-ink-muted); stroke-dasharray: 6 4; }
+.ev-g-edge--commit-order path { stroke-dasharray: 2 4; }
+.ev-g-edge text { fill: var(--ev-ink-muted); font-size: 10px; }
+.ev-g-arrowhead { fill: var(--ev-line); stroke: none; }
+.ev-g-arrowhead--feedback { fill: var(--ev-ink-muted); }</style>
+      <defs><marker id="ev-g-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ev-g-arrowhead" d="M 0 0 L 10 5 L 0 10 z"></path></marker><marker id="ev-g-arrow-fb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ev-g-arrowhead ev-g-arrowhead--feedback" d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs>
+      <g class="ev-g-edges"><g class="ev-g-edge ev-g-edge--forward" data-edge-id="e0-1">
+      <path d="M 173.5 72 L 173.5 120" marker-end="url(#ev-g-arrow)"></path>
+    </g><g class="ev-g-edge ev-g-edge--forward" data-edge-id="e1-2">
+      <path d="M 173.5 176 L 173.5 224" marker-end="url(#ev-g-arrow)"></path>
+    </g><g class="ev-g-edge ev-g-edge--forward" data-edge-id="e2-3">
+      <path d="M 173.5 280 L 173.5 328" marker-end="url(#ev-g-arrow)"></path>
+    </g><g class="ev-g-edge ev-g-edge--forward" data-edge-id="e3-4">
+      <path d="M 173.5 384 L 173.5 432" marker-end="url(#ev-g-arrow)"></path>
+    </g><g class="ev-g-edge ev-g-edge--forward" data-edge-id="e4-5">
+      <path d="M 173.5 488 L 173.5 536" marker-end="url(#ev-g-arrow)"></path>
+    </g><g class="ev-g-edge ev-g-edge--forward" data-edge-id="e5-6">
+      <path d="M 173.5 592 L 173.5 640" marker-end="url(#ev-g-arrow)"></path>
+    </g><g class="ev-g-edge ev-g-edge--forward" data-edge-id="e6-7">
+      <path d="M 173.5 696 L 173.5 744" marker-end="url(#ev-g-arrow)"></path>
+    </g></g>
+      <g class="ev-g-nodes"><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="open the case">
+      <title>open the case</title>
+      <rect x="97.5" y="16" width="152" height="56" rx="6"></rect>
+      <text x="111.5" y="42">open the case</text>
+      <text class="ev-g-detail" x="111.5" y="58">20µs</text>
+
+    </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="apply cash">
+      <title>apply cash</title>
+      <rect x="97.5" y="120" width="152" height="56" rx="6"></rect>
+      <text x="111.5" y="146">apply cash</text>
+      <text class="ev-g-detail" x="111.5" y="162">2.6ms</text>
+
+    </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="start the collector">
+      <title>start the collector</title>
+      <rect x="79" y="224" width="189" height="56" rx="6"></rect>
+      <text x="93" y="250">start the collector</text>
+      <text class="ev-g-detail" x="93" y="266">173µs</text>
+
+    </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="propose and review a credit">
+      <title>propose and review a credit</title>
+      <rect x="51" y="328" width="245" height="56" rx="6"></rect>
+      <text x="65" y="354">propose and review a credit</text>
+      <text class="ev-g-detail" x="65" y="370">$0.0100 · 33µs</text>
+
+    </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="approve">
+      <title>approve</title>
+      <rect x="97.5" y="432" width="152" height="56" rx="6"></rect>
+      <text x="111.5" y="465">approve</text>
+
+
+    </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="post">
+      <title>post</title>
+      <rect x="97.5" y="536" width="152" height="56" rx="6"></rect>
+      <text x="111.5" y="562">post</text>
+      <text class="ev-g-detail" x="111.5" y="578">3.2ms</text>
+
+    </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="record what is owed">
+      <title>record what is owed</title>
+      <rect x="79" y="640" width="189" height="56" rx="6"></rect>
+      <text x="93" y="666">record what is owed</text>
+      <text class="ev-g-detail" x="93" y="682">805µs</text>
+
+    </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="close the case, replace the collector">
+      <title>close the case, replace the collector</title>
+      <rect x="16" y="744" width="315" height="56" rx="6"></rect>
+      <text x="30" y="770">close the case, replace the collector</text>
+      <text class="ev-g-detail" x="30" y="786">265µs</text>
+
+    </g></g>
+    </svg>

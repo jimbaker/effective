@@ -52,11 +52,11 @@ def new_message_id() -> str:
     """A fresh subject for ONE base run: the run-UNIQUE half of the naming rule.
 
     On Absurd events are queue-global and an answer is permanent (exactly one NULL→payload
-    transition per name, ever: `infra/absurd/absurd.sql`), so a message id reused across runs
-    lets a stale `review:` answer complete a fresh run *before it ever parks*. With a
-    module-constant message id, a second base run on the live engine goes straight to
-    `completed` with the first run's decision, having never registered a wake. A test that runs
-    only on SQLite cannot see this.
+    transition per name, ever: `engines/absurd_schema/absurd.sql`), so a message id reused across
+    runs lets a stale `review:` answer complete a fresh run *before it ever parks*. With a
+    module-constant message id, a second base run on the live engine goes straight to `completed`
+    with the first run's decision, having never registered a wake. A test that runs only on SQLite
+    cannot see this.
 
     **It returns `str`, not `Segment`, and that is deliberate.** Branding the mint looks like the
     tidy move — one edit would cover every `compose_key(t"…:{message_id}")` downstream, since a
@@ -270,8 +270,8 @@ def _granting_domain() -> MeteredInterpreter:
 
 
 def test_a_sweep_at_an_authority_park_answers_each_delta_as_a_hypothetical(tmp_path, sqlite_app):
-    """A counterfactual at a grant park: each child receives its delta as a hypothetical's ruling,
-    so "what if we had granted N more?" answers N for every delta."""
+    """A counterfactual at a grant park: each child receives its delta as a hypothetical's
+    decision, so "what if we had granted N more?" answers N for every delta."""
     app = sqlite_app(str(tmp_path / "authority-fork.db"))
     token = "t" + uuid4().hex[:6]
     wf = _granting(token)

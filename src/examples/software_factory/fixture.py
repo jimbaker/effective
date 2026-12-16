@@ -23,8 +23,7 @@ stashes; `--all` reaches only the latest.
 
 The remote is simulated: its branches are written as `refs/remotes/origin/*` in the one repo,
 since the skill reads local refs only and never fetches. Names, emails, dates and contents are
-fixed, so two builds hold the same object ids. Copied from effective-workspace's
-`scripts/archaeology_fixture.py`, less its command line; both builders produce identical refs.
+fixed, so two builds hold the same object ids.
 """
 
 import os

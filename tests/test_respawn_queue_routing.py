@@ -11,8 +11,8 @@ queue default"*), the run fails every attempt, and nothing lands anywhere. The q
 the parent completes and an unclaimed successor sits in `default`, needs an app that has not
 registered it.
 
-Every other respawn test runs on the embedded SQLite engine, which has no queues at all: the one
-engine where the defect cannot exist.
+Every other respawn test runs on the embedded SQLite engine on its default queue, where a literal
+`"default"` and the parent's queue are the same queue and the defect cannot show.
 
 Absurd creates a table set per queue (`t_`/`r_`/`e_`/`c_`/`i_`/`w_` + name), so "which queue"
 is answerable by asking which tables hold the rows. That is what makes this checkable rather
@@ -56,7 +56,7 @@ def _absurd_spawner(engine: AbsurdEngine):
     Worth spelling out, because it is the other half of the defect: `_respawn` putting the
     parent's queue in the tool args only matters if the domain's spawner passes it on, and the
     only spawner in the tree before this one is `test_respawn_durable.py`'s, which drops the
-    argument because SQLite has no queues to route between. A substrate that sends the right
+    argument because its SQLite engine works one queue. A substrate that sends the right
     queue to a spawner that ignores it is still a chain landing in the wrong place."""
 
     def spawn(

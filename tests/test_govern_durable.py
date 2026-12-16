@@ -1,11 +1,11 @@
 """`govern`'s fused park on the REAL durable engine: the Quint model's claims, executed.
 
 `govern_park.qnt` model-checks the protocol (each grant counted at most once, an approval
-settling its own op, a denial standing, no ruling stranded, liveness). This file runs the same
+settling its own op, a denial standing, no decision stranded, liveness). This file runs the same
 protocol against Absurd + Postgres, because the house rule is that a park is verified on the real
 engine, not by design or by an in-memory handler. The recording core cannot even park mid-layer
 (`RecordingHandler._interpret` says so in as many words), so the in-memory tests exercise the
-ruling, never the suspend.
+decision, never the suspend.
 
 The central case is the one a fused park exists for: TWO heterogeneous policies (a run-scoped
 accumulator and an approval classifier) blocking the same op, parking ONCE, and both being
@@ -21,11 +21,19 @@ attacks), and re-binds by name. No captured layer stack.
 Gated on the Podman test Postgres (`just pgt-up`).
 """
 
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from _approval_domain import CannedDomain, process_refund
-from _authority import ruled
+from _approval_domain import (
+    ASSESS,
+    FETCH,
+    Assessment,
+    CannedDomain,
+    process_refund,
+    sample_request,
+)
+from _authority import answering, decided, settling
 from _durable import (
     DSN,
     absurd,
@@ -38,6 +46,7 @@ from _steps import placed_step
 from effective import permission
 from effective.govern import GateState, Proceed, Resolution, govern, refuse
 from effective.handlers.durable import DurableHandler
+from effective.handlers.recording import RecordingHandler
 from effective.keys import Key
 from effective.ledger import PostgresLedger
 from effective.ops import Step, WorkflowOp
@@ -61,6 +70,15 @@ def _park_name(
 def _gated(op: WorkflowOp, before: str = "assess_request") -> bool:
     """Gate exactly one Step, so the park's position in the run is unambiguous."""
     return isinstance(op, Step) and op.name == before
+
+
+def _assessing(mid: str) -> WorkflowOp:
+    """The op the gate parks before, as a recorded run of `process_refund` yields it."""
+    assessment = Assessment(product="Widget", amount=Decimal("42.00"), confidence=0.95)
+    recorder = RecordingHandler({FETCH: sample_request("x"), ASSESS: assessment})
+    recorder.run(lambda: process_refund(mid))
+    (assessing,) = (entry.op for entry in recorder.trace if _gated(entry.op))
+    return assessing
 
 
 def _only_before(policy, before: str = "assess_request"):
@@ -115,11 +133,11 @@ def test_two_policies_park_ONCE_and_one_resolution_settles_both():
         # ONE event name, carrying BOTH answers — the whole point of a fused park.
         app.emit_event(
             _park_name(mid),
-            ruled(
+            decided(
                 Resolution(
                     answers={
-                        "budget": GRANT,
-                        "permission": {"decision": "approve"},
+                        "budget": answering(_assessing(mid), **GRANT),
+                        "permission": settling(_assessing(mid)),
                     }
                 ).model_dump()
             ),
@@ -155,11 +173,11 @@ def test_a_fused_park_survives_worker_death_and_resumes_on_a_fresh_worker():
     _register(app2, name, mid, domain2, _policies())
     app2.emit_event(
         _park_name(mid),
-        ruled(
+        decided(
             Resolution(
                 answers={
-                    "budget": GRANT,
-                    "permission": {"decision": "approve"},
+                    "budget": answering(_assessing(mid), **GRANT),
+                    "permission": settling(_assessing(mid)),
                 }
             ).model_dump()
         ),

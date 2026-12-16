@@ -126,7 +126,11 @@ def direct_tool_key(name: str) -> Key:
 
 
 def call_tool[T](tool: str, args: dict[str, Any], schema: type[T]) -> Effect[T]:
-    """A convenience over `step` carrying a `CallTool`; the step is named for `tool`."""
+    """A convenience over `step` carrying a `CallTool`; the step is named for `tool`.
+
+    `args` is read more than once: to show an approver what the call would do, and again by the
+    tool and by any retry. An iterator is empty after its first reading, so a call holding one is
+    refused (`CompositionRefused`): pass a list. `docs/effective-101.md` §3.1 has the cases."""
     return (yield from step(tool, CallTool(name=tool, args=args, result_schema=schema)))
 
 

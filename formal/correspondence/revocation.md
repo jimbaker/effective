@@ -5,7 +5,7 @@
 - *Uses* [`branch-wait`](../sketches/branch-wait.md): a branch answers a bounded wait whose
   deadline has passed at once, as the engine would on its next claim, and records the answer.
 
-A ruler can revoke an approval, before or after giving it, until the gate checks it. This page
+An approver can revoke an approval, before or after giving it, until the gate checks it. This page
 gives the check's states, what each engine does, where it composes with Effective's other
 contexts, and what the checker says of it, with the command behind each verdict. The model is
 [`revocation.qnt`](../quint/revocation.qnt); the code is `_unrevoked` in
@@ -15,9 +15,9 @@ contexts, and what the checker says of it, with the command behind each verdict.
 
 For one gated op the gate yields, in order (`govern` in `src/effective/govern.py`):
 
-1. `AppendLedgerRow(approval_asked)`, the ask row, when the governance layer announces it;
+1. `AppendLedgerRow(approval_requested)`, the request row, when the governance layer announces it;
 2. `AwaitEvent(govern:…)`, the park, with no deadline;
-3. `AppendLedgerRow(approval_ruled)`, once a ruling arrives;
+3. `AppendLedgerRow(approval_decided)`, once a decision arrives;
 4. the policies again, which return `Proceed`;
 5. **the revocation check**, once for each park settled for this op: `AwaitEvent` on the park's
    `revoke:` name, with the deadline `ops.ON_RECORD`, the epoch;
@@ -49,7 +49,7 @@ stateDiagram-v2
 
 Once `Arrived` or `Expired` is written, every replay reads it back. The revocation itself goes
 from absent to present once and never back: both engines keep the first write under a name, so
-approving again takes a new ask.
+approving again takes a new request.
 
 | the model's variable | in the code |
 |---|---|
@@ -154,7 +154,7 @@ fall between a read and its record, or inside the claim that resumes a parked ru
 
 | action | in the code |
 |---|---|
-| `emit(i)` | a ruler emits the park's `revoke:` event (`parked.revoke`) |
+| `emit(i)` | an approver emits the park's `revoke:` event (`parked.revoke`) |
 | `check(i)` | the gate's wait: a settled answer is read back; in a branch, the read (`peek_event`); outside a gather, one step that answers `Arrived` if stored, else parks: on Absurd one transaction returns the payload or parks the run, and a death before it commits leaves the check unbegun |
 | `record(i)` | a branch's settle of what its read found |
 | `claim(i)` | the claim the deadline wakes: `Expired`, whatever has landed since |
@@ -295,8 +295,8 @@ task's state.
   `Feature.REVOCATION`, which checks nothing
   (`test_a_run_spawned_before_the_feature_records_no_check`);
 - a fork's tail and prefix, which the tests cover;
-- who may revoke: on a store with a root, only a ruler the root registers can emit a revocation
-  (`test_only_a_ruler_the_root_registers_can_revoke`);
+- who may revoke: on a store with a root, only an approver the root registers can emit a revocation
+  (`test_only_an_approver_the_root_registers_can_revoke`);
 - how the event is named under its frames;
 - the op's own exactly-once: the model excludes the interval between an op's effect and its
   checkpoint, running both in one step, and `Step.lean` proves that an existing checkpoint is

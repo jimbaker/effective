@@ -37,12 +37,12 @@ from string.templatelib import Template
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from effective.engines import wall_clock
-from effective.engines.sqlite import SqliteApp, read_json, read_only
+from effective.decision import decided_answer
+from effective.engines import clock_in_force
+from effective.engines.sqlite import SqliteApp, read_json, read_only, require_queues
 from effective.govern import revocation_of
 from effective.graph.view import PARKED
 from effective.keys import Key, Segment, compose_key
-from effective.ruling import ruled_answer
 from effective.sql import bind
 
 if TYPE_CHECKING:
@@ -144,8 +144,8 @@ def pending_key(park: ParkedTask) -> Key:
 # ── the 0↔1 half: the embedded SQLite engine ─────────────────────────────────
 
 
-def _sqlite_parked(now: float) -> Template:
-    """Every event-parked task a human can still answer at `now`, oldest first.
+def _sqlite_parked(now: float, queue: str) -> Template:
+    """Every event-parked task of `queue` a human can still answer at `now`, oldest first.
 
     **Three clauses and each earns its place**, which is worth saying because a second reader once
     asked only the first: `waiting` is what a park IS, a name is what an emitter aims at, and a
@@ -165,31 +165,35 @@ def _sqlite_parked(now: float) -> Template:
     (there is no timestamp; see `ParkedTask.parked_since`)."""
     return (
         t"SELECT task_id, name, params, waiting_event FROM tasks "
-        t"WHERE state = 'waiting' AND waiting_event IS NOT NULL "
+        t"WHERE queue = {queue} AND state = 'waiting' AND waiting_event IS NOT NULL "
         t"  AND (available_at = 0 OR available_at > {now}) "
         t"ORDER BY rowid"
     )
 
 
 def read_sqlite_parked(
-    path: str | Path, *, clock: Callable[[], float] = wall_clock
+    path: str | Path, *, clock: Callable[[], float] | None = None, queue: str = "default"
 ) -> tuple[ParkedTask, ...]:
-    """Every event-parked task in a SQLite engine file, oldest first, opened READ-ONLY.
+    """Every event-parked task of `queue` in a SQLite engine file, oldest first, opened
+    READ-ONLY.
 
     A second process holding only the file. It opens `file:…?mode=ro` rather than constructing a
     `SqliteApp`, whose constructor runs `executescript(_SCHEMA)`, so a read-only observer that
     reached for the driver would issue DDL against somebody else's store to answer a GET.
 
-    Use `read_sqlite_parked_conn` for an `:memory:` engine, which has no path to reopen."""
+    `clock` defaults to the clock in force (`engines.clock_in_force`). Use
+    `read_sqlite_parked_conn` for an `:memory:` engine, which has no path to reopen."""
     conn = read_only(path)
     try:
-        return read_sqlite_parked_conn(conn, clock=clock)
+        require_queues(conn, path)
+        now = clock_in_force() if clock is None else clock
+        return read_sqlite_parked_conn(conn, clock=now, queue=queue)
     finally:
         conn.close()
 
 
 def read_sqlite_parked_conn(
-    conn: sqlite3.Connection, *, clock: Callable[[], float]
+    conn: sqlite3.Connection, *, clock: Callable[[], float], queue: str = "default"
 ) -> tuple[ParkedTask, ...]:
     """`read_sqlite_parked` over an ALREADY-OPEN connection: the same read, minus the file.
 
@@ -207,7 +211,7 @@ def read_sqlite_parked_conn(
             parked_since=None,  # this engine records none; see ParkedTask.parked_since
         )
         for task_id, task_name, params, waiting_event in conn.execute(
-            *bind(_sqlite_parked(clock()))
+            *bind(_sqlite_parked(clock(), queue))
         )
     )
 
@@ -301,15 +305,15 @@ def answer(app: SqliteApp | AbsurdEngine, park: ParkedTask, payload: Any, *, by:
     registered on `park.wake_event` in the queue, and the event stays set, satisfying any later
     await on that name too (measured on both, `tests/test_conformance.py`). One answer settling
     one occurrence therefore rests on the NAME carrying enough coordinates, which is what the
-    generation coordinate on `depth-grant:`, `govern:` and `approve:` is for, and why two
+    generation coordinate on `depth-grant:` and `govern:` is for, and why two
     hand-spawned tasks sharing a `run_id` alias by design (`tests/test_grant_aliasing.py`).
 
-    **An authority park takes a ruling.** A park in a reserved namespace receives the payload as
-    an `AuthorityRuling` by `by`; any other park receives the payload as it stands.
+    **An authority park takes a decision.** A park in a reserved namespace receives the payload as
+    an `ApprovalDecision` by `by`; any other park receives the payload as it stands.
 
     Marks the task claimable; it does NOT resume it. A drain must still run, because nothing polls.
     """
-    app.emit_event(Key.parse(park.wake_event), ruled_answer(park.wake_event, payload, by=by))
+    app.emit_event(Key.parse(park.wake_event), decided_answer(park.wake_event, payload, by=by))
     return park.wake_event
 
 
@@ -319,11 +323,18 @@ def revoke(app: SqliteApp | AbsurdEngine, park: ParkedTask, *, by: Segment, reas
     refused only if the revocation was on record when the gate checked, and outside a gather the
     gate checks one claim before the op runs.
 
-    A ruling by `by`, so on a store with a root `by` must be a ruler the root registers. First
-    write wins, as for `answer`: a revocation stands, and to approve again a new ask is needed. An
-    op already dispatched is not reached."""
-    name = revocation_of(Key.parse(park.wake_event))
-    app.emit_event(name, ruled_answer(name, {"reason": reason}, by=by))
+    A decision by `by`, so on a store with a root `by` must be an approver the root registers.
+    First write wins, as for `answer`: a revocation stands, and to approve again a new ask is
+    needed. An op already dispatched is not reached."""
+    return revoke_at(app, park.wake_event, by=by, reason=reason)
+
+
+def revoke_at(app: SqliteApp | AbsurdEngine, wake_event: str, *, by: Segment, reason: str) -> Key:
+    """`revoke` by the gate park's wake event, for a caller that holds the name and not the park:
+    once the approval is given the park is gone, and the window a revocation serves, from the
+    decision to the gate's check, is open."""
+    name = revocation_of(Key.parse(wake_event))
+    app.emit_event(name, decided_answer(name, {"reason": reason}, by=by))
     return name
 
 
@@ -335,4 +346,5 @@ __all__ = [
     "read_sqlite_parked",
     "read_sqlite_parked_conn",
     "revoke",
+    "revoke_at",
 ]

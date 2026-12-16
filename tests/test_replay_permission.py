@@ -20,8 +20,7 @@ This is a *mechanism* proof using a minimal inline permission gate; the real tie
 from uuid import uuid4
 
 import pytest
-from _approval_domain import ApprovalEvent, CannedDomain, committed_id, process_refund
-from _authority import ruled
+from _approval_domain import ApprovalEvent, CannedDomain, process_refund
 from _durable import (
     DSN,
     absurd,
@@ -34,7 +33,7 @@ from effective.keys import Key, Segment, compose_key
 from effective.layers import op_layer
 from effective.ledger import PostgresLedger
 from effective.ops import AppendLedgerRow, AwaitEvent, Step, WorkflowOp
-from effective.permission import Allow, Deny, Escalate, cascade, human, rules
+from effective.permission import Allow, Deny, cascade, rules
 
 pytestmark = pytest.mark.skipif(not pg_ready(), reason="no Podman test Postgres (just pgt-up)")
 
@@ -76,7 +75,7 @@ def test_injected_await_suspends_then_resumes_on_approve():
     app = absurd()
     try:
         mid = f"perm-{uuid4().hex[:8]}"
-        ev = compose_key(t"approve:{Segment(mid)}")
+        ev = compose_key(t"review:{Segment(mid)}")
         domain = CannedDomain(amount="42.00")
         name = f"t-{mid}"
         _register(app, name, mid, domain, [_gate(ev)])
@@ -91,7 +90,7 @@ def test_injected_await_suspends_then_resumes_on_approve():
         assert domain.calls == ["fetch_request"], domain.calls
         assert ledger_kinds(mid) == []  # nothing past the gate committed
 
-        app.emit_event(ev, ruled({"decision": "approve", "actor": "approver", "rationale": "ok"}))
+        app.emit_event(ev, {"decision": "approve", "actor": "approver", "rationale": "ok"})
         snap = app.run_until_result(spawned)
 
         assert snap is not None
@@ -108,7 +107,7 @@ def test_injected_await_refuses_on_deny():
     app = absurd()
     try:
         mid = f"deny-{uuid4().hex[:8]}"
-        ev = compose_key(t"approve:{Segment(mid)}")
+        ev = compose_key(t"review:{Segment(mid)}")
         domain = CannedDomain(amount="42.00")
         name = f"t-{mid}"
         # max_attempts=1: a deliberate denial is terminal, not a retryable failure.
@@ -116,7 +115,7 @@ def test_injected_await_refuses_on_deny():
 
         spawned = app.spawn(name, {"request_id": mid}, max_attempts=1)
         app.work_batch()  # suspends at the injected await
-        app.emit_event(ev, ruled({"decision": "reject", "actor": "approver", "rationale": "nope"}))
+        app.emit_event(ev, {"decision": "reject", "actor": "approver", "rationale": "nope"})
         snap = app.run_until_result(spawned)
 
         assert snap is not None
@@ -133,7 +132,7 @@ def test_parked_permission_survives_worker_death_resumes_on_fresh_worker():
     registry, new domain) resumes it by replay. fetch_request was committed by worker
     1 and replays from checkpoint on worker 2; only assess runs on worker 2."""
     mid = f"hand-{uuid4().hex[:8]}"
-    ev = compose_key(t"approve:{Segment(mid)}")
+    ev = compose_key(t"review:{Segment(mid)}")
     name = f"t-{mid}"
 
     # Worker 1: run to the injected gate and suspend, then DIE (close the app/conn).
@@ -150,7 +149,7 @@ def test_parked_permission_survives_worker_death_resumes_on_fresh_worker():
     app2 = absurd()
     domain2 = CannedDomain(amount="42.00")
     _register(app2, name, mid, domain2, [_gate(ev)])
-    app2.emit_event(ev, ruled({"decision": "approve", "actor": "approver", "rationale": "ok"}))
+    app2.emit_event(ev, {"decision": "approve", "actor": "approver", "rationale": "ok"})
     snap = app2.run_until_result(task_id)
 
     try:
@@ -164,55 +163,11 @@ def test_parked_permission_survives_worker_death_resumes_on_fresh_worker():
         app2.close()
 
 
-# --- the real cascade (effective.permission) over an UNMODIFIED process_refund -----------
+# --- the cascade (effective.permission) over an unmodified process_refund -----------
 
 
-def _gate_commit(op):
-    """Policy: escalate the final commitment to a human; allow everything else."""
-    if isinstance(op, AppendLedgerRow) and op.row.get("kind") == "commitment":
-        return Escalate("commit needs sign-off")
-    return Allow()
-
-
-def test_cascade_escalates_commit_to_human_then_commits():
-    """The DX thesis: a `cascade([rules, human])` op-layer adds HITL sign-off to the
-    *unmodified* auto-path workflow. `rules` allows every op but the commitment, which
-    it escalates to `human`, injecting an approval await that parks durably; on approve
-    the op forwards and commits."""
-    app = absurd()
-    try:
-        mid = f"casc-{uuid4().hex[:8]}"
-        # The human tier parks on `approve;{op_key of the gated op}`, and the gated op is the
-        # commitment — so ASK for the id rather than spelling it. A hand-written durable name
-        # here fails as a HANG (the emit never matches the park), not as an assertion.
-        # lint: terminal-hole — `committed_id` returns a `Key`, which the rule cannot see.
-        ev = compose_key(t"approve;ledger;{committed_id(mid):domain=address}")
-        domain = CannedDomain(amount="42.00")  # auto path: no built-in review
-        name = f"t-{mid}"
-        layers = [cascade([rules(_gate_commit), human(ApprovalEvent)])]
-        _register(app, name, mid, domain, layers)
-
-        spawned = app.spawn(name, {"request_id": mid})
-        app.work_batch()  # runs to the commit; cascade escalates -> human await -> suspends
-
-        snap = app.fetch_task_result(spawned)
-        assert snap is not None
-        assert snap.state != "completed"  # parked at the cascade's human tier
-        assert domain.calls == ["fetch_request", "assess_request"]  # pre-commit ops allowed + ran
-        assert ledger_kinds(mid) == ["assessment"]  # assessment allowed; commitment gated
-
-        app.emit_event(ev, ruled({"decision": "approve", "actor": "approver", "rationale": "ok"}))
-        snap = app.run_until_result(spawned)
-        assert snap is not None
-        assert snap.state == "completed", f"state={snap.state} failure={snap.failure}"
-        assert snap.result["status"] == "committed"
-        assert ledger_kinds(mid) == ["assessment", "commitment"]
-    finally:
-        app.close()
-
-
-def test_cascade_rules_deny_blocks_the_commit_without_a_human():
-    """A `rules` tier that Denies decides immediately — no human tier consulted. The
+def test_cascade_rules_deny_blocks_the_commit():
+    """A `rules` tier that denies decides at once. The
     commit is Refused (terminal); the prior assessment was allowed and stays committed."""
     app = absurd()
     try:

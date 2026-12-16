@@ -783,9 +783,9 @@ def fail(op):
     raise TimeoutError(op.name)
 
 
-BEFORE, PAST = datetime.fromtimestamp(0, UTC), datetime.fromtimestamp(20, UTC)
-"""Where the race rows' held clock starts, and where it moves once the deadline at 10 is behind
-it."""
+BEFORE, PAST = datetime.fromtimestamp(1, UTC), datetime.fromtimestamp(20, UTC)
+"""Where the race rows' held clock starts, after the epoch as a held clock must, and where it
+moves once the deadline at 10 is behind it."""
 
 type Case = Callable[[pytest.MonkeyPatch], tuple[Any, Tools, tuple[Any, ...]]]
 

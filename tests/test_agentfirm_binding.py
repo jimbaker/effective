@@ -1,14 +1,11 @@
-"""An approval of a settlement binds the terms it was asked about and the plan that settles them,
-on both engines.
+"""An approval of a round's settlement (`ar.settle`) binds the terms it was asked about and the
+plan that settles them, on both engines.
 
-| control                         | what holds                                                    |
-|---------------------------------|---------------------------------------------------------------|
-| approved as asked               | a resume deriving other terms is refused, naming its approver |
-| approved as planned             | a resume under a changed plan is refused before any leg       |
-| continued as planned            | a continuation under a changed plan is refused before its leg |
-| a denial is the approver's      | another policy's refusal is raised, whatever its sentence     |
-| who denied                      | a denial names its ruler                                      |
-| an approval names what it rules | an approval naming no digest is refused                       |
+| control              | what holds                                                    |
+|----------------------|---------------------------------------------------------------|
+| approved as asked    | a resume deriving other terms is refused, naming its approver |
+| approved as planned  | a resume under a changed plan is refused before any leg       |
+| continued as planned | a continuation under a changed plan is refused before its leg |
 """
 
 from collections.abc import Callable, Mapping
@@ -19,47 +16,57 @@ from uuid import uuid4
 
 import pytest
 from _conformance import Fault, FaultPosition, failure_kind
-from _firm import (
-    APPROVERS,
-    CONTROLLER,
-    FOUNDING,
-    PROPOSER,
-    approval,
-    gate,
-    manifest,
-    resolved,
-    ruling,
-    terms_of,
-)
 from _odoo import fresh_round
 from pydantic import ValidationError
 
 import examples.agentfirm.ar as ar
-from effective.cost import Usage
-from effective.govern import GateState, Proceed, Verdict, govern, refuse
-from effective.ops import WorkflowOp
-from effective.parked import answer
-from effective.permission import NOT_APPROVED
+from effective.govern import govern
+from effective.keys import Segment
+from effective.parked import ParkedTask, answer
+from effective.permission import announced, approval_policy, bindings
+from effective.permission import decided as decided_row
 from examples.agentfirm.ar import (
     APPLY_MEMO,
     MEMO,
     REMIND,
+    TERMS,
     Planned,
     Round,
     Sent,
-    claim_of,
     settle,
 )
 from examples.agentfirm.cases import SLA_CAP
-from examples.agentfirm.engage import CritiqueWire
 from examples.agentfirm.erp.port import Kind
-from examples.agentfirm.paper import AS_CLAIMED
-from examples.agentfirm.resolve import APPROVAL, approved, resolve
 from examples.agentfirm.saga import Unlanded
 from examples.agentfirm.world import World, scripted
 
-CAPPED = {"verdict": "revise", "credit": "12000", "cites": ["MSA-BOB"], "reason": "5.1, 5.2"}
+APPROVAL = "approve-settlement"
+"""The policy these tests gate a round's terms with."""
+CLERK, CONTROLLER = Segment("ar-clerk"), Segment("controller")
+CREDIT = Decimal(12000)
 OK = {"ok": True}
+
+
+def gate(run_id: str) -> Any:
+    """A gate whose one policy asks the controller for the terms of a round whose case breaks an
+    invariant, and lets a clean case's terms through."""
+    return govern(
+        approval_policy(
+            APPROVAL,
+            TERMS,
+            prompt="approve this settlement?",
+            measure=lambda row: 1,
+            approvers={str(CONTROLLER): 1},
+            threshold=2,
+            terms=lambda row: {name: str(row.get(name)) for name in ("invoice", "credit")},
+            within=lambda row: row.get("broken") == [],
+            proposer=lambda row: str(CLERK),
+        ),
+        gate="credit",
+        run_id=run_id,
+        announce=announced,
+        decided=decided_row,
+    )
 
 
 @dataclass
@@ -86,14 +93,7 @@ def _firm(
 
         return told
 
-    world = World(
-        erp=scripted(),
-        llm=lambda op: AS_CLAIMED,
-        critic=lambda op: (CritiqueWire.model_validate(CAPPED), Usage()),
-        critiques=frozenset({CritiqueWire}),
-        tools={"notify": tool("notify"), REMIND: tool(REMIND)},
-    )
-    firm = Firm(world)
+    firm = Firm(World(erp=scripted(), tools={"notify": tool("notify"), REMIND: tool(REMIND)}))
     return firm
 
 
@@ -102,13 +102,37 @@ def _memos(firm: Firm) -> list[Decimal]:
     return [e.amount for e in entries if e.kind is Kind.CREDIT_MEMO]
 
 
-UNBOUND = {"answers": {APPROVAL: {"decision": "approve"}}}
-"""An approval naming no effect."""
+def _approve(backend, run_id: str, park: ParkedTask) -> None:
+    """The controller approves what `park` of `run_id` asks, on the effect its request binds."""
+    effect = bindings(backend.ledger_payloads(run_id), park.wake_event)[APPROVAL]
+    approval = {"answers": {APPROVAL: {"decision": "approve", "effect": effect}}}
+    answer(backend.engine, park, approval, by=CONTROLLER)
+
+
+def _settled(
+    backend,
+    firm: Firm,
+    fault: Fault | None = None,
+    derived: Callable[[], Decimal] = lambda: CREDIT,
+) -> Any:
+    """How the settlement of `firm`'s round ended, approved by the controller, each attempt
+    settling the credit `derived` answers it."""
+    run_id = f"r-{uuid4().hex[:8]}"
+
+    def program(_params: Any):
+        return (yield from settle(SLA_CAP, derived(), "5.1 and 5.2", firm.round)())
+
+    backend.register(run_id, program, firm.world.domain(), fault or Fault(), (gate(run_id),))
+    task_id = backend.spawn(run_id, run_id)
+    backend.run_until_result(task_id)
+    (park,) = backend.parked(task_id)
+    _approve(backend, run_id, park)
+    return backend.run_until_result(task_id)
 
 
 def _refused_by_the_approval(snapshot: Any) -> None:
-    """`snapshot` failed on a ruling for another effect, naming the approval policy and its
-    ruler."""
+    """`snapshot` failed on a decision for another effect, naming the approval policy and its
+    approver."""
     assert (snapshot.state, failure_kind(snapshot)) == ("failed", "Unbound"), snapshot
     assert APPROVAL in str(snapshot.failure), snapshot.failure
     assert CONTROLLER in str(snapshot.failure), snapshot.failure
@@ -118,18 +142,17 @@ def _refused_by_the_approval(snapshot: Any) -> None:
 def test_a_resume_deriving_other_terms_is_refused_naming_its_approver(backend):
     """Approved for a $12,000 credit, resumed by code that derives $18,000: refused before the
     claim, so nothing posts."""
-    firm, run_id, credits = _firm(), f"r-{uuid4().hex[:8]}", [Decimal(12000)]
+    firm, run_id, credits = _firm(), f"r-{uuid4().hex[:8]}", [CREDIT]
 
     def program(_params: Any):
-        settled = settle(SLA_CAP, credits[0], "5.1 and 5.2", firm.round)
-        return (yield from approved(settled, claim_of(SLA_CAP, firm.round)))
+        return (yield from settle(SLA_CAP, credits[0], "5.1 and 5.2", firm.round)())
 
     backend.register(run_id, program, firm.world.domain(), Fault(), (gate(run_id),))
     task_id = backend.spawn(run_id, run_id)
     backend.run_until_result(task_id)
     (park,) = backend.parked(task_id)
     credits[0] = Decimal(18000)
-    answer(backend.engine, park, ruling(backend, run_id, park), by=CONTROLLER)
+    _approve(backend, run_id, park)
     _refused_by_the_approval(backend.run_until_result(task_id))
     assert (_memos(firm), firm.told) == ([], [])
 
@@ -185,8 +208,7 @@ def test_a_settlement_resumed_under_another_plan_is_refused_before_any_leg(
     monkeypatch.setattr(ar, "settlement", settlement)
     firm = _firm(deployed)
     crash = Fault(on_name="notify", position=FaultPosition.AFTER_THUNK)
-    run = resolved(backend, firm, manifest(FOUNDING, firm.round), fault=crash)
-    _refused_by_the_approval(run.snapshot)
+    _refused_by_the_approval(_settled(backend, firm, crash))
     assert firm.world.erp.residual(SLA_CAP.invoice.id) == since["residual"]
     assert len(firm.told) == since["told"], firm.told
 
@@ -194,59 +216,22 @@ def test_a_settlement_resumed_under_another_plan_is_refused_before_any_leg(
 @pytest.mark.adversarial
 def test_a_settlement_resumed_as_clean_is_refused_before_any_leg(backend, monkeypatch):
     """Approved as an exception, crashed once its notice was sent, and resumed by code that finds
-    the case clean, so its terms ask nobody: the round's claim names the approved plan, and the
-    resume is refused before a leg of the clean plan runs."""
+    the case clean, so its terms credit nothing and ask nobody: the round's claim names the
+    approved plan, and the resume is refused before a leg of the clean plan runs."""
     since: dict[str, Any] = {}
+    credits = [CREDIT]
 
     def deployed() -> None:
+        credits[0] = Decimal(0)
         monkeypatch.delitem(ar.INVARIANTS, "paid-in-full")
         since.update(residual=firm.world.erp.residual(SLA_CAP.invoice.id), told=len(firm.told))
 
     firm = _firm(deployed)
     crash = Fault(on_name="notify", position=FaultPosition.AFTER_THUNK)
-    run = resolved(backend, firm, manifest(FOUNDING, firm.round), fault=crash)
-    snapshot = run.snapshot
+    snapshot = _settled(backend, firm, crash, lambda: credits[0])
     assert (snapshot.state, failure_kind(snapshot)) == ("failed", "Replanned"), snapshot
     assert firm.world.erp.residual(SLA_CAP.invoice.id) == since["residual"]
     assert len(firm.told) == since["told"], firm.told
-
-
-def _closed_as_unapproved(op: WorkflowOp, state: GateState) -> Verdict:
-    """A policy beside the approval, refusing every claim with the approval's sentence, on the
-    controller's word."""
-    if terms_of(op) is None:
-        return Proceed()
-    return refuse(NOT_APPROVED, policy="books-closed", by=CONTROLLER)
-
-
-@pytest.mark.adversarial
-def test_another_policys_refusal_in_the_approvals_words_is_no_denial(backend):
-    firm, run_id = _firm(), f"r-{uuid4().hex[:8]}"
-    gated = govern(
-        approval(PROPOSER, APPROVERS), _closed_as_unapproved, gate="credit", run_id=run_id
-    )
-    program = resolve(SLA_CAP, critic=True, round=firm.round)
-    backend.register(run_id, lambda _: program(), firm.world.domain(), Fault(), (gated,))
-    snapshot = backend.run_until_result(backend.spawn(run_id, run_id))
-    assert (snapshot.state, failure_kind(snapshot)) == ("failed", "Refused"), snapshot
-    assert _memos(firm) == []
-
-
-@pytest.mark.adversarial
-def test_a_denial_names_its_ruler(backend):
-    firm = _firm()
-    run = resolved(backend, firm, manifest(FOUNDING, firm.round), decision="deny")
-    assert run.result == {"reason": NOT_APPROVED, "ruler": CONTROLLER}
-
-
-@pytest.mark.adversarial
-def test_an_approval_naming_no_effect_is_refused(backend):
-    firm = _firm()
-    waiting = resolved(backend, firm, manifest(FOUNDING, firm.round), rulers=())
-    (park,) = backend.parked(waiting.task_id)
-    answer(backend.engine, park, UNBOUND, by=CONTROLLER)
-    _refused_by_the_approval(backend.run_until_result(waiting.task_id))
-    assert (_memos(firm), firm.told) == ([], [])
 
 
 @pytest.mark.adversarial
@@ -254,8 +239,7 @@ def test_a_continuation_under_another_plan_is_refused_before_its_leg(backend, mo
     """A collection out of attempts leaves the settlement unlanded; continued under a plan whose
     collection asks for another amount, the continuation is refused before it asks again."""
     firm = _firm(remind=lambda: {"ok": False, "reason": "AP is closed today"})
-    run = resolved(backend, firm, manifest(FOUNDING, firm.round))
-    assert Unlanded.model_validate(run.result).leg == REMIND
+    assert Unlanded.model_validate(_settled(backend, firm).result).leg == REMIND
     told = len(firm.told)
     planned = ar.settlement
     monkeypatch.setattr(

@@ -460,7 +460,7 @@ def test_the_deadline_wakes_a_race_whose_branches_are_all_still_running(monkeypa
 
 
 def test_a_clock_crossing_between_two_reads_cannot_disarm_the_deadline(monkeypatch):
-    """The race reads its clock twice per wake, once to rule on the batch and once to decide
+    """The race reads its clock twice per wake, once to judge the batch and once to decide
     whether to keep bounding. An advancing clock that crosses the deadline BETWEEN those two
     reads must not drop the bound while the race has decided nothing, or the next wake waits on
     a completion that may never come. Nothing steps back here and nothing sleeps.
@@ -481,7 +481,7 @@ def test_a_clock_crossing_between_two_reads_cannot_disarm_the_deadline(monkeypat
 
     def reading(self: base.Racing, batch: list[int], *rest: Any) -> bool:
         failing = read(self, batch, *rest)
-        if batch:  # the batch has been ruled on and nothing decided; now the clock crosses
+        if batch:  # the batch has been judged and nothing decided; now the clock crosses
             clock.advance_to(DEADLINE)
         return failing
 

@@ -34,6 +34,7 @@ import itertools
 import json
 import math
 import os
+import shlex
 import sqlite3
 import threading
 import time
@@ -41,7 +42,6 @@ import traceback
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import UTC, datetime
-from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, assert_never
@@ -51,6 +51,8 @@ from uuid import UUID, uuid7
 from pydantic_core import to_jsonable_python
 
 from effective.cost import RecordedFormat, admitted
+from effective.decision import wire_payload
+from effective.digest import by_stored_key, stored_number
 from effective.engines import (
     CLAIM_TIMEOUT_FAILURE,
     CLAIM_TIMEOUT_SECONDS,
@@ -58,10 +60,10 @@ from effective.engines import (
     Failure,
     TaskSnapshot,
     TaskState,
+    clock_in_force,
     drain,
     failure_record,
     read_failure,
-    wall_clock,
 )
 from effective.handlers.base import Attempt, EngineSignal, failing_leaf
 from effective.keys import Key
@@ -79,8 +81,16 @@ from effective.ops import (
     refuse_placed_writer_collision,
     settled_wait,
 )
-from effective.permission import Governance, RootScope, refuse_an_unregistered_ruler
-from effective.ruling import wire_payload
+from effective.permission import (
+    UNPINNED,
+    Governance,
+    Governing,
+    RootScope,
+    Unpinned,
+    declaring,
+    pinned_at_spawn,
+    refuse_an_unregistered_approver,
+)
 from effective.spawning import cancelled_payload, failure_answer
 from effective.sql import bind
 
@@ -266,26 +276,7 @@ def read_json(text: str) -> Any:
     replays alike on either engine: an object's members in jsonb's order, shorter keys first and
     then by their UTF-8 bytes, the last of a repeated key; and a number as `numeric` writes it,
     so one with no fraction digits (`1e+16`, `1.5e+3`) is an integer and a zero has no sign."""
-    return json.loads(text, parse_float=_jsonb_number, object_pairs_hook=_jsonb_object)
-
-
-def _jsonb_number(literal: str) -> int | float:
-    exact = Decimal(literal)
-    match exact.as_tuple().exponent:
-        case int(exponent) if exponent >= 0:
-            return int(exact)
-        case _:
-            return 0.0 if exact.is_zero() else float(literal)
-
-
-def _jsonb_object(members: list[tuple[str, Any]]) -> dict[str, Any]:
-    kept = dict(members)
-    return dict(sorted(kept.items(), key=lambda member: _jsonb_key(member[0])))
-
-
-def _jsonb_key(key: str) -> tuple[int, bytes]:
-    encoded = key.encode()
-    return len(encoded), encoded
+    return json.loads(text, parse_float=stored_number, object_hook=by_stored_key)
 
 
 def _failure_text(error: BaseException) -> str:
@@ -340,10 +331,12 @@ _IDEMPOTENCY_INDEX = """
 -- `spawn("w", …, idempotency_key="1")`; a unique index states the property the id was being
 -- overloaded to imply. SQLite treats NULLs as DISTINCT in a unique index, so keyless spawns are
 -- unconstrained by it — which is the wanted reading: no key, no at-most-once claim. A key names
--- one task whatever its name, which `spawn` reads under the write lock through the second index;
--- the unique one is per name because stores already written carry it.
-CREATE UNIQUE INDEX IF NOT EXISTS tasks_idempotency ON tasks (name, idempotency_key);
-CREATE INDEX IF NOT EXISTS tasks_by_idempotency_key ON tasks (idempotency_key);
+-- one task of its queue whatever its name, which `spawn` reads under the write lock through the
+-- second index; the unique one is per name because stores already written carry it. Both are per
+-- queue, as Absurd's key names one task per queue.
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_idempotency_by_queue
+  ON tasks (queue, name, idempotency_key);
+CREATE INDEX IF NOT EXISTS tasks_by_queue_and_key ON tasks (queue, idempotency_key);
 """
 """Applied only where the column exists — i.e. every store except a pre-uuid7 one, which this
 engine opens READ-ONLY (see `SqliteApp.__init__`). Kept out of `_SCHEMA` because a
@@ -372,7 +365,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   claim_expires_at REAL,
   result TEXT,
   failure TEXT,
-  idempotency_key TEXT
+  idempotency_key TEXT,
+  queue TEXT NOT NULL DEFAULT 'default'
 );
 CREATE TABLE IF NOT EXISTS checkpoints (
   task_id UUID NOT NULL,
@@ -380,7 +374,7 @@ CREATE TABLE IF NOT EXISTS checkpoints (
   state TEXT,
   PRIMARY KEY (task_id, name)
 );
--- Delivery is BROADCAST: keyed by name alone, queue-wide, matching the reference engine's
+-- Delivery is BROADCAST: keyed by name within a queue, matching the reference engine's
 -- `e_{queue}(event_name text primary key, payload jsonb, emitted_at timestamptz)`.
 --
 -- There is no `task_id`: it would name an ADDRESSEE, and a broadcast engine has none. The
@@ -396,9 +390,11 @@ CREATE TABLE IF NOT EXISTS checkpoints (
 -- anything: events are disposable execution state, and the ledger is the canonical bookkeeper
 -- with its own `recorded_at`.
 CREATE TABLE IF NOT EXISTS events (
-  name TEXT NOT NULL PRIMARY KEY,
+  queue TEXT NOT NULL DEFAULT 'default',
+  name TEXT NOT NULL,
   payload TEXT,
-  emitted_at REAL NOT NULL DEFAULT (unixepoch('subsec'))
+  emitted_at REAL NOT NULL DEFAULT (unixepoch('subsec')),
+  PRIMARY KEY (queue, name)
 );
 CREATE TABLE IF NOT EXISTS ledger (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -420,23 +416,165 @@ CREATE TRIGGER IF NOT EXISTS ledger_no_update BEFORE UPDATE ON ledger
   BEGIN SELECT RAISE(ABORT, 'ledger is append-only (UPDATE blocked)'); END;
 CREATE TRIGGER IF NOT EXISTS ledger_no_delete BEFORE DELETE ON ledger
   BEGIN SELECT RAISE(ABORT, 'ledger is append-only (DELETE blocked)'); END;
--- The governance this store holds over every run it admits, and its history: the newest revision
--- is in force, and each task inserted carries the one in force at its insert (`ROOT_PARAM`).
+-- The governance a queue holds over every run it admits, and its history: the newest revision is
+-- in force, and each task inserted carries the one in force at its insert (`ROOT_PARAM`). One
+-- history per queue, as `migrations/0004_root_scope.sql` keeps it on Postgres.
 CREATE TABLE IF NOT EXISTS root_scope (
-  revision INTEGER PRIMARY KEY,
+  queue TEXT NOT NULL DEFAULT 'default',
+  revision INTEGER NOT NULL,
   governance TEXT NOT NULL,
   set_by TEXT NOT NULL,
-  set_at REAL NOT NULL
+  set_at REAL NOT NULL,
+  PRIMARY KEY (queue, revision)
 );
--- Each revision is the next: `INSERT OR REPLACE` of a revision held would otherwise rewrite it.
+-- Each revision is the next of its queue: `INSERT OR REPLACE` of a revision held would otherwise
+-- rewrite it.
 CREATE TRIGGER IF NOT EXISTS root_scope_next_revision BEFORE INSERT ON root_scope
-  WHEN NEW.revision <> (SELECT coalesce(max(revision), 0) + 1 FROM root_scope)
+  WHEN NEW.revision <> (SELECT coalesce(max(revision), 0) + 1 FROM root_scope
+                        WHERE queue = NEW.queue)
   BEGIN SELECT RAISE(ABORT, 'root_scope is append-only (a revision follows the last)'); END;
 CREATE TRIGGER IF NOT EXISTS root_scope_no_update BEFORE UPDATE ON root_scope
   BEGIN SELECT RAISE(ABORT, 'root_scope is append-only (UPDATE blocked)'); END;
 CREATE TRIGGER IF NOT EXISTS root_scope_no_delete BEFORE DELETE ON root_scope
   BEGIN SELECT RAISE(ABORT, 'root_scope is append-only (DELETE blocked)'); END;
 """
+
+_QUEUE_INDEX = """
+-- The claim reads one queue's tasks by state and the time each comes due.
+CREATE INDEX IF NOT EXISTS tasks_by_queue ON tasks (queue, state, available_at);
+"""
+"""Applied after `_add_queues`, since a store written before queues has no column to index."""
+
+_QUEUES_ADDED = """
+ALTER TABLE tasks ADD COLUMN queue TEXT NOT NULL DEFAULT 'default';
+DROP INDEX IF EXISTS tasks_idempotency;
+DROP INDEX IF EXISTS tasks_by_idempotency_key;
+"""
+
+_EVENTS_QUEUED = """
+CREATE TABLE events_queued (
+  queue TEXT NOT NULL DEFAULT 'default',
+  name TEXT NOT NULL,
+  payload TEXT,
+  emitted_at REAL NOT NULL DEFAULT (unixepoch('subsec')),
+  PRIMARY KEY (queue, name)
+);
+INSERT INTO events_queued (name, payload) SELECT name, payload FROM events;
+DROP TABLE events;
+ALTER TABLE events_queued RENAME TO events;
+"""
+
+_ROOTS_QUEUED = """
+DROP TRIGGER IF EXISTS root_scope_next_revision;
+DROP TRIGGER IF EXISTS root_scope_no_update;
+DROP TRIGGER IF EXISTS root_scope_no_delete;
+CREATE TABLE root_scope_queued (
+  queue TEXT NOT NULL DEFAULT 'default',
+  revision INTEGER NOT NULL,
+  governance TEXT NOT NULL,
+  set_by TEXT NOT NULL,
+  set_at REAL NOT NULL,
+  PRIMARY KEY (queue, revision)
+);
+INSERT INTO root_scope_queued (revision, governance, set_by, set_at)
+  SELECT revision, governance, set_by, set_at FROM root_scope;
+DROP TABLE root_scope;
+ALTER TABLE root_scope_queued RENAME TO root_scope;
+"""
+
+
+def has_queues(conn: sqlite3.Connection) -> bool:
+    """Whether the store `conn` opens keeps a queue for each task: every store this engine has
+    opened since queues came, and none written before."""
+    return "queue" in {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
+
+
+def _add_queues(conn: sqlite3.Connection) -> None:
+    """Put every task, event, and revision of the root that a store written before queues holds
+    on the queue `default`, in one transaction, so the store reads as it did.
+
+    An event's emission time is not kept: nothing reads it (the comment on `events`), and a store
+    old enough to lack the column has none to keep. `_SCHEMA` then makes the triggers again, over
+    the queue."""
+    with immediate(conn):
+        # Read again under the write lock: two workers opening one old store both find it without
+        # queues, and the second to take the lock finds the first's work done.
+        if has_queues(conn):
+            return
+        tables = {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        for statement in _statements(_QUEUES_ADDED):
+            conn.execute(statement)
+        if "events" in tables:
+            for statement in _statements(_EVENTS_QUEUED):
+                conn.execute(statement)
+        if "root_scope" in tables:
+            for statement in _statements(_ROOTS_QUEUED):
+                conn.execute(statement)
+
+
+def _statements(script: str) -> list[str]:
+    """The statements of `script`, which holds no `;` but the ones that end them."""
+    return [statement for statement in script.split(";") if statement.strip()]
+
+
+class UnqueuedStore(RuntimeError):
+    """A store written before queues, read where nothing may write it: a reader writes no
+    store, and only an engine adds the queues."""
+
+    def __init__(self, path: str | Path) -> None:
+        super().__init__(str(path))
+        self.path = path
+
+    def __str__(self) -> str:
+        return (
+            f"{str(self.path)!r} was written before stores kept queues; bring it up to them with "
+            f"`effective store init --store {shlex.quote(str(self.path))}`, and it reads as before"
+        )
+
+
+def require_queues(conn: sqlite3.Connection, path: str | Path) -> None:
+    """Refuse to read the store at `path` through `conn` unless it keeps queues."""
+    if not has_queues(conn):
+        raise UnqueuedStore(path)
+
+
+class QueueNameRefused(ValueError):
+    """A queue name Absurd's `validate_queue_name` refuses: empty, or longer than 57 bytes."""
+
+    def __init__(self, queue: str) -> None:
+        super().__init__(queue)
+        self.queue = queue
+
+    def __str__(self) -> str:
+        if not self.queue:
+            return "a queue is named"
+        return f"the queue name {self.queue!r} is longer than 57 bytes"
+
+
+class SpawnedOffItsQueue(ValueError):
+    """A spawn of a task an app registers, on a queue other than the app's, where no worker of
+    the app would claim it; Absurd's SDK refuses the same spawn (`Absurd._prepare_spawn`)."""
+
+    def __init__(self, name: str, registered: str, requested: str) -> None:
+        super().__init__(name, registered, requested)
+        self.name = name
+        self.registered = registered
+        self.requested = requested
+
+    def __str__(self) -> str:
+        return (
+            f"{self.name!r} is registered for queue {self.registered!r} but spawn requested "
+            f"queue {self.requested!r}"
+        )
+
+
+def valid_queue(queue: str) -> str:
+    """`queue`, unless Absurd would refuse it as a queue's name (`QueueNameRefused`)."""
+    if not queue or len(queue.encode()) > 57:
+        raise QueueNameRefused(queue)
+    return queue
 
 
 class IncompatibleStore(RuntimeError):
@@ -478,10 +616,14 @@ def read_sqlite_params(conn: sqlite3.Connection, task_id: UUID) -> dict[str, Any
     return read_json(row[0])
 
 
-def _root_in(conn: sqlite3.Connection) -> RootScope | None:
-    """The newest revision of the root `conn`'s store holds, `None` when it holds none."""
+def _root_in(conn: sqlite3.Connection, queue: str) -> RootScope | None:
+    """The newest revision of the root `queue` holds in `conn`'s store, `None` when it holds
+    none."""
     newest = conn.execute(
-        "SELECT revision, governance FROM root_scope ORDER BY revision DESC LIMIT 1"
+        *bind(
+            t"SELECT revision, governance FROM root_scope WHERE queue = {queue} "
+            t"ORDER BY revision DESC LIMIT 1"
+        )
     ).fetchone()
     if newest is None:
         return None
@@ -490,19 +632,26 @@ def _root_in(conn: sqlite3.Connection) -> RootScope | None:
 
 
 def _deliver(
-    conn: sqlite3.Connection, name: str, payload: Any, now: float, *, registered: bool = False
+    conn: sqlite3.Connection,
+    queue: str,
+    name: str,
+    payload: Any,
+    now: float,
+    *,
+    registered: bool = False,
 ) -> None:
-    """Write an event and wake EVERY task parked on it at `now`: the one place delivery is spelled.
+    """Write an event on `queue` and wake EVERY task of `queue` parked on it at `now`: the one
+    place delivery is spelled.
 
     Shared by the driver (`SqliteApp.emit_event`, an outside-in delivery) and the ctx
     (`SqliteTaskContext.emit_event`, a task emitting from inside its own run), so the
     first-write-wins rule and the wake are one implementation rather than two.
 
-    **Delivery is BROADCAST, keyed by name alone**: the reference engine's model
-    (`e_{queue}(event_name primary key)`, `infra/absurd/absurd.sql`). An addressed key would let a
-    green SQLite test assert an isolation production lacks, one approval settling one task. The
-    protection lives where both engines can express it, the NAME: that is what the generation
-    coordinate on `govern:`/`approve:`/`depth-grant:` is.
+    **Delivery is BROADCAST, keyed by name within the queue**: the reference engine's model
+    (`e_{queue}(event_name primary key)`, `engines/absurd_schema/absurd.sql`). An addressed key
+    would let a green SQLite test assert an isolation production lacks, one approval settling one
+    task. The protection lives where both engines can express it, the NAME: that is what the
+    generation coordinate on `govern:`/`depth-grant:` is.
 
     `UPDATE` with no task predicate: one emit wakes every waiter on the name. First write still
     wins — events are immutable once emitted on both engines — so a second emit on a settled name
@@ -518,11 +667,12 @@ def _deliver(
     payload_json = json.dumps(to_jsonable_python(wire_payload(name, payload)))
     with immediate(conn):
         if registered:
-            refuse_an_unregistered_ruler(_root_in(conn), payload)
+            refuse_an_unregistered_approver(_root_in(conn, queue), payload)
         conn.execute(
             *bind(
-                t"INSERT INTO events (name, payload) VALUES ({name}, {payload_json}) "
-                t"ON CONFLICT(name) DO NOTHING"
+                t"INSERT INTO events (queue, name, payload) "
+                t"VALUES ({queue}, {name}, {payload_json}) "
+                t"ON CONFLICT(queue, name) DO NOTHING"
             )
         )
         # A wake is owed to the waits the clock has not passed. `absurd.emit_event` deletes the
@@ -531,7 +681,7 @@ def _deliver(
         conn.execute(
             *bind(
                 t"UPDATE tasks SET state='ready', available_at={now}, waiting_event=NULL "
-                t"WHERE state='waiting' AND waiting_event={name} "
+                t"WHERE queue={queue} AND state='waiting' AND waiting_event={name} "
                 t"  AND (available_at = 0 OR available_at > {now})"
             )
         )
@@ -625,7 +775,8 @@ class SqliteTaskContext:
     writes into any task but a failed or cancelled one, as Absurd's checkpoint write refuses
     those whoever writes.
 
-    ``clock`` is the app's, so every deadline the ctx compares reads the time its app reads.
+    ``clock`` is the app's, so every deadline the ctx compares reads the time its app reads, and
+    ``queue`` is the one the task was claimed from, whose events it reads and emits.
     """
 
     def __init__(
@@ -636,9 +787,11 @@ class SqliteTaskContext:
         *,
         claimed_as: int | None = None,
         clock: Callable[[], float],
+        queue: str = "default",
     ) -> None:
         self._conn = conn
         self._task_id = task_id
+        self._queue_name = queue
         self.claimed_as = claimed_as
         self._clock = clock
         self._guard: AbstractContextManager[Any] = write_lock or nullcontext()
@@ -882,11 +1035,11 @@ class SqliteTaskContext:
         ``InterfaceError`` and — worse, because it is silent — answers with another branch's
         row. See the class docstring for the measurement."""
         with self._guard:
-            # By NAME alone — the read side of broadcast delivery. This narrowed by `task_id`
-            # until parity, which is why a second task awaiting a name another task had answered
-            # found nothing here and parked forever on the reference engine's semantics.
+            # By NAME within the queue: the read side of broadcast delivery. This narrowed by
+            # `task_id` until parity, which is why a second task awaiting a name another task had
+            # answered found nothing here and parked forever on the reference engine's semantics.
             row = self.conn.execute(
-                *bind(t"SELECT payload FROM events WHERE name={name}")
+                *bind(t"SELECT payload FROM events WHERE queue={self._queue_name} AND name={name}")
             ).fetchone()
         if row is None:
             return False, None
@@ -910,7 +1063,7 @@ class SqliteTaskContext:
     def emit_event(self, name: str | Key, payload: Any, /) -> None:
         """Emit an event from INSIDE a running task — how a spawned child answers its parent.
 
-        Delivery is BROADCAST, keyed by name alone across the queue, the same as the reference
+        Delivery is BROADCAST, keyed by name across the task's queue, the same as the reference
         engine — see `_deliver`, which spells it once for this path and the driver's.
 
         The signature now matches the Absurd ctx's exactly — `(name, payload)` — because there is
@@ -922,7 +1075,9 @@ class SqliteTaskContext:
         Wrapped in the write lock like every other write on this connection, so a child emitting
         while its own gather branches commit stays serialized."""
         with self._guard:
-            _deliver(self.conn, emitted_name(name).stored(), payload, self._clock())
+            _deliver(
+                self.conn, self._queue_name, emitted_name(name).stored(), payload, self._clock()
+            )
 
     def deadline_woke(self) -> str | None:
         """The stored name of the event whose wait's deadline woke this claim, or `None`:
@@ -1095,12 +1250,19 @@ class SqliteApp:
         self,
         path: str = ":memory:",
         *,
+        queue: str = "default",
         require_wal: bool = True,
         default_max_attempts: int = DEFAULT_MAX_ATTEMPTS,
-        clock: Callable[[], float] = wall_clock,
+        clock: Callable[[], float] | None = None,
     ) -> None:
-        """Open (or create) a store whose every decision about time reads `clock`.
+        """Open (or create) a store whose every decision about time reads `clock`, by default the
+        clock in force where it is opened (`engines.clock_in_force`), working its queue `queue`.
         ``require_wal=False`` accepts a rollback journal.
+
+        A queue is Absurd's: a worker claims only its own queue's tasks, an idempotency key and an
+        event name are each one per queue, and each queue keeps its own root. The ledger is the
+        store's. A store written before queues is brought up to them here, in one transaction,
+        with everything it holds on `default` (`_add_queues`).
 
         The flag exists because raising is a NARROWING and a narrowing needs an exit. A new file
         store is put into WAL and, by default, a store that *refuses* WAL is an error rather than
@@ -1115,6 +1277,7 @@ class SqliteApp:
         default, because losing the concurrent-reader property silently is the failure the check
         surfaces.
         """
+        self.queue = valid_queue(queue)
         self.conn = connect(path)
         self.path = path
         # A pre-uuid7 store opens READ-ONLY rather than being refused: a banked bench `task.db` is
@@ -1147,31 +1310,49 @@ class SqliteApp:
                 "`require_wal=False` to accept a rollback journal on this store."
             )
         self.journal_mode: str = self.conn.execute("PRAGMA journal_mode").fetchone()[0]
-        self.conn.executescript(_SCHEMA)
-        if not self.legacy_store:
-            self.conn.executescript(_IDEMPOTENCY_INDEX)
+        try:
+            if not _is_fresh_store(self.conn) and not has_queues(self.conn):
+                _add_queues(self.conn)
+            self.conn.executescript(_SCHEMA)
+            self.conn.executescript(_QUEUE_INDEX)
+            if not self.legacy_store:
+                self.conn.executescript(_IDEMPOTENCY_INDEX)
+        except BaseException:
+            self.conn.close()
+            raise
         self.write_lock = threading.Lock()
         self.default_max_attempts = default_max_attempts
-        self.clock = clock
+        self.clock = clock_in_force() if clock is None else clock
         self._tasks: dict[str, TaskFn] = {}
         self._max_attempts: dict[str, int] = {}
+        self._governing: dict[str, Governing | Unpinned] = {}
 
     def context(self, task_id: UUID, *, claimed_as: int | None = None) -> SqliteTaskContext:
         """A context over `task_id` on this store, reading this app's clock under its lock."""
         return SqliteTaskContext(
-            self.conn, task_id, self.write_lock, claimed_as=claimed_as, clock=self.clock
+            self.conn,
+            task_id,
+            self.write_lock,
+            claimed_as=claimed_as,
+            clock=self.clock,
+            queue=self.queue,
         )
 
     def register_task(
-        self, name: str, *, default_max_attempts: int | None = None
+        self,
+        name: str,
+        *,
+        default_max_attempts: int | None = None,
+        governance: Governing | Unpinned = UNPINNED,
     ) -> Callable[[TaskFn], TaskFn]:
         """Register the body of the task `name`; its spawns default to `default_max_attempts`,
-        else to the engine's."""
+        else to the engine's, and are pinned to `governance` when it declares one."""
 
         def deco(fn: TaskFn) -> TaskFn:
-            self._tasks[name] = fn
+            self._tasks[name] = declaring(governance, fn)
             if default_max_attempts is not None:
                 self._max_attempts[name] = default_max_attempts
+            self._governing[name] = governance
             return fn
 
         return deco
@@ -1183,13 +1364,19 @@ class SqliteApp:
         max_attempts: int | None = None,
         *,
         idempotency_key: str | None = None,
+        queue: str | None = None,
     ) -> UUID:
-        """Enqueue a task. With an `idempotency_key`, enqueue it AT MOST ONCE.
+        """Enqueue a task on `queue`, this app's by default. With an `idempotency_key`, enqueue
+        it AT MOST ONCE on that queue.
+
+        A task this app registers runs on this app's queue, so a spawn of it on another queue is
+        refused with `SpawnedOffItsQueue`, as Absurd's SDK refuses one: no worker of this app
+        would claim it there.
 
         `max_attempts` is how many executions the task may have; `None` takes the registration's
         default, then the engine's.
 
-        The key names one task in the store, whatever its name, as Absurd's names one per queue:
+        The key names one task in the queue, whatever its name, as Absurd's names one per queue:
         a spawn under a key already spawned returns that task, so a caller that spawns the same
         child twice gets the same task id and one task. A store written while the key was scoped
         by name can hold one task per name under a key; a spawn there returns the task of its own
@@ -1215,6 +1402,9 @@ class SqliteApp:
                 "but it cannot be spawned into: the two shapes cannot be migrated between (see "
                 "`_is_pre_uuid7_store`). Spawn into a fresh file."
             )
+        queued = self.queue if queue is None else valid_queue(queue)
+        if queued != self.queue and name in self._tasks:
+            raise SpawnedOffItsQueue(name, self.queue, queued)
         task_id = uuid7()
         limit = (
             self._max_attempts.get(name, self.default_max_attempts)
@@ -1235,51 +1425,59 @@ class SqliteApp:
             if idempotency_key is not None and (
                 existing := self.conn.execute(
                     *bind(
-                        t"SELECT task_id FROM tasks WHERE idempotency_key={idempotency_key} "
+                        t"SELECT task_id FROM tasks "
+                        t"WHERE queue={queued} AND idempotency_key={idempotency_key} "
                         t"ORDER BY name = {name} DESC, task_id LIMIT 1"
                     )
                 ).fetchone()
             ):
                 return existing[0]
+            # Pinned once no task holds the key, so a retry resolves nothing.
+            params = pinned_at_spawn(params, self._governing.get(name, UNPINNED))
             # The root in force, read in the insert's transaction, so no revision lands between
             # them, from this app or another on the file.
-            params_json = json.dumps(to_jsonable_python(admitted(params, root=self._root())))
+            params_json = json.dumps(to_jsonable_python(admitted(params, root=self._root(queued))))
             inserted = self.conn.execute(
                 *bind(
                     t"INSERT INTO tasks "
                     t"(task_id, name, params, state, attempt, max_attempts, available_at, "
-                    t"idempotency_key) "
+                    t"idempotency_key, queue) "
                     t"VALUES ({task_id}, {name}, {params_json}, 'ready', 1, {limit}, "
-                    t"{spawned_at}, {idempotency_key}) "
+                    t"{spawned_at}, {idempotency_key}, {queued}) "
                     t"RETURNING task_id"
                 )
             ).fetchone()
         return inserted[0]
 
     def set_root(self, governance: Governance, *, by: str) -> RootScope:
-        """Put `governance` in force over every run this store admits from now on, as the next
-        revision of its root, set by `by`. A run already inserted keeps the root it carries."""
+        """Put `governance` in force over every run this app's queue admits from now on, as the
+        next revision of its root, set by `by`. A run already inserted keeps the root it
+        carries."""
         with self.write_lock, immediate(self.conn):
             (revision,) = self.conn.execute(
-                "SELECT coalesce(max(revision), 0) + 1 FROM root_scope"
+                *bind(
+                    t"SELECT coalesce(max(revision), 0) + 1 FROM root_scope "
+                    t"WHERE queue = {self.queue}"
+                )
             ).fetchone()
             root = RootScope(revision=revision, governance=governance)
             stored = governance.model_dump_json()
             self.conn.execute(
                 *bind(
-                    t"INSERT INTO root_scope (revision, governance, set_by, set_at) "
-                    t"VALUES ({revision}, {stored}, {by}, {self.clock()})"
+                    t"INSERT INTO root_scope (queue, revision, governance, set_by, set_at) "
+                    t"VALUES ({self.queue}, {revision}, {stored}, {by}, {self.clock()})"
                 )
             )
         return root
 
     def root(self) -> RootScope | None:
-        """The root in force over the runs this store admits, `None` when it holds none."""
+        """The root in force over the runs this app's queue admits, `None` when it holds
+        none."""
         with self.write_lock:
             return self._root()
 
-    def _root(self) -> RootScope | None:
-        return _root_in(self.conn)
+    def _root(self, queue: str | None = None) -> RootScope | None:
+        return _root_in(self.conn, self.queue if queue is None else queue)
 
     def emit_event(self, name: str | Key, payload: Any) -> None:
         """Deliver an event and wake EVERY task parked on it (the resume side of await).
@@ -1298,11 +1496,16 @@ class SqliteApp:
         gather runs), and `_deliver` is two statements (the insert and the wake) that a reader
         must not see half of.
 
-        A ruling by someone the root in force does not register is `Unregistered`, read in the
+        A decision by someone the root in force does not register is `Unregistered`, read in the
         transaction that would write it."""
         with self.write_lock:
             _deliver(
-                self.conn, emitted_name(name).stored(), payload, self.clock(), registered=True
+                self.conn,
+                self.queue,
+                emitted_name(name).stored(),
+                payload,
+                self.clock(),
+                registered=True,
             )
 
     def cancel(self, task_id: UUID) -> None:
@@ -1316,12 +1519,15 @@ class SqliteApp:
             self.conn.execute(
                 *bind(
                     t"UPDATE tasks SET state='cancelled', claimed_by=NULL, waiting_event=NULL "
-                    t"WHERE task_id={task_id} "
+                    t"WHERE task_id={task_id} AND queue={self.queue} "
                     t"AND state NOT IN ('completed', 'failed', 'cancelled')"
                 )
             )
             match self.conn.execute(
-                *bind(t"SELECT state, params FROM tasks WHERE task_id={task_id}")
+                *bind(
+                    t"SELECT state, params FROM tasks "
+                    t"WHERE task_id={task_id} AND queue={self.queue}"
+                )
             ).fetchone():
                 case None:
                     raise LookupError(f"no task {task_id}")
@@ -1329,7 +1535,11 @@ class SqliteApp:
                     params := read_json(params_json)
                 ):
                     _deliver(
-                        self.conn, params[DONE_EVENT_PARAM], cancelled_payload(), self.clock()
+                        self.conn,
+                        self.queue,
+                        params[DONE_EVENT_PARAM],
+                        cancelled_payload(),
+                        self.clock(),
                     )
                 case _:
                     pass
@@ -1352,7 +1562,7 @@ class SqliteApp:
             *bind(
                 t"UPDATE tasks SET state='failed', claimed_by=NULL, "
                 t"failure={_CLAIM_TIMEOUT} "
-                t"WHERE state='running' AND claim_expires_at IS NOT NULL "
+                t"WHERE queue={self.queue} AND state='running' AND claim_expires_at IS NOT NULL "
                 t"  AND claim_expires_at <= {now} AND attempt >= max_attempts"
             )
         )
@@ -1378,7 +1588,8 @@ class SqliteApp:
         row = self.conn.execute(
             *bind(
                 t"SELECT task_id FROM tasks "
-                t"WHERE name IN (SELECT value FROM json_each({names_json})) "
+                t"WHERE queue={self.queue} "
+                t"  AND name IN (SELECT value FROM json_each({names_json})) "
                 t"  AND ((state IN ('ready', 'sleeping') AND available_at <= {now}) "
                 t"   OR (state = 'waiting' AND available_at > 0 AND available_at <= {now}) "
                 t"   OR (state = 'running' AND claim_expires_at IS NOT NULL "
@@ -1443,6 +1654,7 @@ class SqliteApp:
             if latest is not None and DONE_EVENT_PARAM in params:
                 _deliver(
                     self.conn,
+                    self.queue,
                     params[DONE_EVENT_PARAM],
                     failure_answer(leaf, raised),
                     self.clock(),
@@ -1481,13 +1693,14 @@ class SqliteApp:
                     self.conn.execute(
                         *bind(
                             t"UPDATE tasks SET "
-                            t"state=CASE WHEN EXISTS (SELECT 1 FROM events WHERE name={event}) "
+                            t"state=CASE WHEN EXISTS (SELECT 1 FROM events "
+                            t"WHERE queue={self.queue} AND name={event}) "
                             t"THEN 'ready' ELSE 'waiting' END, "
                             t"waiting_event=CASE WHEN EXISTS "
-                            t"(SELECT 1 FROM events WHERE name={event}) "
+                            t"(SELECT 1 FROM events WHERE queue={self.queue} AND name={event}) "
                             t"THEN NULL ELSE {event} END, "
                             t"available_at=CASE WHEN EXISTS "
-                            t"(SELECT 1 FROM events WHERE name={event}) "
+                            t"(SELECT 1 FROM events WHERE queue={self.queue} AND name={event}) "
                             t"THEN {woken} ELSE {deadline} END, "
                             t"claimed_by=NULL WHERE task_id={task_id} "
                             t"AND attempt={attempt} AND state='running'"
@@ -1544,7 +1757,10 @@ class SqliteApp:
     def fetch_task_result(self, task_id: UUID) -> TaskSnapshot | None:
         with self.write_lock:
             row = self.conn.execute(
-                *bind(t"SELECT state, result, failure FROM tasks WHERE task_id={task_id}")
+                *bind(
+                    t"SELECT state, result, failure FROM tasks "
+                    t"WHERE task_id={task_id} AND queue={self.queue}"
+                )
             ).fetchone()
         if row is None:
             return None
@@ -1562,7 +1778,7 @@ class SqliteApp:
         from effective.parked import read_sqlite_parked_conn
 
         with self.write_lock:
-            return read_sqlite_parked_conn(self.conn, clock=self.clock)
+            return read_sqlite_parked_conn(self.conn, clock=self.clock, queue=self.queue)
 
     def close(self) -> None:
         self.conn.close()

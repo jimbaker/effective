@@ -23,14 +23,17 @@ import json
 import math
 import sys
 import time
+import uuid
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from hashlib import blake2b
 from pathlib import Path
+from secrets import token_bytes
 from string.templatelib import Interpolation, Template
 from typing import Any, Literal, TextIO, assert_never
 
-from pydantic_core import to_jsonable_python
+from pydantic_core import to_json, to_jsonable_python
 
 from effective.cost import Billed, Usage
 from effective.domain import AskLLM, AsksModel, CallTool, DomainOp, Judge
@@ -137,8 +140,7 @@ def caller(depth: int = 1) -> Code:
 
 
 def _hex_id(seed: str, size: int) -> str:
-    """A deterministic hex id from ``seed`` — same inputs on replay re-emit the same id
-    (idempotent overwrite, not a duplicate), so no randomness is needed in the core."""
+    """A fixed-width hexadecimal digest of ``seed``."""
     return blake2b(seed.encode(), digest_size=size).hexdigest()
 
 
@@ -246,10 +248,11 @@ def _capped_field(value: Any) -> Any:
 
 @dataclass
 class Span:
-    """A neutral telemetry span. Its ids are deterministic: one trace per run, and a span id from
-    the run, the placed key and the attempt, so two calls in one process never share one and a
-    replay re-emits the same. An op executed again after a crash counts its attempts afresh, so
-    it reuses the first execution's id."""
+    """A neutral telemetry span. Its ids are functions of its fields: one trace per run, and a
+    span id from the run, the placed key, the execution, and the attempt. Two calls in one
+    execution never share an id, and a span sent again keeps its id, so a reader counts a
+    repeated delivery once. An op a second worker executes again after a crash spans under that
+    worker's execution, so the reader counts both calls."""
 
     name: str
     kind: Kind
@@ -270,17 +273,23 @@ class Span:
     tool_name: str | None = None
     # The PLACED key of the op this span observes — scope frames, own key and occurrence
     # together (`layers.current_placement`): the join column to the tape. It is unique per
-    # occurrence and stable across a resume, so with `attempt` it identifies the span; one op
-    # can span several times, once per retry attempt. `None` is a real answer: replay
-    # publishes no placement, and a layer under unit test has no walk above it, so a
+    # occurrence and stable across a resume, so with `execution` and `attempt` it identifies the
+    # span; one op can span several times, once per retry attempt. `None` is a real answer:
+    # replay publishes no placement, and a layer under unit test has no walk above it, so a
     # keyless span falls back to its name and turn.
     key: Key | None = None
     attempt: int = 0  # which span of this key (or of this name and turn) this is, from 0
+    # The `traced` layer that emitted the span, one per interpreter a worker builds: what tells a
+    # call a second worker made again apart from the first worker's, since each counts its
+    # attempts from 0.
+    execution: str = ""
 
     @property
     def span_id(self) -> str:
         where = self.key.stored() if self.key is not None else f"{self.name}/{self.iteration}"
-        return _hex_id(f"{self.session_id}/{where}/{self.attempt}", 8)  # 16 hex
+        # A JSON array keeps each field's bounds, so no two spans' fields join to one seed.
+        seed = to_json((self.session_id, where, self.execution, self.attempt)).decode()
+        return _hex_id(seed, 8)  # 16 hex
 
     @property
     def trace_id(self) -> str:
@@ -298,6 +307,111 @@ def multi(*sinks: Sink) -> Sink:
     def emit(span: Span) -> None:
         for sink in sinks:
             sink(span)
+
+    return emit
+
+
+_MEASURED = (
+    "gen_ai.usage.input_tokens",
+    "gen_ai.usage.output_tokens",
+    "gen_ai.usage.cache_read.input_tokens",
+    "gen_ai.usage.cache_write.input_tokens",
+    "effective.cost.usd",
+    "effective.cache_hit_ratio",
+    "effective.latency_s",
+    "effective.reused",
+    "effective.reused.cost",
+    "effective.reused.prompt_tokens",
+    "effective.reused.completion_tokens",
+)
+"""The usage attributes a measurement reads: `Usage.as_attributes()`'s, and a reused answer's."""
+_TYPED = frozenset((*_MEASURED, "effective.iteration"))
+"""The attributes a span's writer gives as a number or a boolean."""
+
+
+def measured_only(sink: Sink, *, key: bytes | None = None) -> Sink:
+    """`sink`, sent each span without its content, which can be a customer's data.
+
+    A span keeps what a measurement reads and what the program, not the data, names: its kind,
+    placed key, run, turn, execution, and attempt; its status, severity, duration, and parent;
+    the tool or agent it ran and the source line it ran at; the type of an error; and the usage
+    attributes `_MEASURED` names, numbers and booleans only. Its messages, fields, and error text
+    are dropped, and its name is rebuilt (`_program_name`), since an event's name is its rendered
+    message. An operation's name is rebuilt as it was built (`tool.read.0`, `LM.0`), so its span
+    id is unchanged.
+
+    Any other span is named by a digest keyed with a secret, `key` or one this wrapper draws
+    once, so its deliveries share one id while no reader can test a guessed message against it.
+    Two keys name one event apart, so every store a span goes to is fed under one key."""
+    key = token_bytes(32) if key is None else key
+
+    def emit(span: Span) -> None:
+        usage = {
+            name: value
+            for name, value in span.usage_attributes.items()
+            if name in _MEASURED and isinstance(value, int | float | bool)
+        }
+        sink(
+            Span(
+                name=_program_name(span, key),
+                kind=span.kind,
+                session_id=span.session_id,
+                iteration=span.iteration,
+                duration_ns=span.duration_ns,
+                parent_span_id=span.parent_span_id,
+                usage_attributes=usage,
+                status=span.status,
+                severity=span.severity,
+                code=span.code,
+                error_type=span.error_type,
+                agent_name=span.agent_name,
+                tool_name=span.tool_name,
+                key=span.key,
+                attempt=span.attempt,
+                execution=span.execution,
+            )
+        )
+
+    return emit
+
+
+def _program_name(span: Span, key: bytes) -> str:
+    """A span's name without content: an operation's name from its kind, tool, and turn, and any
+    other span's, an event's rendered message among them, as a digest of it keyed by `key`, which
+    keeps two events apart in their span ids and shows neither's text."""
+    match span.kind:
+        case "TOOL" | "LLM":
+            return _op_name(span.kind, span.tool_name, span.iteration)
+        case _:
+            return blake2b(span.name.encode(), key=key, digest_size=8).hexdigest()
+
+
+def _op_name(kind: Literal["TOOL", "LLM"], tool: str | None, iteration: int) -> str:
+    """An operation's span name: a tool call's tool and turn, or a model call's turn."""
+    match kind:
+        case "TOOL":
+            return f"tool.{tool}.{iteration}"
+        case "LLM":
+            return f"LM.{iteration}"
+
+
+def isolated(sink: Sink, *, stderr: TextIO | None = None) -> Sink:
+    """`sink`, a span it fails to send logged to `stderr` (`log_sink`) as a warning naming the
+    span and the error's type, and dropped, in place of raised. A warning that cannot be written
+    is dropped too: the call the span describes has been made, and its result stands."""
+
+    def emit(span: Span) -> None:
+        try:
+            sink(span)
+        except Exception as failed:
+            lost_span, error = span.span_id, type(failed).__name__
+            with suppress(Exception):
+                event(
+                    t"span {lost_span} lost: {error}",
+                    sink=log_sink(stderr),
+                    session_id=span.session_id,
+                    level="warning",
+                )
 
     return emit
 
@@ -423,6 +537,19 @@ def _any_value(value: Any) -> dict[str, Any]:
             return {"stringValue": _wire_text(str(value))}
 
 
+def label_value(key: str, label: str) -> dict[str, Any]:
+    """An attribute a store kept as text, as Cloud Trace's labels keep every one, as the OTLP value
+    the writer gave it: a number or a boolean, read from its JSON spelling, for an attribute the
+    writer types (the measured usage attributes and `effective.iteration`), and text for any
+    other, each encoded as `_any_value` encodes the writer's."""
+    if key in _TYPED:
+        with suppress(ValueError):
+            match json.loads(label):
+                case bool() | int() | float() as typed:
+                    return _any_value(typed)
+    return _any_value(label)
+
+
 def _key_values(attrs: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Attributes as an OTLP `KeyValue` list. A `None` is absent rather than encoded."""
     return [
@@ -520,6 +647,19 @@ def _last_byte(path: Path) -> bytes:
 
 class NotASpanFile(ValueError):
     """A file whose lines are spans in some other format than OTLP, such as an older sidecar."""
+
+
+class UnreadSpanLine(NotASpanFile):
+    """A line of a span file that holds `resourceSpans` but does not read: it does not decode as
+    OTLP, or a measurement in it (its key, cost, or time) has the wrong type."""
+
+    def __init__(self, source: str, error: Exception) -> None:
+        super().__init__(source, error)
+        self.source = source
+        self.error = error
+
+    def __str__(self) -> str:
+        return f"{self.source} holds a span that does not read: {self.error!r}"
 
 
 def decode_otlp_line(line: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
@@ -871,18 +1011,27 @@ type Measurements = dict[str, tuple[float | None, int]]
 """`{placed key: (cost_usd_or_None, duration_ns)}` — the left side of the tape's outer join."""
 
 
-def _fold_measurements(rows: Iterable[tuple[str, float | None, int]]) -> Measurements:
-    """Sum per key, keeping `None` distinct from `0.0`.
+type Observation = tuple[tuple[str, str] | None, str, float | None, int]
+"""One span as the fold reads it: its identity (the run and the span id, or `None` for a row that
+carries no span id), its placed key, its cost or `None`, and its duration in nanoseconds."""
 
-    Both halves are load-bearing. **Summing** is right because one op can yield several spans —
-    each retry attempt spans separately — so a node's figure is what that POSITION cost, retries
-    included. **`None` surviving** is right because a TOOL span carries no `effective.cost.usd` at
-    all, and a `0.0` there would read as "this node was free", which is exactly the lie
-    `Node.cost` stopped telling when it stopped being a `float`. `effective.graph.view.regroup`
-    takes the same care at the fold; this is the same arithmetic one level down."""
+
+def _fold_measurements(rows: Iterable[Observation]) -> Measurements:
+    """Sum cost and duration by placed key. Repeated deliveries with the same run and span id
+    contribute once, since an exporter that retries sends a span again and two stores of one
+    run's spans (a worker's batch and an export of its trace) overlap; distinct attempts, each a
+    span id of its own (`Span.span_id`), contribute separately. Rows without a span id contribute
+    individually. Cost stays `None` when no contributing span reports one: a tool span carries no
+    cost, and `0.0` would say the step was free. `effective.graph.view.regroup` keeps `None` the
+    same way."""
     cost: dict[str, float] = {}
     duration: dict[str, int] = {}
-    for key, usd, ns in rows:
+    seen: set[tuple[str, str]] = set()
+    for identity, key, usd, ns in rows:
+        if identity is not None:
+            if identity in seen:
+                continue
+            seen.add(identity)
         duration[key] = duration.get(key, 0) + ns
         if usd is not None:
             cost[key] = cost.get(key, 0.0) + usd
@@ -896,7 +1045,12 @@ def measurements(spans: Iterable[Span]) -> Measurements:
     placement and a layer under unit test has no walk above it, so `None` means
     "this observation has no address", which is a left-outer miss rather than an orphan."""
     return _fold_measurements(
-        (span.key.stored(), _span_cost(span.usage_attributes), span.duration_ns)
+        (
+            (span.session_id, span.span_id),
+            span.key.stored(),
+            _span_cost(span.usage_attributes),
+            span.duration_ns,
+        )
         for span in spans
         if span.key is not None
     )
@@ -923,9 +1077,44 @@ def sidecar_measurements(path: str | Path, *, session_id: str | None = None) -> 
 
     `session_id` names the run to fold. Omitted, a single-run file still reads — the ordinary case
     stays ergonomic, and a multi-run file raises `MixedSessions` rather than answering."""
-    return _fold_measurements(
-        (key, cost, ns) for key, cost, ns, _ in _scoped_rows(Path(path), session_id)
-    )
+    return span_measurements(Path(path).read_text(), session_id=session_id, source=str(path))
+
+
+class SpansUnread(OSError):
+    """A run's spans that a span source could not read, with why in the words the source may
+    disclose: a file a person named on their own machine is quoted, and a deployment's source,
+    read for a page served to others, names only the type of its failure. `partial` holds the
+    spans the source did read, from a place that could be read when another could not, as the
+    text of one span file; it is empty when the source read nothing."""
+
+    def __init__(self, why: str, partial: str = "") -> None:
+        super().__init__(why)
+        self.why, self.partial = why, partial
+
+    def __str__(self) -> str:
+        return self.why
+
+
+@dataclass(frozen=True)
+class SpanSource:
+    """Where a surface reads the spans of a run: `read` gives the text of a span file holding a
+    task's spans, by its task id, and raises `SpansUnread` when it cannot; `where` names the
+    source in a diagnostic. `quotes` says whether a diagnostic may quote spans that are no span
+    file: a file a person named on their own machine may be quoted, and a deployment's spans,
+    read for a page served to others, are named by the type of their failure alone, since a span
+    can hold a path or a customer's data."""
+
+    where: str
+    read: Callable[[str], str]
+    quotes: bool = True
+
+
+def span_measurements(
+    text: str, *, session_id: str | None = None, source: str = "the span file"
+) -> Measurements:
+    """`sidecar_measurements` over a span file's text, as a surface that opens files on its
+    caller's authority reads it; `source` names the file in a refusal."""
+    return _fold_measurements(_scoped_rows(text, source, session_id))
 
 
 def sidecar_spans(path: str | Path, *, session_id: str | None = None) -> list[dict[str, Any]]:
@@ -934,9 +1123,10 @@ def sidecar_spans(path: str | Path, *, session_id: str | None = None) -> list[di
     `session_id` names the run. Omitted, a single-run file reads and a multi-run file raises
     `MixedSessions`, as `sidecar_measurements` does: rows from two runs share placed keys, and a
     projection that counted them together would report a run that never happened."""
-    rows = list(_span_rows(Path(path)))
+    text = Path(path).read_text()
+    rows = list(_span_rows(text, str(path)))
     if session_id is None:
-        if len(sessions := _sessions_in(Path(path))) > 1:
+        if len(sessions := _sessions_in(text, str(path))) > 1:
             raise MixedSessions(
                 f"{path} holds {len(sessions)} runs ({', '.join(sorted(sessions))}); "
                 "pass `session_id=` to name the one you want"
@@ -945,14 +1135,31 @@ def sidecar_spans(path: str | Path, *, session_id: str | None = None) -> list[di
     return [row for row in rows if _session_of(row) == session_id]
 
 
-def _span_rows(path: Path) -> Iterator[dict[str, Any]]:
-    """Every span in a span file, decoded, skipping anything unreadable.
+def _span_rows(text: str, source: str) -> Iterator[dict[str, Any]]:
+    """Every span in a span file, decoded, with malformed JSON lines skipped and undecodable OTLP
+    lines refused (`UnreadSpanLine`).
 
     **A truncated final line is skipped, not raised on.** An append-only log written by a process
     this repo deliberately kills at every op ends mid-line as an ordinary outcome, and a dashboard
     that 500s because a worker was interrupted mid-write is reporting the wrong problem — the rows
-    already written are still true."""
-    for line in path.read_text().splitlines():
+    already written are still true.
+
+    **A span delivered twice is read once**, by its run and span id, so every reader of the file
+    (measurements, transcripts, a report's tally) counts one call once; a row with no span id is
+    read as it stands."""
+    seen: set[tuple[str | None, str]] = set()
+    for row in _rows_in(text, source):
+        if span_id := row.get("spanId"):
+            identity = (_session_of(row), str(span_id))
+            if identity in seen:
+                continue
+            seen.add(identity)
+        yield row
+
+
+def _rows_in(text: str, source: str) -> Iterator[dict[str, Any]]:
+    """Every span in the text of the span file `source` names, decoded, as written."""
+    for line in text.splitlines():
         if not line.strip():
             continue
         try:
@@ -961,10 +1168,19 @@ def _span_rows(path: Path) -> Iterator[dict[str, Any]]:
             continue  # a partially-written trailing line; the rows before it stand
         match row:
             case {"resourceSpans": _}:
-                yield from decode_otlp_line(row)
+                try:
+                    yield from decode_otlp_line(row)
+                except (
+                    TypeError,
+                    AttributeError,
+                    KeyError,
+                    ValueError,
+                    OverflowError,
+                ) as unreadable:
+                    raise UnreadSpanLine(source, unreadable) from unreadable
             case {"spanId": _} | {"traceId": _}:
                 raise NotASpanFile(
-                    f"{path} holds spans in a format older than OTLP; re-run to write it again"
+                    f"{source} holds spans in a format older than OTLP; re-run to write it again"
                 )
             case _:
                 pass
@@ -999,20 +1215,20 @@ def _sent_messages(attributes: Mapping[str, Any]) -> list[dict[str, str]]:
     ]
 
 
-def _sessions_in(path: Path) -> set[str]:
+def _sessions_in(text: str, source: str) -> set[str]:
     """Every run a span file holds, by `gen_ai.conversation.id`."""
-    return {session for row in _span_rows(path) if (session := _session_of(row)) is not None}
+    return {
+        session for row in _span_rows(text, source) if (session := _session_of(row)) is not None
+    }
 
 
-def _scoped_rows(
-    path: Path, session_id: str | None
-) -> Iterator[tuple[str, float | None, int, str]]:
+def _scoped_rows(text: str, source: str, session_id: str | None) -> Iterator[Observation]:
     """Addressed span rows for ONE run, or a refusal naming the runs it found."""
-    rows = list(_span_rows(path))
-    sessions = _sessions_in(path)
+    rows = list(_span_rows(text, source))
+    sessions = _sessions_in(text, source)
     if session_id is None and len(sessions) > 1:
         raise MixedSessions(
-            f"{path} holds {len(sessions)} runs ({', '.join(sorted(sessions))}) and checkpoint "
+            f"{source} holds {len(sessions)} runs ({', '.join(sorted(sessions))}) and checkpoint "
             f"keys are not task-scoped, so folding them together would sum different runs onto "
             f"one node — pass `session_id=` to name the one you want"
         )
@@ -1024,7 +1240,14 @@ def _scoped_rows(
         key = attributes.get("effective.key")
         if key is None:  # emitted before the span carried an address, or by a keyless minter
             continue
-        yield key, _span_cost(attributes), _row_duration_ns(row), session
+        span_id = row.get("spanId")
+        identity = (session, str(span_id)) if span_id else None
+        try:
+            if not isinstance(key, str):
+                raise TypeError("effective.key is not text", key)
+            yield identity, key, _span_cost(attributes), _row_duration_ns(row)
+        except (TypeError, ValueError, OverflowError) as unreadable:
+            raise UnreadSpanLine(source, unreadable) from unreadable
 
 
 def sidecar_transcripts(
@@ -1045,14 +1268,15 @@ def sidecar_transcripts(
 
     """
     found: dict[str, list[dict[str, str]]] = {}
-    sessions = _sessions_in(Path(path))
+    text = Path(path).read_text()
+    sessions = _sessions_in(text, str(path))
     if session_id is None and len(sessions) > 1:
         raise MixedSessions(
             f"{path} holds {len(sessions)} runs ({', '.join(sorted(sessions))}); another run's "
             f"transcript at the same key would be compared against this run's replay — pass "
             f"`session_id=` to name the one you want"
         )
-    for row in _span_rows(Path(path)):
+    for row in _span_rows(text, str(path)):
         attributes = row.get("attributes", {})
         if session_id is not None and _session_of(row) != session_id:
             continue
@@ -1135,7 +1359,7 @@ def _op_span(
             )
         case CallTool(name=tool, args=args):
             return Span(
-                name=f"tool.{tool}.{iteration}",
+                name=_op_name("TOOL", tool, iteration),
                 kind="TOOL",
                 tool_name=tool,
                 input_messages=[{"role": "user", "content": _as_text(args)}],
@@ -1162,7 +1386,7 @@ def _model_span(
     as_attrs = getattr(usage, "as_attributes", None)
     output = [] if failed else [{"role": "assistant", "content": _as_text(_jsonable(result))}]
     return Span(
-        name=f"LM.{common['iteration']}",
+        name=_op_name("LLM", None, common["iteration"]),
         kind="LLM",
         input_messages=asked,
         output_messages=output,
@@ -1219,6 +1443,7 @@ def traced(
     session_id: str = "",
     agent_name: str | None = None,
     clock: Callable[[], float] = time.perf_counter,
+    execution: str | None = None,
 ) -> DomainLayer[Any]:
     """The telemetry concern as a `@domain_layer` — the sibling of `cost.metered`.
 
@@ -1239,15 +1464,18 @@ def traced(
     INNER), `traced` is re-entered per attempt, so it spans **each attempt**: a failed one as
     an ERROR span, the succeeding one as OK, and each span's duration times *its own*
     attempt. Each attempt's span carries its own `attempt` and so its own span id, which is what a
-    backend that keys on span ids needs to keep every attempt."""
+    backend that keys on span ids needs to keep every attempt. `execution` names this layer in
+    each span's id, a fresh one when omitted, so a worker that resumes a run spans under ids the
+    first worker's never had; a test passes one to fix the ids."""
     turn = [0]
     spanned: dict[str, int] = {}
+    executing = uuid.uuid4().hex if execution is None else execution
 
     def emit(span: Span) -> None:
         where = span.key.stored() if span.key is not None else f"{span.name}/{span.iteration}"
         attempt = spanned.get(where, 0)
         spanned[where] = attempt + 1
-        sink(replace(span, attempt=attempt))
+        sink(replace(span, attempt=attempt, execution=executing))
 
     @domain_layer
     def run(op: DomainOp[Any]) -> Generator[DomainOp[Any], Any, Any]:

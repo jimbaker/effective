@@ -152,13 +152,13 @@ def test_a_respawn_in_a_gather_branch_is_still_refused_on_replay():
         RecordingHandler({}).run(wf)
     inner = recorded.value.exceptions[0]
     assert isinstance(inner, CompositionRefused)
-    assert "gather branch" in str(inner)
+    assert "inside the branch" in str(inner)
 
     with pytest.raises((CompositionRefused, BaseExceptionGroup)) as replayed:
         ReplayHandler([]).run(wf)
     (leaf,) = leaves(replayed.value)
     assert isinstance(leaf, CompositionRefused)
-    assert "gather branch" in str(leaf)
+    assert "inside the branch" in str(leaf)
 
 
 def test_the_table_refuses_an_op_it_has_no_arm_for():

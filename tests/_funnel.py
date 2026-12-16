@@ -128,7 +128,7 @@ SUBMISSIONS = (
 @dataclass(frozen=True)
 class Scored:
     """One lane's joined row: the talk, its routed tier, the skeptic's verdict,
-    and — for a material flag — the in-lane reviewer ruling that resolved it."""
+    and — for a material flag — the in-lane reviewer decision that resolved it."""
 
     talk: str
     tier: str
@@ -247,7 +247,7 @@ def triage(run_id: str) -> Effect[Triage]:
     # one disclosure, above the fan-out: activation is value-independent
     rows = yield from hoisted(("rubric",), lambda pins: _fanout(batch, pins, run_id))
     # the escalation happened inside the lanes: a material flag parked the run mid-fan-out
-    # and a reviewer ruling resumed it — collect what the join carried out
+    # and a reviewer decision resumed it — collect what the join carried out
     flagged = tuple(r.talk for r in rows if r.audit.startswith("flag"))
     review = next((r.review for r in rows if r.review), "")
     tiers = {_ident(r.talk): r.tier for r in rows}
@@ -325,7 +325,7 @@ class Answers(Mapping[str, object]):
     the bare one — so a Mapping that COMPUTES needs no handler change and no new seam.
 
     Note what is NOT here: `review:{run_id}`. An unanswered await is what parks the run; the
-    ruling arrives through `resume`."""
+    decision arrives through `resume`."""
 
     def __init__(self, submissions: tuple[Submission, ...]) -> None:
         self._submissions = submissions

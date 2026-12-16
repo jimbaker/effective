@@ -10,7 +10,7 @@ not seen:
 | `dispute:{invoice},{n}`  | `invoice-dispute`  | the key the dispute's resolution lands at  |
 | that key                 | `dispute-resolved` | nothing more: its presence resolves it     |
 
-Whoever files the credit opens its dispute before the filing can wait on a ruling, and resolves
+Whoever files the credit opens its dispute before the filing can wait on a decision, and resolves
 it once the filing's settlement ends: its credit posted, refused, or left unposted for good. A
 settlement that never ends, its attempt failed, holds every write-off on its invoice until a
 person resolves its dispute.

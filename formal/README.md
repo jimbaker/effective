@@ -70,6 +70,7 @@ earlier in this order. `just docs-check` fails when one does not.
 | 19 | [A settlement sends only the plan its approval names](sketches/plan-license.md) | a check at each place another plan can enter |
 | 20 | [Calls that land late leave the books as decided](sketches/erp-claim.md) | a claim written with what it claims |
 | 21 | [A write-off stays accounted for when its collector dies](sketches/write-off.md) | strengthening an invariant until it is inductive |
+| 22 | [A decision's record says whether it took effect](sketches/decision-outcome.md) | a first write read back after it is made |
 <!-- /order -->
 
 ## The sketches by proof technique
@@ -86,7 +87,7 @@ earlier in this order. `just docs-check` fails when one does not.
 | induction over what a run reads or records | [A retry that cannot succeed fails now](sketches/futile-retry.md), [No credential reaches the record](sketches/credential-exclusion.md) |
 | a conserved quantity | [A budget per branch makes the work schedule-independent](sketches/budget-branches.md) |
 | local laws and a global condition | [Configs regroup when composition permits it](sketches/config-regrouping.md) |
-| every reachable state of one instance | [A bounded wait in a branch answers as the engine's own wait would](sketches/branch-wait.md), [A revocation the check finds stops the approved op](sketches/revocation.md), [A race keeps one choice, and stops losers only for it](sketches/race-choice.md), [The order of a race's branches does not decide whether it answers](sketches/race-errors.md), [One invocation runs the work behind a claim](sketches/claim-ownership.md), [A settlement sends only the plan its approval names](sketches/plan-license.md), [Calls that land late leave the books as decided](sketches/erp-claim.md) |
+| every reachable state of one instance | [A bounded wait in a branch answers as the engine's own wait would](sketches/branch-wait.md), [A revocation the check finds stops the approved op](sketches/revocation.md), [A race keeps one choice, and stops losers only for it](sketches/race-choice.md), [The order of a race's branches does not decide whether it answers](sketches/race-errors.md), [One invocation runs the work behind a claim](sketches/claim-ownership.md), [A settlement sends only the plan its approval names](sketches/plan-license.md), [Calls that land late leave the books as decided](sketches/erp-claim.md), [A decision's record says whether it took effect](sketches/decision-outcome.md) |
 | strengthening an invariant | [Repeated claims grant the capped maximum](sketches/cap-maximum.md), [Concurrent claims are serialized by revision](sketches/concurrent-claims.md), [A write-off stays accounted for when its collector dies](sketches/write-off.md) |
 <!-- /techniques -->
 

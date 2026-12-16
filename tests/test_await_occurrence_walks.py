@@ -32,7 +32,7 @@ from typing import Any
 
 import psycopg
 import pytest
-from _authority import ruled
+from _authority import decided
 from _durable import DSN, absurd, pg_ready
 
 from effective.api import await_event, qualified_event_name
@@ -60,7 +60,7 @@ GRANT = depth_grant_name("r1", depth=1, generation=0)
 """A name whose namespace DECLARED `Scope.SETTLEMENT` — so the walk qualifies it."""
 
 GRANT_ANSWER = {"add_depth": 0}
-GRANT_RULING = ruled(GRANT_ANSWER)
+GRANT_DECISION = decided(GRANT_ANSWER)
 
 
 class _Tool:
@@ -270,12 +270,12 @@ def test_ONE_answer_no_longer_settles_both_asks_on_sqlite():
 
     task_id = app.spawn("two-grants", {"run_id": "r1"})
     app.work_batch()
-    app.emit_event(GRANT, GRANT_RULING)  # ONE answer, to the first ask
+    app.emit_event(GRANT, GRANT_DECISION)  # ONE answer, to the first ask
     parked = app.run_until_result(task_id)
 
     # ... and the second occurrence is answerable, so this is a distinct live question rather
     # than a name nothing can ever satisfy.
-    app.emit_event(GRANT.occurrence(2), GRANT_RULING)
+    app.emit_event(GRANT.occurrence(2), GRANT_DECISION)
     finished = app.run_until_result(task_id)
     app.close()
 
@@ -299,10 +299,10 @@ def test_an_emitter_composes_the_second_asks_registration_rather_than_writing_it
 
     task_id = app.spawn("two-grants", {"run_id": "r1"})
     app.work_batch()
-    app.emit_event(GRANT, GRANT_RULING)
+    app.emit_event(GRANT, GRANT_DECISION)
     app.run_until_result(task_id)
     waiting = [park.wake_event for park in read_sqlite_parked_conn(app.conn, clock=app.clock)]
-    app.emit_event(composed, GRANT_RULING)
+    app.emit_event(composed, GRANT_DECISION)
     finished = app.run_until_result(task_id)
     app.close()
 
@@ -364,8 +364,8 @@ def test_absurds_own_duplicate_name_rule_does_not_fire():
     spawned = app.spawn(task_name, {"run_id": "r1"})
     task_id = spawned["task_id"] if isinstance(spawned, dict) else spawned
     app.work_batch()
-    app.emit_event(grant, GRANT_RULING)
-    app.emit_event(grant.occurrence(2), GRANT_RULING)
+    app.emit_event(grant, GRANT_DECISION)
+    app.emit_event(grant.occurrence(2), GRANT_DECISION)
     app.run_until_result(task_id)
 
     with psycopg.connect(DSN) as conn:
@@ -417,7 +417,7 @@ def _one_answer_leaves_it_parked(app: Any) -> bool:
     spawned = app.spawn(task_name, {"run_id": "r-probe"})
     task_id = spawned["task_id"] if isinstance(spawned, dict) else spawned
     app.work_batch()
-    app.emit_event(grant, GRANT_RULING)  # ONE answer
+    app.emit_event(grant, GRANT_DECISION)  # ONE answer
     snapshot = app.run_until_result(task_id, max_batches=4)
     return snapshot is None or snapshot.state != "completed"
 

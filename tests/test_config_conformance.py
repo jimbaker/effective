@@ -5,7 +5,8 @@
 `formal/lean/ConfigVectors.lean` evaluates that model on finite configs into
 `formal/config_vectors.json`. Each row is an operation (`both`, the Lean model's name for Python's
 `union`, over its parts, `over` with its updates in turn, `within`, the canonical form, a record's
-key orders, a nested value's field orders, two values bound to one name) and the outcome the model
+key orders, a nested value's field orders, two values bound to one name, `over` on a base with a
+family of names) and the outcome the model
 gives: the composed config, with each name's schema, value, and history, or every name that refuses
 and why. `just formal-vectors-check` shows the file is what the model emits now.
 
@@ -77,6 +78,14 @@ def _config(entries: list[dict[str, Any]]) -> Config:
             values[at] = entry["value"]
             histories[at] = tuple(entry["history"])
     return Config(schemas, values, histories)
+
+
+def _with_families(entries: list[dict[str, Any]], families: list[dict[str, Any]]) -> Config:
+    """A config holding these entries beside these families, each a family's name and its
+    members' schema."""
+    held = _config(entries)
+    declared = {path(family["name"]): SCHEMAS[family["schema"]] for family in families}
+    return Config(held.schemas, held.values, held.histories, declared)
 
 
 def _typed(value: Any) -> Any:
@@ -237,3 +246,22 @@ def test_union_groups_either_way_where_defined(row: dict[str, Any]):
         assert groupings == (flat, flat)
     else:
         assert not any(isinstance(g, tuple) for g in groupings)
+
+
+@pytest.mark.parametrize("row", _rows("over_family"))
+def test_over_on_a_base_with_families_matches_the_model(row):
+    base = _with_families(row["base"], row["families"])
+    changes = [
+        (_with_families(update["change"], update["families"]), update["layer"])
+        for update in row["updates"]
+    ]
+
+    def chain() -> Config:
+        config = base
+        for change, layer in changes:
+            config = over(config, change, layer=layer)
+        return config
+
+    _matches(row["outcome"], chain)
+    if "ok" in row["outcome"]:
+        assert chain().families == base.families

@@ -176,9 +176,10 @@ class Grant(BaseModel):
     is meant to bound. ``stop`` means "answer with what you have": an explicit best-so-far, kept
     distinct from a malformed or absent grant so the exhaustion arm is unambiguous.
     ``add_dollars`` refills the *measured* ceiling at a park; ``add_depth`` refills the
-    *structural* one."""
+    *structural* one. Each field's docstring is the help an operator reads beside its flag
+    (`effective budget grant`)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
     """An unknown field is a REFUSAL, not something to ignore. Pydantic's default silently drops
     it, which turned a wrong-schema payload into a valid all-defaults grant: `{"extra_levels": 3}`
     validated to `Grant()` and granted zero levels, with nothing in the log. `ge=0` already
@@ -186,16 +187,16 @@ class Grant(BaseModel):
     an emitter actually makes, which is using the other schema's field name."""
 
     add_depth: int = Field(0, ge=0)
+    """More levels of depth."""
     add_generations: int = Field(0, ge=0)
-    """How many more GENERATIONS a respawn chain may run. Same `ge=0` discipline as
-    `add_depth`: a negative refill would un-bound the axis it is meant to bound, and `stop`
-    is how you say "no more" rather than a negative number."""
+    """More generations, for a chain of respawns."""
     add_dollars: float = Field(0.0, ge=0.0)
+    """More dollars, for a measured budget."""
     add_rounds: int = Field(0, ge=0)
-    """How many more rounds a `tree_search` may run."""
+    """More rounds, for a tree search (`tree_search`)."""
     stop: bool = False
-    """Answer with what the run has. A delivered stop stays delivered, so every later trip that
-    reaches the same grant name is refused again."""
+    """Grant nothing more: the run answers with what it has. A delivered stop stays delivered,
+    so every later trip that reaches the same grant name is refused again."""
 
 
 @dataclass(frozen=True)
@@ -295,10 +296,10 @@ class MeasuredBudget:
     |----------------------|---------------------------------------------------------------|
     | ``"park"`` (default) | parks on ``budget-grant:{run_id},{trip}``; a grantor answers  |
     |                      | with more dollars or a ``stop``                               |
-    | ``"fail"``           | raises ``BudgetRefused`` at once, for an unattended batch      |
+    | ``"fail"``           | raises ``BudgetRefused`` at once, for an unattended batch     |
 
     ``run_id`` scopes the grant event: Absurd events are global per queue, the same rule
-    ``human()`` and ``descend`` follow.
+    ``govern`` and ``descend`` follow.
 
     A ``gather`` or race branch spends an equal share of what its frame had left when the
     structure began (``govern.Share``), and once its own spend reaches its share its next model

@@ -60,8 +60,8 @@ collects an `Iterable`, which must finish yielding for the ruling to be made.
 - Reasons and asks are abstract tags; their strings are the conformance tests' to check.
 
 **Exclusions.**
-- The rulings' protocols are not here: a park reaching a human, the replay that reads its
-ruling back by name, and each grant counted at most once are `formal/quint/govern_park.qnt`'s.
+- The protocols around a decision are not here: a park reaching a person, the replay that reads the
+decision back by name, and each grant counted at most once are `formal/quint/govern_park.qnt`'s.
 - The council's payload, the fused question or the reasons, does reorder with its policies, and which
 spend a ruling names is the first given.
 

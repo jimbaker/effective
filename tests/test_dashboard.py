@@ -25,7 +25,7 @@ from pathlib import Path
 from uuid import UUID, uuid7
 
 import pytest
-from _authority import AUTHORITY_PARKS, approve_park
+from _authority import AUTHORITY_PARKS, approval_park
 from fastapi.testclient import TestClient
 
 from effective.api import append_ledger, await_event, call_tool, gather
@@ -51,7 +51,7 @@ class _Tools:
 def _await_wf(event: str | Key):
     """`Key.parse` at the substrate-namespace call sites: these parks belong to the
     approval/grant/gate machinery, stood up here so the fleet page can be asked to show
-    every authorization namespace rather than just `approve;`."""
+    every authorization namespace rather than just `govern:`."""
 
     def factory(run_id: str):
         def workflow():
@@ -117,12 +117,12 @@ def client(engine):
 
 
 def test_the_fleet_page_lists_a_parked_run_and_links_to_it(engine, client):
-    park = approve_park(Key.parse("ledger;processed:m1"))
+    park = approval_park("r1")
     task_id = _run(engine, "gated", _await_wf(park), "r1")
 
     page = client.get("/")
     assert page.status_code == 200
-    assert "approve;ledger;processed:m1" in page.text
+    assert park.stored() in page.text
     assert f'href="/tasks/{task_id}"' in page.text
 
 
@@ -141,8 +141,8 @@ def test_the_fleet_page_is_empty_when_nothing_is_parked(engine, client):
     assert "Nothing is parked." in page.text
 
 
-def test_every_authorization_namespace_shows_not_just_approve(engine, client):
-    """The generalization past a sign-off reader's `LIKE 'approve;%'`, reaching the page.
+def test_every_authorization_namespace_shows_not_just_govern(engine, client):
+    """A page that filtered on one tag would miss most parks.
 
     Parameterized over `AUTHORITY_PARKS` so the page is asserted against what each namespace's
     MINTER produces, not against literals that drift away from it.
@@ -161,17 +161,18 @@ def test_every_authorization_namespace_shows_not_just_approve(engine, client):
 # ── GET /tasks/{task_id} — one run ───────────────────────────────────────────
 
 
-def test_the_run_page_offers_the_form_on_the_RAW_registration(engine, client):
-    """The name the page posts against is the one the engine stored, not a reconstruction."""
+def test_the_run_page_names_what_the_run_waits_on_and_takes_no_answer(engine, client):
+    """The page only reads: it names the wait as the engine stored it, and no route writes."""
     task_id = _run(engine, "gated", _await_wf(compose_key(t"review:{Run('r1')}")), "r1")
 
     page = client.get(f"/tasks/{task_id}")
     assert page.status_code == 200
-    assert f'action="/tasks/{task_id}/answer"' in page.text
     assert "review:r1" in page.text
+    assert "<form" not in page.text
+    assert {method for route in client.app.routes for method in route.methods} <= {"GET", "HEAD"}
 
 
-def test_the_run_page_of_a_finished_run_has_no_form(engine, client):
+def test_the_run_page_of_a_finished_run_has_nothing_to_answer(engine, client):
     task_id = _run(engine, "gated", _await_wf(compose_key(t"review:{Run('r1')}")), "r1")
     engine.emit_event(compose_key(t"review:{Run('r1')}"), {"decision": "approve"})
     engine.run_until_result(task_id)
@@ -179,7 +180,6 @@ def test_the_run_page_of_a_finished_run_has_no_form(engine, client):
     page = client.get(f"/tasks/{task_id}")
     assert "completed" in page.text
     assert "nothing to answer" in page.text
-    assert "<form" not in page.text
 
 
 def test_an_unknown_task_is_a_404_and_a_malformed_one_never_reaches_the_handler(client):
@@ -279,63 +279,6 @@ def test_the_run_page_is_silent_when_the_two_bookkeepers_agree(engine, client):
     assert "tape and the canonical record disagree" not in page.text
 
 
-# ── POST /tasks/{task_id}/answer — emit, then drain ──────────────────────────
-
-
-def test_answering_resumes_the_run_and_the_park_leaves_the_list(engine, client):
-    """The whole round trip, in one process. `follow_redirects=False` keeps this infra-free: the
-    redirect target is the run page, which would want the layout container."""
-    task_id = _run(engine, "gated", _await_wf(compose_key(t"review:{Run('r1')}")), "r1")
-    assert len(read_sqlite_parked_conn(engine.conn, clock=engine.clock)) == 1
-
-    posted = client.post(
-        f"/tasks/{task_id}/answer",
-        data={"payload": '{"decision": "approve"}'},
-        follow_redirects=False,
-    )
-    assert posted.status_code == 303
-    assert posted.headers["location"] == f"/tasks/{task_id}"
-
-    snapshot = engine.fetch_task_result(task_id)
-    assert snapshot is not None
-    assert snapshot.state == "completed", snapshot
-    assert snapshot.result == {"decision": "approve"}
-    assert read_sqlite_parked_conn(engine.conn, clock=engine.clock) == ()
-    assert "Nothing is parked." in client.get("/").text
-
-
-def test_answering_a_gather_branch_reveals_the_next_park(engine, client):
-    """The L-1 consequence the caveat warns about, pinned as behaviour."""
-    task_id = _run(engine, "multi", _two_parked_branches_wf, "r1")
-
-    client.post(f"/tasks/{task_id}/answer", data={"payload": "{}"}, follow_redirects=False)
-
-    (park,) = read_sqlite_parked_conn(engine.conn, clock=engine.clock)
-    assert park.wake_event == "gather:0,2;ev:2,r1"  # a new park, not a completion
-
-
-def test_a_payload_that_is_not_json_is_refused_by_name(engine, client):
-    task_id = _run(engine, "gated", _await_wf(compose_key(t"review:{Run('r1')}")), "r1")
-
-    refused = client.post(
-        f"/tasks/{task_id}/answer", data={"payload": "not json"}, follow_redirects=False
-    )
-    assert refused.status_code == 400
-    assert "not json" in refused.text
-    assert (
-        len(read_sqlite_parked_conn(engine.conn, clock=engine.clock)) == 1
-    )  # still parked, nothing emitted
-
-
-def test_answering_a_task_that_is_not_parked_is_a_404(engine, client):
-    task_id = _run(engine, "gated", _await_wf(compose_key(t"review:{Run('r1')}")), "r1")
-    engine.emit_event(compose_key(t"review:{Run('r1')}"), {})
-    engine.run_until_result(task_id)
-
-    posted = client.post(f"/tasks/{task_id}/answer", data={"payload": "{}"})
-    assert posted.status_code == 404
-
-
 # ── the drawn graph (needs `just elk-image`) ─────────────────────────────────
 
 needs_elk = pytest.mark.skipif(
@@ -426,7 +369,7 @@ def test_the_run_page_reports_a_nodes_duration_when_a_sidecar_is_given(engine, t
     built from the checkpoint keys, and the two meet because they are the SAME address: the key is
     the join column."""
     sidecar = tmp_path / "spans.jsonl"
-    park = approve_park(Key.parse("ledger;processed:m1"))
+    park = approval_park("r1")
     task_id = _run_traced(engine, "traced", _await_wf(park), "r-tel", sidecar)
 
     with TestClient(dashboard(engine, sidecar)) as client:
@@ -443,7 +386,7 @@ def test_the_run_page_renders_unmeasured_without_a_sidecar(engine, tmp_path):
     ANTI-VACUITY: the same run, the same page, and the string is present in the test above. If
     this one passed because the graph failed to render at all, that one would have failed too."""
     sidecar = tmp_path / "spans.jsonl"
-    park = approve_park(Key.parse("ledger;processed:m1"))
+    park = approval_park("r1")
     task_id = _run_traced(engine, "traced", _await_wf(park), "r-tel", sidecar)
 
     with TestClient(dashboard(engine)) as client:  # no sidecar handed over
@@ -457,7 +400,7 @@ def test_the_run_page_renders_unmeasured_without_a_sidecar(engine, tmp_path):
 def test_a_sidecar_path_that_does_not_exist_yet_is_not_an_error(engine, tmp_path):
     """Telemetry is optional and a worker may not have written yet. A dashboard pointed at a file
     that has not appeared must render the run, not 500."""
-    park = approve_park(Key.parse("ledger;processed:m1"))
+    park = approval_park("r1")
     task_id = _run(engine, "gated", _await_wf(park), "r-missing")
 
     with TestClient(dashboard(engine, tmp_path / "never-written.jsonl")) as client:
@@ -486,12 +429,8 @@ def test_a_sidecar_holding_two_runs_renders_unmeasured_rather_than_wrong(engine,
     same helper and the same clock. If this passed because the graph never rendered, that one
     would fail."""
     sidecar = tmp_path / "spans.jsonl"
-    first = _run_traced(
-        engine, "mixed-a", _await_wf(approve_park(Key.parse("ledger;a:1"))), "r-a", sidecar
-    )
-    _run_traced(
-        engine, "mixed-b", _await_wf(approve_park(Key.parse("ledger;b:1"))), "r-b", sidecar
-    )
+    first = _run_traced(engine, "mixed-a", _await_wf(approval_park("r-a")), "r-a", sidecar)
+    _run_traced(engine, "mixed-b", _await_wf(approval_park("r-b")), "r-b", sidecar)
 
     with TestClient(dashboard(engine, sidecar)) as client:
         page = client.get(f"/tasks/{first}").text
@@ -505,9 +444,7 @@ def test_a_sidecar_in_an_older_format_renders_unmeasured_rather_than_500ing(engi
     measurement available", as it does a file holding two runs."""
     sidecar = tmp_path / "spans.jsonl"
     sidecar.write_text(json.dumps({"spanId": "a", "attributes": {"effective.key": "x"}}) + "\n")
-    task_id = _run_traced(
-        engine, "older", _await_wf(approve_park(Key.parse("ledger;old:1"))), "r-old", sidecar
-    )
+    task_id = _run_traced(engine, "older", _await_wf(approval_park("r-old")), "r-old", sidecar)
 
     with TestClient(dashboard(engine, sidecar), raise_server_exceptions=False) as client:
         response = client.get(f"/tasks/{task_id}")

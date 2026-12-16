@@ -30,6 +30,7 @@ from effective.ops import (
     refuse_a_lineage_collision,
     refuse_placed_writer_collision,
 )
+from effective.postgres import connect
 
 
 class PostgresLedger:
@@ -56,7 +57,7 @@ class PostgresLedger:
 
     def _connection(self) -> psycopg.Connection[Any]:
         if self._conn is None or self._conn.closed or self._conn.broken:
-            self._conn = psycopg.connect(self.dsn, autocommit=True)
+            self._conn = connect(self.dsn, autocommit=True)
         return self._conn
 
     def append(

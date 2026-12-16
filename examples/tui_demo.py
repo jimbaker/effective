@@ -2,16 +2,15 @@
 
 Run it: `just tui-demo`, which seeds `build/tui-demo.db` and prints the command to open it.
 
-**Why this file exists at all.** `src/tui` ships no workflows, the same way `effective.dashboard`
-ships no entry point and for the same reason: a run view is a *reader*, and something has to have
-written a run first. That something is domain code, which is what an example is. `src/tui` holds
-widgets; this holds three workflows.
+**Why this file exists at all.** `src/tui` ships no workflows: a run view is a *reader*, and
+something has to have written a run first. That something is domain code, which is what an example
+is. `src/tui` holds widgets; this holds three workflows.
 
 **What you get** — three runs, chosen so the view tells the truth rather than only the happy path.
 
   1. `machine` — the shape `effective.coding` mints: `d:{n}` around `state:{name}` around the
-     steps, parked on a review. This is the one route T exists for; the tree IS the trajectory,
-     and the park is answerable from the input pane.
+     steps, parked on a review. This is the one route T exists for; the tree IS the trajectory.
+     `effective event send run-review:r-machine` answers the park.
   2. `react` — a FLAT tape, finished. A ReAct loop carries no scope frames, so the tree draws a
      list — which is the honest picture, not a failure of the renderer. Press `p` and `project`
      recovers the structure the frames do not carry.
@@ -141,9 +140,8 @@ WORKFLOWS = (("machine", machine_wf), ("react", react_wf), ("fanout", fanout_wf)
 def _register(app: SqliteApp) -> None:
     """Bind the three workflows to the engine — the REGISTRY, and the reason a drain is a process.
 
-    A drain is not a button: it is `work_batch` *in a process that holds this*. The TUI holds no
-    registry and registers nothing, so it structurally cannot claim a task — which is why
-    answering a park there marks it claimable and stops. This function is the other half.
+    A drain is `work_batch` in a process that holds this. The TUI holds no registry, and only
+    reads.
     """
     for name, workflow in WORKFLOWS:
 
@@ -171,10 +169,9 @@ def seed(db_path: Path) -> dict[str, str]:
 def drain(db_path: Path, batches: int = 8) -> int:
     """Claim and run whatever is ready — what the TUI deliberately will not do.
 
-    `parked.answer` marks a task claimable and does NOT resume it: *"a drain must still run —
-    nothing polls."* So after answering a park in the view, the run sits `ready` with its event
-    recorded until something holding the registry claims it. Running that as a separate process is
-    the drain/client split working, not a missing feature.
+    Answering a park marks its task claimable and does not resume it, so after `effective event
+    send` the run sits `ready` with its event recorded until a process holding the registry claims
+    it.
     """
     app = SqliteApp(str(db_path))
     _register(app)
@@ -212,7 +209,7 @@ def main(
     keep
         Reuse an existing store instead of rebuilding it.
     draining
-        Seed nothing; claim and run whatever is ready, after answering a park in the view.
+        Seed nothing; claim and run whatever is ready, after answering a park.
     """
     db_path = Path(db)
     db_path.parent.mkdir(parents=True, exist_ok=True)

@@ -13,9 +13,9 @@ this.
 
 **It never claims a task.** A page host without a registry once emitted a park's answer and called
 `work_batch()` per click; the human clicked approve and the run failed permanently while every
-per-task check passed. `SqliteApp._claim` refuses a name it did not register, so a surface that
-only reads tables and appends events cannot reach that failure — and this one registers nothing.
-Answering a park marks it claimable; a drain still has to run.
+per-task check passed. This surface reads the store and writes
+nothing to it. An approval is decided with `effective approval approve`, and any other wait is
+answered with `effective event send`; a drain then resumes the run.
 
 **And it never holds a writable ctx.** The decisions pane replays a run to recover what the tape
 cannot carry, which is a read only so long as the replay stays behind the tape's frontier.

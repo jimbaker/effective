@@ -29,7 +29,7 @@ from effective.skills import activation_key
 pytestmark = pytest.mark.journey
 
 
-RULING = "uphold — the anecdote reads as an anecdote"
+DECISION = "uphold — the anecdote reads as an anecdote"
 
 
 def _material() -> list[tuple[int, str]]:
@@ -43,7 +43,7 @@ def _run() -> tuple[RecordingHandler, object, list[str]]:
     handler = RecordingHandler(responses=funnel.Answers(funnel.SUBMISSIONS))
     outcome = handler.run(lambda: funnel.triage("cfp-2026"))
     while isinstance(outcome, Suspended):
-        outcome = outcome.resume(RULING)
+        outcome = outcome.resume(DECISION)
     return handler, outcome, [entry.key.stored() for entry in handler.trace]
 
 

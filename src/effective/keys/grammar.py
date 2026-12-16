@@ -41,9 +41,9 @@ from dataclasses import dataclass, field, fields, replace
 from enum import Enum
 from functools import lru_cache
 from itertools import zip_longest
-from typing import Any, assert_never
+from typing import Any, ClassVar, assert_never
 
-from pydantic_core import core_schema
+from pydantic_core import SchemaSerializer, core_schema
 
 TERM_SEPARATOR = ";"
 ARITY_SEPARATOR = ","
@@ -941,8 +941,8 @@ def named(key: ParsedKey, fields: dict[str, tuple[str, ...]]) -> ParsedKey:
 
     **What it is still NOT is injective, and the first caller inherits that.** Naming a REQUIRED
     coordinate spells it the way an OPTIONAL one is spelled, and the grammar keeps those distinct,
-    so `named(parse("approve:2,alice"))` and `named(parse("approve:generation=2,who=alice"))`
-    render alike — and `approve` has both spellings live. That is inherent to attaching names, not
+    so `named(parse("ask:2,alice"))` and `named(parse("ask:generation=2,who=alice"))`
+    render alike. That is inherent to attaching names, not
     a defect in the rebuild: a display that must round-trip should render from the input, and one
     that wants names should not also be a key.
 
@@ -1011,9 +1011,9 @@ class Scope(Enum):
     SETTLEMENT = "settlement"
     """One answer settles exactly ONE op-occurrence, so the name carries a coordinate the
     SUBSTRATE assigns. Either form discharges it and both are live: an interior template field
-    (`govern`'s `occurrence` coordinate), or `Key.occurrence`'s suffix (`approve:`, whose counter
-    is a per-run cell, so the first ask stays byte-identical). A field changes bytes and a suffix
-    does not; neither is preferred."""
+    (`govern`'s `occurrence` coordinate), or `Key.occurrence`'s suffix (`depth-grant:`, which the
+    walk counts, so the first ask stays byte-identical). A field changes bytes and a suffix does
+    not; neither is preferred."""
 
     ACCRUAL = "accrual"
     """One answer is in force for a declared scope (a run, a generation, a chain) ON PURPOSE.
@@ -1062,6 +1062,10 @@ def _fragment(prefix: str) -> tuple[Term, ...]:
             f"mid-key, where the grammar has no place for it"
         )
     return parsed.terms
+
+
+_AS_STORED = core_schema.plain_serializer_function_ser_schema(lambda key: key.stored())
+"""A key is written as its stored text, wherever Pydantic finds one."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1239,20 +1243,20 @@ class Key:
 
         Type the side where the guarantee is enforced; parse the side where it is not.
 
-        **Scope, because it is easy to over-read:** this governs a `Key` in a MODEL FIELD.
-        `to_jsonable_python` on an ad-hoc dict does not consult it, so a bare `Key` in an untyped
-        mapping still serializes structurally. That is why a ledger row and a spawn's answer are
-        typed models rather than a `dict`: the type is what makes the serialization correct.
+        This governs a `Key` in a model field. `__pydantic_serializer__`, below, gives the same
+        text for one that no schema types, as in a bare `dict` or a field typed `Any`.
         """
         return core_schema.json_or_python_schema(
             json_schema=core_schema.no_info_after_validator_function(
                 cls.parse, core_schema.str_schema()
             ),
             python_schema=core_schema.with_info_plain_validator_function(cls._from_python),
-            serialization=core_schema.plain_serializer_function_ser_schema(
-                lambda key: key.stored()
-            ),
+            serialization=_AS_STORED,
         )
+
+    __pydantic_serializer__: ClassVar[SchemaSerializer] = SchemaSerializer(
+        core_schema.any_schema(serialization=_AS_STORED)
+    )
 
     @classmethod
     def _from_python(cls, value: Any, info: core_schema.ValidationInfo) -> Key:
@@ -1430,7 +1434,7 @@ class ProjectedKey:
     So `claimed=False` does not mean nothing moved: five of this repo's corpus keys project and
     report False, because the map read their frames and not their identity. What it means is that
     a cross-run comparison calling two runs equivalent owes the reader the claimed fraction, since
-    False on both sides says the registry could not rule on the op rather than that the runs
+    False on both sides says the registry could not judge the op rather than that the runs
     agreed."""
 
     _text: str

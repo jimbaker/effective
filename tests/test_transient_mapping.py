@@ -14,13 +14,19 @@ the SDK is absent, so these tests construct the real exception types when availa
 provider-shaped rows when not.
 """
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from effective.domain import AskLLM
-from effective.interpreters.openai import GPT5_NANO, json_complete, structured_extract
+from effective.interpreters.openai import (
+    GPT5_NANO,
+    _retry_after,
+    json_complete,
+    structured_extract,
+)
 from effective.layers import RateLimited, TransientError, drive_through, retry_domain
 
 openai = pytest.importorskip("openai", reason="the provider mapping needs the real SDK types")
@@ -30,8 +36,8 @@ def _connection_error() -> Exception:
     return openai.APIConnectionError(request=SimpleNamespace())
 
 
-def _rate_limit_error() -> Exception:
-    response = SimpleNamespace(status_code=429, headers={}, request=SimpleNamespace())
+def _rate_limit_error(headers: dict[str, str] | None = None) -> Exception:
+    response = SimpleNamespace(status_code=429, headers=headers or {}, request=SimpleNamespace())
     return openai.RateLimitError("slow down", response=response, body=None)
 
 
@@ -98,11 +104,22 @@ def test_the_llamacpp_caller_maps_through_the_same_door():
 # --- the 429 rule -------------------------------------------------------------------------
 
 
-def test_a_429_maps_to_RateLimited_which_IS_a_TransientError():
-    client = _Raises(_rate_limit_error())
+@pytest.mark.parametrize(
+    ("headers", "after"),
+    [
+        ({}, None),
+        ({"retry-after": "120"}, 120.0),
+        ({"retry-after": "soon"}, None),
+    ],
+)
+def test_a_429_maps_to_RateLimited_which_IS_a_TransientError(headers, after):
+    """It carries the seconds the provider's `Retry-After` names, so a retry waits at least as
+    long."""
+    client = _Raises(_rate_limit_error(headers))
     with pytest.raises(RateLimited) as ei:
         json_complete(client, model="m", messages=[], price=GPT5_NANO)
     assert isinstance(ei.value, TransientError)  # it is transient...
+    assert ei.value.after == after
 
 
 def test_retry_domain_does_NOT_re_fire_a_429_without_a_backoff():
@@ -190,6 +207,9 @@ def test_no_backoff_sleep_happens_after_the_final_attempt():
         # backoff configured: both retry, after the configured delay
         (TransientError("x"), 0, 2, lambda n: 0.5 * 2**n, 0.5),
         (RateLimited("x"), 1, 2, lambda n: 0.5 * 2**n, 1.0),
+        # the service names its wait: the retry waits at least that long
+        (RateLimited("x", after=120), 0, 2, lambda n: 0.5 * 2**n, 120),
+        (RateLimited("x", after=0.1), 1, 2, lambda n: 0.5 * 2**n, 1.0),
     ],
 )
 def test_the_retry_policy_decision_table(exc, attempt, attempts, backoff, expected):
@@ -206,3 +226,48 @@ def test_the_policy_gives_ONE_answer_for_every_reason_to_stop():
     exhausted = wait_before_retry(TransientError("x"), 3, 3, None)
     unretryable = wait_before_retry(RateLimited("x"), 0, 3, None)
     assert exhausted is unretryable is None
+
+
+class _Mailbox(TransientError):
+    pass
+
+
+class _Model(TransientError):
+    pass
+
+
+@pytest.mark.parametrize(("raised", "tries"), [(_Mailbox, 2), (_Model, 1)])
+def test_retry_domain_re_fires_only_the_errors_it_names(raised, tries):
+    """A retry can name the errors of one service, so another service's own retries are left to
+    it."""
+    attempts = []
+
+    def base(op):
+        attempts.append(op)
+        raise raised("down")
+
+    with pytest.raises(raised):
+        drive_through(
+            [retry_domain(attempts=1, on=(_Mailbox, RateLimited))],
+            AskLLM(messages=[], response_schema=str),
+            base,
+        )
+    assert len(attempts) == tries
+
+
+NOW = datetime(2026, 10, 21, 7, 26, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("named", "after"),
+    [
+        ("Wed, 21 Oct 2026 07:28:00 GMT", 120.0),
+        ("Wed, 21 Oct 2026 07:28:00 -0000", 120.0),
+        ("Wed, 21 Oct 2026 07:20:00 GMT", 0.0),
+        ("90", 90.0),
+        ("Wed, 32 Oct 2026", None),
+    ],
+)
+def test_a_429_waits_the_seconds_its_retry_after_names_as_a_number_or_a_date(named, after):
+    throttled = _rate_limit_error({"retry-after": named})
+    assert _retry_after(throttled, now=lambda: NOW) == after

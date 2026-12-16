@@ -16,7 +16,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from _authority import ruled
+from _authority import decided
 from _spawning import sqlite_spawner
 from pydantic import BaseModel
 
@@ -30,7 +30,8 @@ from effective.handlers.durable import DurableHandler
 from effective.handlers.recording import RecordingHandler, Respawned
 from effective.interpreters.tools import spawn_tool
 from effective.keys import Index, compose_key
-from effective.ops import LedgerRow
+from effective.ops import GENERATION_PARAM, LedgerRow
+from effective.permission import ApprovalPolicy, Governance
 
 
 class Watch(BaseModel):
@@ -563,7 +564,7 @@ def test_the_respawned_row_records_the_grant_that_authorized_it(tmp_path, sqlite
     _drain(app)
 
     # Generation 0 holds `remaining == 1`, so it asks before its step runs. Answer with 2 more.
-    app.emit_event(chain_grant_name("r1", 0), ruled({"add_generations": 2}))
+    app.emit_event(chain_grant_name("r1", 0), decided({"add_generations": 2}))
     _drain(app)
 
     granted = [
@@ -575,3 +576,35 @@ def test_the_respawned_row_records_the_grant_that_authorized_it(tmp_path, sqlite
     ]
     assert granted != [], "the chain crossed a boundary after the grant"
     assert granted[0] == 2, granted
+
+
+BATCH_GATE = Governance(
+    gate="batches",
+    policies=(
+        ApprovalPolicy(
+            policy="approve-batch", row="batch", prompt="approve?", approvers={"c": 1}, terms=()
+        ),
+    ),
+)
+"""A gate that asks before every batch a generation writes."""
+
+
+def test_a_successor_keeps_its_predecessor_s_empty_pin(tmp_path, sqlite_app):
+    """The registration would gate every generation after the first; the first is pinned to no
+    governance, so its successors are too, and the chain completes unasked."""
+    app = sqlite_app(str(tmp_path / "pinned.db"))
+    domain = _Domain(app)
+
+    @app.register_task(
+        "watch", governance=lambda params: BATCH_GATE if params.get(GENERATION_PARAM) else None
+    )
+    def task(params, ctx):
+        chain = Chain.from_params(params, task="watch", schema=Watch, initial=Watch())
+        ledger = SqliteLedger(app.conn, params["run_id"], app.write_lock)
+        return DurableHandler(ctx, domain, ledger=ledger).run(
+            lambda: respawn(watch_batch, chain, budget=Budget(generations=2))
+        )
+
+    app.spawn("watch", {"run_id": "r1"})
+    _drain(app)
+    assert [state for _, state in _tasks(app)] == ["completed", "completed"]

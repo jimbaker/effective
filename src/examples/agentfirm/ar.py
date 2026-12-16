@@ -38,6 +38,7 @@ from effective.ops import LedgerRow, Minted, Named, Unretryable
 
 from .cases import WITHIN, Case, in_cents
 from .erp.port import (
+    NOTHING_TO_MATCH,
     OPS,
     RESULTS,
     Applied,
@@ -187,15 +188,22 @@ def key_of(fact: Named) -> str:
     return named_idempotency_key(fact.fact).stored()
 
 
+def answered(name: str, op: ErpOp, fact: Named | Minted) -> Effect[ErpResult]:
+    """What the ERP answers `op`, sent as the step `name` under the key `fact` gives it."""
+    call = CallTool(name=ERP, args=op.model_dump(mode="json"), result_schema=dict)
+    return RESULTS.validate_python((yield from step(name, call, idempotency_key=fact)))
+
+
 def performed(name: str, op: ErpOp, fact: Named) -> Effect[Outcome]:
-    call = CallTool(name="erp", args=op.model_dump(mode="json"), result_schema=dict)
-    result: ErpResult = RESULTS.validate_python(
-        (yield from step(name, call, idempotency_key=fact))
-    )
+    """What the ERP did with `op`, as a saga's leg takes it: a posted entry lands with its id, an
+    application with what its entry has left to match, and a refusal rejects the leg."""
+    result: ErpResult = yield from answered(name, op, fact)
     match result:
         case Posted(entry=entry):
             return Landed(value=entry)
-        case Applied() | Unapplied():
+        case Applied(residual=residual):
+            return Landed(value=residual)
+        case Unapplied():
             return Landed()
         case Retired(entry=entry):
             return Landed(value=entry)
@@ -210,7 +218,7 @@ def performed(name: str, op: ErpOp, fact: Named) -> Effect[Outcome]:
 class MemoInDoubt(RuntimeError, Unretryable):
     """A refused memo whose key names an entry that is not the memo asked standing: the entry is
     reversed, or it is another. The run stops with no ending recorded, since the entry may be
-    corrected, and what it came to is a person's to rule on."""
+    corrected, and what it came to is a person's to decide."""
 
     def __init__(self, key: str, found: Retired | Refused) -> None:
         super().__init__(key, found)
@@ -234,10 +242,7 @@ class UnreadableRetire(ValueError):
 def retired(name: str, op: Retire, fact: Named) -> Effect[Retired | Refused]:
     """A key retired: the entry its post landed, or none, and none will land under it after. A
     retire the ERP cannot answer raises, and the engine asks it again."""
-    call = CallTool(name=ERP, args=op.model_dump(mode="json"), result_schema=dict)
-    result: ErpResult = RESULTS.validate_python(
-        (yield from step(name, call, idempotency_key=fact))
-    )
+    result: ErpResult = yield from answered(name, op, fact)
     match result:
         case Retired() | Refused():
             return result
@@ -397,24 +402,23 @@ def settlement(case: Case, credit: Decimal, reason: str, round: Round) -> list[P
 
 def legs_of(
     plan: list[Planned],
-    case: Case,
-    round: Round,
+    named: Callable[..., Named],
     grantor: Grantor | None = None,
     continued: int = 0,
 ) -> list[Leg]:
-    """The legs that send what `plan` says, each step about `case`'s settlement in `round`: a
-    retriable leg's attempts counted within the `continued`-th continuation, with more attempts as
-    `grantor` grants them."""
+    """The legs that send what `plan` says, each step's effect about the fact `named` gives its
+    name: a retriable leg's attempts counted within the `continued`-th continuation, which `named`
+    is told after the step, with more attempts as `grantor` grants them."""
 
     def sending(sent: Sent, retried: bool) -> Callable[[int, Mapping[str, Any]], Effect[Outcome]]:
         def send(attempt: int, landed: Mapping[str, Any]) -> Effect[Outcome]:
-            fact = about(case, round, sent.step, *((attempt, continued) if retried else ()))
-            args = sent.args_with(landed, lambda step: key_of(about(case, round, step)))
+            fact = named(sent.step, *((attempt, continued) if retried else ()))
+            args = sent.args_with(landed, lambda step: key_of(named(step)))
             if sent.tool != ERP:
                 return _told(sent.step, sent.tool, args, fact)
             match OPS.validate_python(args):
                 case PostMemo() as memo:
-                    return posted_memo(sent.step, memo, fact, about(case, round, RETIRE_MEMO))
+                    return posted_memo(sent.step, memo, fact, named(RETIRE_MEMO))
                 case op:
                     return performed(sent.step, op, fact)
 
@@ -456,7 +460,7 @@ def settle(
     the credit gates. A round after the first opens only once the round before it ended
     compensated."""
     plan = settlement(case, credit, reason, round)
-    run, digest = saga(legs_of(plan, case, round)), planned(plan)
+    run, digest = saga(legs_of(plan, partial(about, case, round))), planned(plan)
     settled = claim_of(case, round)
     earlier = Round(round.books, round.number - 1) if round.number else None
 
@@ -530,7 +534,7 @@ def resume(case: Case, round: Round) -> Callable[[], Effect[Ended | Uncontinued]
                 if (approved := held.get("plan")) != (digest := planned(plan)):
                     raise Replanned("the round's approval", approved, digest)
                 unlanded, continued = Unlanded.model_validate(result), len(endings)
-                legs = legs_of(plan, case, round, continued=continued)
+                legs = legs_of(plan, partial(about, case, round), continued=continued)
                 outcome = yield from resumed(legs, unlanded.landed, unlanded.leg)()
                 yield from claim_ledger(_ended_row(case, round, outcome, continued))
                 return outcome
@@ -604,14 +608,21 @@ def standing(case: Case, books: str) -> Effect[Standing]:
 
 def statement(invoice: str) -> Effect[Statement]:
     """The invoice's statement, read as a step, so a replay reads what the first attempt read."""
-    call = CallTool(
-        name="erp", args=Read(invoice=invoice).model_dump(mode="json"), result_schema=dict
-    )
-    match RESULTS.validate_python((yield from step("statement", call, idempotency_key=Minted()))):
+    match (yield from answered("statement", Read(invoice=invoice), Minted())):
         case Statement() as read:
             return read
         case unexpected:
             raise ValueError(f"the statement of {invoice} reads as {unexpected}")
+
+
+def left_standing(applied: Outcome, invoice: str, whole: Decimal) -> Effect[Outcome]:
+    """How a customer's memo for `whole` was `applied` to `invoice`, landing with all of it left
+    over when the invoice owes nothing: they paid it without the memo, which is theirs all the
+    same. Any other refusal stands."""
+    if applied != Rejected(reason=NOTHING_TO_MATCH):
+        return applied
+    read = yield from statement(invoice)
+    return applied if read.owed else Landed(value=whole)
 
 
 INVARIANTS = {
