@@ -79,6 +79,7 @@ def test_either_ledger_hands_an_append_back_as_handed_and_reads_it_as_jsonb_keep
     assert "-0.0" not in again[0]
 
 
+@pytest.mark.skipif(not pg_ready(), reason="needs the test Postgres (just pgt-up)")
 def test_either_ledger_reads_a_kind_with_the_time_each_row_was_recorded(sqlite_app):
     """A row read by kind carries when it was appended, as an aware UTC time, on either engine."""
     app, run_id = sqlite_app(), str(uuid.uuid4())
