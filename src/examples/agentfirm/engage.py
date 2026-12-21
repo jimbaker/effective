@@ -57,12 +57,12 @@ class CritiqueWire(Critique):
 
 def evidence(case: Case, knowledge: Knowledge) -> Template:
     """The case's documents, then the firm's rules, each by its id."""
-    documents = t""
-    for document in case.documents:
-        documents += t"- {document.id} ({document.kind}):\n{document.text:data}\n"
-    for rule in knowledge.rules:
-        documents += t"- {rule.id} (firm rule):\n{rule.text:data}\n"
-    return documents
+    documents = [
+        t"- {document.id} ({document.kind}):\n{document.text:data}\n"
+        for document in case.documents
+    ]
+    rules = [t"- {rule.id} (firm rule):\n{rule.text:data}\n" for rule in knowledge.rules]
+    return t"{documents}{rules}"
 
 
 def brief(case: Case, proposal: Proposal, knowledge: Knowledge = NO_RULES) -> Template:

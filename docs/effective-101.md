@@ -87,7 +87,7 @@ callables:
 | `claim_ledger(row)` | the payload on record under the row's id, as a dict: `row`, or the one another run appended first | validate it into your type and use it for what follows, such as the approval and the send, so every run acts on the first proposal |
 | `judge(name, template, output)`, `select(name, template, candidates)` | typed answers to the questions a t-string asks | a `Judge` op; `select` picks one candidate or none |
 | `await_until(name, schema, *, deadline)` | the payload, or that the deadline passed | a wait with a deadline, answered as a `WaitOutcome` |
-| `gather(branches)` | all results | **one sequence of thunks**, not varargs: `gather(a, b)` is a `TypeError`. Each branch gets its own frame (§5.2) |
+| `gather(a, b)`, `gather(branches)` | all results: a tuple, typed position by position for up to five branches, or a list | each branch is a thunk. Give a few branches one by one, and a list when the data says how many there are. Each branch gets its own frame (§5.2) |
 | `quorum(want, branches, *, deadline)`, `race(branches, *, deadline)` | the first `want` winners (one for `race`), as an `Answer` | the rest stop at their next op; `race` is `quorum(1, ...)` |
 | `scoped(scope, body)` | the body's result | `scope` is a **`Key`**, composed by `compose_key`, never a string (§6). The handler applies the prefix, not the author |
 | `respawn_generation(*, task, generation, state, params, run_id)` | does not return here | **not the author surface**: you call `combinators.respawn`, which `yield from`s this. Ends the task; the next generation replays nothing |

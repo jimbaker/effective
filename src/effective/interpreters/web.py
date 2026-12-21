@@ -143,13 +143,13 @@ class _Text(HTMLParser):
             self.parts.append(text)
 
 
-def text_of(html: str, main: bool = False) -> str:
-    """A page's text. With `main`, its layout (navigation, header, footer, sidebars) is left out,
-    and a passage the page repeats is kept once."""
+def text_of(html: str, main: bool = False, limit: int = LIMIT) -> str:
+    """A page's text, its first `limit` characters. With `main`, its layout (navigation, header,
+    footer, sidebars) is left out, and a passage the page repeats is kept once."""
     parser = _Text(main)
     parser.feed(html)
     parts = list(dict.fromkeys(parser.parts)) if main else parser.parts
-    return " ".join(" ".join(parts).split())[:LIMIT]
+    return " ".join(" ".join(parts).split())[:limit]
 
 
 def links_of(html: str, base: str) -> list[Link]:

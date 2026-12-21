@@ -31,6 +31,7 @@ from typing import (
 from pydantic import BaseModel, RootModel, TypeAdapter
 
 from effective.ops import CompositionRefused
+from effective.templates import nested
 
 
 class Output:
@@ -513,18 +514,22 @@ def _walk(
             continue
         directive = parse_directive(item.format_spec or "")
         seg_role, seg_cache = _scoped(directive, role, cache)
+        data = directive is not None and directive.data
         seam_key = item.expression
         # Set by every arm, and read once below: a `:data` hole quarantines a value from outside
         # the prompt, and composition is the prompt's own structure. Naming it HERE keeps a new
         # class pattern or guarded capture from drifting away from a second function's copy.
         composed: str | None = None
         match item.value:
-            case Template() as sub:
+            # an empty list holds no template, so under `:data` it is data, fenced below
+            case (
+                Template() | list() | tuple() | dict() | set() | frozenset() | Iterator() as held
+            ) if (held or not data) and (subs := nested(held, item.expression)) is not None:
                 composed = "a nested template"
-                # composition: recurse into the sub-prompt, inheriting
-                # role/cache; the sub-tree's text comes back on the return channel
-                rendered = yield from _walk(
-                    sub, seg_role, seg_cache, registry=registry, disclosing=disclosing
+                # composition: recurse into each sub-prompt in order, inheriting
+                # role/cache; each sub-tree's text comes back on the return channel
+                rendered = yield from _walk_each(
+                    subs, seg_role, seg_cache, registry=registry, disclosing=disclosing
                 )
             case Skill() as node:
                 composed = "a disclosed skill"
@@ -559,16 +564,33 @@ def _walk(
                 fmt = "" if directive is not None else (item.format_spec or "")
                 converted = value if item.conversion is None else _CONVERT[item.conversion](value)
                 rendered = format(converted, fmt)
-                if directive is not None and directive.data:
+                if data:
                     rendered = _fenced(" ".join(item.expression.split()), rendered)
                 yield _Segment(seg_role, rendered, seg_cache)
-        if directive is not None and directive.data and composed is not None:
+        if data and composed is not None:
             _refuse_data(item.expression, composed)
         # the one emission tail: every node contributes its text and its seam
         # (a composite's segments already streamed out of the recursive walk)
         parts.append(rendered)
         yield _Seam(seam_key, rendered)
     return "".join(parts)
+
+
+def _walk_each(
+    templates: Sequence[Template],
+    role: Role,
+    cache: bool,
+    *,
+    registry: SkillResolver | None,
+    disclosing: frozenset[str],
+) -> Generator[_Item, None, str]:
+    """Walk each template in order as one sub-tree, and return their joined text."""
+    texts: list[str] = []
+    for template in templates:
+        texts.append(
+            (yield from _walk(template, role, cache, registry=registry, disclosing=disclosing))
+        )
+    return "".join(texts)
 
 
 def _disclose(

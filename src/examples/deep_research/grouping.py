@@ -29,10 +29,8 @@ class Grouping(BaseModel):
 
 def grouping(question: str, cell: str, asks: str, groups: Mapping[str, Sequence[str]]) -> Template:
     """The values found for one cell, as currently grouped, for the model to regroup."""
-    current = t""
-    for name, members in groups.items():
-        listed = ", ".join(sorted(members))
-        current += t"- {name:data}: {listed:data}\n"
+    joined_members = {name: ", ".join(sorted(members)) for name, members in groups.items()}
+    current = [t"- {name:data}: {listed:data}\n" for name, listed in joined_members.items()]
     entities = Field(list[Entity])
     return t"""Values found for {question}'s cell `{cell}` ({asks}), grouped into entities, one
 for each distinct real-world value:

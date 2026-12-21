@@ -6,6 +6,72 @@ agent reads the section it is upgrading across and adapts its code. Runs recorde
 release replay as they were written (the recorded format is additive), unless an entry says
 otherwise.
 
+## 2026-12-21, since `1c8d496`
+
+### Templates
+
+- **`effective.judgment.battery` is now `judgment`, and its result `Battery` is `Judgment`.**
+  Import the new names from `effective.judgment`. The old ones still work there for this release;
+  `effective.api`, which imported `battery` for its own use, no longer has it.
+- **A template can hold a list or tuple of templates.** In a prompt,
+  `{[t"- {item:data}\n" for item in items]}` fences each item's data. Without `:data`, `markdown`
+  escapes each item's values and `plain` shows them as text. `bind` takes a list of SQL parts under
+  `:q` and binds their parameters in order. `judgment` reads each template as if you had written it
+  out, so each question and each state field needs a name of its own.
+- **An empty list or tuple now adds no text to a prompt, `markdown`, or `plain`**, where it showed
+  `[]` or `()`. To show the brackets, write `{str(items)}`. In a prompt, `{items:data}` still
+  fences `[]` as data, and a judgment still keeps an empty list as a state field.
+- **`bind` builds a query from parts:** `{part:q}` places a template, `{row:*}` a list of values as
+  parameters, and `{names:i*}` a list of quoted names. `effective.templates.joined(t", ", parts)`
+  puts a separator between parts. In SQLite, `IN ({ids:*})` matches no row when `ids` is empty; an
+  empty `{names:i*}` is refused.
+- **`bind` removes the common indentation of a multiline query, and its blank first and last
+  lines**, so `Query.sql` can differ from the template's text. Text in single or double quotes is
+  kept.
+- **A value that would become part of the structure is refused.** Pass t-strings to `bind` and
+  `joined`, which raise `NotATemplate` for a string; in a `:q` hole, a string raises
+  `SqlTemplateError`. Keep templates in a flat list of only templates: one inside a dict, a set, a
+  nested list, or a list with other values raises `StrayTemplate`. Use a list comprehension, not a
+  generator, in a hole of a prompt, a judgment, or Markdown, and under `:q`: a generator there
+  raises `OneShotIterator`. `joined` accepts one.
+- **`SqlTemplateError` takes a `Misuse` and the expression that caused it**, in place of a message.
+  To tell errors apart, match on its `misuse` rather than its text. It also has `spec`,
+  `conversion`, `kind`, and `region`.
+
+### Workflows
+
+- **`gather(a, b)` returns a tuple, in the order of its branches.** For up to five branches, a type
+  checker knows each result's type. `gather([a, b])` still returns a list, and existing calls need
+  no change. Both record their branches under the same keys.
+
+### Judgments and model calls
+
+- **`NoulAnswer.p` must be a number from 0 to 1**, where any float was accepted. NaN, a boolean,
+  and a string are refused. Correct any judge or test fixture that answers outside the range, and
+  finish under `1c8d496` any run that recorded such an answer, since replaying it raises
+  `RecordedValueRejected`. If Jev returns an invalid probability, `Jev` raises `Billed` with the
+  call's usage, and the validation error as its cause.
+
+### Runs
+
+- **A start request may not set the names in `effective.ops.SUBSTRATE_PARAMS`**, which Effective
+  sets itself: a caller could use one to turn off a required approval. Remove them from your
+  requests. `operating.start_runs` raises `ReservedParams` before it starts any run, and the
+  command line and HTTP report the refusal. A request may still carry a run's config.
+- **`runread.status` and `runread.view` look up a run's state by its task id.** An unrecognized
+  state on another run in the queue no longer prevents the lookup. `operating.start_runs` reads the
+  runs it started in one query.
+
+### Config
+
+- **The `dotenv` store reads a UTF-8 file with or without a byte order mark.** It used to take the
+  mark as part of the first variable's name.
+
+### Web pages
+
+- **`effective.interpreters.web.text_of` takes `limit=`**, the number of characters of a page's
+  text to keep. The default is unchanged.
+
 ## 2026-12-15, since `328e0dd`
 
 Where an entry says to finish runs before upgrading, finish them under `328e0dd`.

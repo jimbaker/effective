@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from effective import operating
 from effective.command import run as run_command
+from effective.ops import FORMAT_PARAM, GOVERNANCE_PARAM, ROOT_PARAM
 from effective.runs import RunState, RunStatus
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "operated_workflow.py"
@@ -84,6 +85,16 @@ def test_an_order_that_cannot_be_placed_fails_before_anyone_is_asked(store, seco
     assert [run.state for run in operating.runs(url, queue=queue)] == ["failed", "waiting"]
     (asked,) = operating.approvals(url, queue=queue)
     assert asked.run_id == "o-1"
+
+
+@pytest.mark.parametrize("mark", [GOVERNANCE_PARAM, FORMAT_PARAM, ROOT_PARAM])
+def test_a_run_asked_with_a_param_only_the_substrate_writes_is_refused(store, mark):
+    """A null governance pin would start the order ungoverned, past the approval it needs."""
+    _engine, url, queue = store
+    params = json.dumps({"run_id": "o-1", "item": "hose", "count": 2, mark: None})
+    argv = ["run", "start", "order", "--params", params, "--store", url, "--queue", queue]
+    assert run_command(system["program"](), argv) != 0
+    assert operating.runs(url, queue=queue) == []
 
 
 def test_a_run_the_system_did_not_write_has_no_words_and_no_stages():

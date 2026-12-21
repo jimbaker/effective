@@ -23,8 +23,8 @@ the processor keeps the two apart on the wire.
 | any other hole | a state field named by its dotted expression, nested |
 | literal text before a state hole | context, each state hole written as its backticked path |
 
-`effective.api.judge(name, template, output)` yields the battery as one `Judge` step keyed
-`judge:{name}` and returns the typed model; `effective.judgment.battery` is the processor.
+`effective.api.judge(name, template, output)` yields the judgment as one `Judge` step keyed
+`judge:{name}` and returns the typed model; `effective.judgment.judgment` is the processor.
 `select(name, template, candidates)` is `judge` with one `Choice` over code-found candidates and a
 no-match option. **A judgment has no `Repair`**: the same state gets the same decision, so a low
 answer is routed to escalation or a FLAG, and asking again buys only noise.

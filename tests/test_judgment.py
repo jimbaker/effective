@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from effective import RecordingHandler, ReplayHandler, TraceEntry
 from effective.api import judge, select
@@ -23,7 +23,7 @@ from effective.domain import (
 )
 from effective.engines.sqlite import SqliteApp, SqliteTaskContext
 from effective.handlers.durable import DurableHandler
-from effective.judgment import NO_MATCH, Choice, Noul, Score, TemplateError, Unasked, battery
+from effective.judgment import NO_MATCH, Choice, Noul, Score, TemplateError, Unasked, judgment
 from effective.ops import Step
 from effective.sandbox import DryRun
 from effective.telemetry import Span, traced
@@ -80,7 +80,7 @@ names = ["Alicia Smith", "Alice Smith-Jones"]
     ],
 )
 def test_the_processor_splits_state_from_questions(template, state, questions):
-    made = battery(template)
+    made = judgment(template)
     assert made.state == state
     assert made.questions == questions
 
@@ -98,7 +98,7 @@ def test_the_processor_splits_state_from_questions(template, state, questions):
 )
 def test_the_processor_refuses_an_ambiguous_template(template, refusal):
     with pytest.raises(TemplateError, match=refusal):
-        battery(template)
+        judgment(template)
 
 
 class Screened(BaseModel):
@@ -203,7 +203,7 @@ def test_answers_validate_each_shape_as_exactly_one_model():
 
 def _judgment() -> Judge[Answers]:
     """The op `_screen` yields: one choice and one noul over the visitor."""
-    made = battery(t"{visitor} Which kind? {KIND} Expected? {EXPECTED}")
+    made = judgment(t"{visitor} Which kind? {KIND} Expected? {EXPECTED}")
     return Judge(state=made.state, questions=made.questions, response_schema=Answers)
 
 
@@ -331,4 +331,16 @@ def test_consecutive_model_calls_are_consecutive_turns():
 
 def test_a_state_value_is_placed_as_json():
     when = date(2025, 12, 1)
-    assert battery(t"{when} Expected? {EXPECTED}").state["when"] == "2025-12-01"
+    assert judgment(t"{when} Expected? {EXPECTED}").state["when"] == "2025-12-01"
+
+
+@pytest.mark.parametrize("p", [1.5, -0.1, float("nan"), True, "0.5"])
+def test_a_noul_answer_is_a_probability(p):
+    """A check such as `p < 0.5` is false for both 1.5 and NaN, so either would pass it."""
+    with pytest.raises(ValidationError):
+        NoulAnswer(p=p)
+
+
+@pytest.mark.parametrize("p", [0, 1, 0.5])
+def test_a_noul_answer_takes_any_probability(p):
+    assert NoulAnswer(p=p).p == p

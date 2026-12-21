@@ -160,6 +160,14 @@ def test_a_dotenv_file_gives_each_value_as_written_and_leaves_the_environment(
     assert "EFFECTIVE_ODOO_PASSWORD" not in os.environ
 
 
+@pytest.mark.parametrize("ends", ["\n", "\r\n"], ids=["LF", "CRLF"])
+def test_a_dotenv_file_saved_with_a_byte_order_mark_holds_its_first_credential(tmp_path, ends):
+    """Notepad can save one, and the mark is no part of the first variable's name."""
+    written = f"EFFECTIVE_ODOO_PASSWORD={CANARY}{ends}OTHER=1{ends}"
+    (tmp_path / ".env").write_bytes(written.encode("utf-8-sig"))
+    assert dotenv(tmp_path / ".env", VARIABLES)(REF).reveal() == CANARY
+
+
 @pytest.mark.adversarial
 def test_a_dotenv_file_that_is_not_utf8_is_unresolved_and_holds_none_of_its_bytes(tmp_path):
     (tmp_path / ".env").write_bytes(f"EFFECTIVE_ODOO_PASSWORD={CANARY}".encode() + b"\xff\n")

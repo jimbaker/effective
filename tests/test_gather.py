@@ -13,11 +13,14 @@ These tests pin those semantics.
 import threading
 import time
 from collections.abc import Callable, Mapping
-from typing import Any
+from datetime import date
+from functools import partial
+from typing import Any, assert_type
 
 import pytest
 from test_race_shapes import until
 
+from effective import Effect
 from effective.api import append_ledger, await_event, call_tool, gather
 from effective.cost import NEWEST_FORMAT, RecordedFormat, admitted
 from effective.handlers.durable import DurableHandler
@@ -137,6 +140,84 @@ def test_gather_records_leaves_by_path_and_replays_by_reexecution():
     assert replayed == recorded
     # The branches re-ran on replay, in order, each leaf fed from the trace.
     assert counter[2:] == ["b0", "b1"]
+
+
+def test_branches_given_one_by_one_answer_in_a_tuple_each_with_its_own_type():
+    """`ty` reads the `assert_type` calls: each answer keeps its branch's type, where a list of
+    branches answers one type for them all."""
+
+    def parent() -> Effect[tuple[int, str]]:
+        count, name = yield from gather(
+            partial(call_tool, "count", {}, int), partial(call_tool, "name", {}, str)
+        )
+        assert_type(count, int)
+        assert_type(name, str)
+        both = yield from gather([partial(call_tool, "count", {}, int) for _ in range(2)])
+        assert_type(both, list[int])
+        assert both == [3, 3]
+        return (yield from gather(lambda: call_tool("count", {}, int), lambda: _named()))
+
+    def _named() -> Effect[str]:
+        return (yield from call_tool("name", {}, str))
+
+    handler = RecordingHandler(responses={"tool:count": 3, "tool:name": "cab"})
+    assert handler.run(parent) == (3, "cab")
+
+
+def _answers[T](schema: type[T]) -> Callable[[], Effect[T]]:
+    return lambda: call_tool(schema.__name__, {}, schema)
+
+
+def test_every_branch_given_one_by_one_answers_in_its_place():
+    """Up to five places are typed apart; past that, the answers share one type."""
+    day = date(2026, 3, 4)
+
+    def parent() -> Effect[None]:
+        a, b, c, d = _answers(int), _answers(str), _answers(bytes), _answers(date)
+        one = yield from gather(a)
+        assert_type(one, tuple[int])
+        three = yield from gather(a, b, c)
+        assert_type(three, tuple[int, str, bytes])
+        four = yield from gather(a, b, c, d)
+        assert_type(four, tuple[int, str, bytes, date])
+        five = yield from gather(a, b, c, d, _answers(bool))
+        assert_type(five, tuple[int, str, bytes, date, bool])
+        six = yield from gather(a, a, a, a, a, a)
+        assert_type(six, tuple[int, ...])
+        no_branches: list[Callable[[], Effect[int]]] = []
+        none = yield from gather(*no_branches)
+        assert (one, three, four) == ((1,), (1, "b", b"c"), (1, "b", b"c", day))
+        assert (five, six, none) == ((1, "b", b"c", day, True), (1,) * 6, ())
+
+    responses = {
+        "tool:int": 1,
+        "tool:str": "b",
+        "tool:bytes": b"c",
+        "tool:date": day,
+        "tool:bool": True,
+    }
+    RecordingHandler(responses=responses).run(parent)
+
+
+def test_a_run_recorded_from_a_list_of_branches_replays_with_them_given_one_by_one():
+    """A deployed workflow can change forms with runs in progress: the branches' places, and so
+    their keys, are the same."""
+    branches = [_branch("b0", []), _branch("b1", [])]
+    handler = RecordingHandler(responses=RESPONSES)
+    assert handler.run(lambda: gather(branches)) == [("b0", 100), ("b1", 200)]
+    replayed = ReplayHandler(handler.trace).run(lambda: gather(*branches))
+    assert replayed == (("b0", 100), ("b1", 200))
+
+
+@pytest.mark.parametrize("list_first", [True, False], ids=["the list first", "the list second"])
+def test_a_list_of_branches_beside_another_branch_is_refused_before_any_runs(list_first):
+    ran: list[str] = []
+    branch: Any = _branch("b0", ran)
+    given: Any = ([branch], branch) if list_first else (branch, [branch])
+
+    with pytest.raises(TypeError, match="a list of branches, or the branches one by one"):
+        RecordingHandler(responses=RESPONSES).run(lambda: gather(*given))
+    assert ran == []
 
 
 def test_gather_ledger_merges_in_branch_order():

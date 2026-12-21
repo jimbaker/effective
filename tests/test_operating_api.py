@@ -34,6 +34,7 @@ from effective.operating_api import (
     Worker,
     api,
 )
+from effective.ops import GOVERNANCE_PARAM
 from effective.permission import Governance
 
 
@@ -376,6 +377,20 @@ def test_an_act_the_verb_refuses_starts_no_worker(store):
         "/approval/approve", params={"approvals": "r-none"}, headers={"x-approver": "controller"}
     )
     assert (refused.status_code, refused.json()["resumed"], resumed) == (409, False, [])
+
+
+def test_a_run_asked_under_a_governance_its_caller_chose_is_refused_and_starts_nothing(store):
+    _, url, queue = store
+    resumed: list[str] = []
+    request = {
+        "kind": "run-request",
+        "workflow": "write-off",
+        "params": {"run_id": "r", GOVERNANCE_PARAM: None},
+        "key": "k",
+    }
+    refused = served(url, queue, resumed).post("/run/start", content=lines([request]))
+    assert (refused.status_code, refused.json()["resumed"], resumed) == (409, False, [])
+    assert operating.runs(url, queue=queue) == []
 
 
 def test_an_act_refused_partway_keeps_its_records_and_starts_no_worker(store, monkeypatch):

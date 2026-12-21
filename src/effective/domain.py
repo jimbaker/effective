@@ -87,9 +87,12 @@ class ChoiceAnswer(BaseModel):
 
 
 class NoulAnswer(BaseModel):
+    """A noul question's answer: `p`, the probability that the statement holds, a number from 0
+    to 1. A value outside that range, NaN, a boolean, or a string is refused."""
+
     model_config = ConfigDict(extra="forbid")
 
-    p: float
+    p: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
 
 
 class ScoreAnswer(BaseModel):

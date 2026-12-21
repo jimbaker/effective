@@ -77,9 +77,7 @@ def prompt(ctx: Ctx[Work], pins: Pins | None = None) -> Template:
     hole: a project names its own files, and `tree_path` admits a newline in one."""
     files = "\n".join(sorted(ctx.tree))
     retry = "" if ctx.incoming is None else RETRY
-    guides = t""
-    for name, pin in (pins or {}).items():
-        guides += t"\n\n{skill(name, pin=pin)}"
+    guides = [t"\n\n{skill(name, pin=pin)}" for name, pin in (pins or {}).items()]
     return t"{ctx.goal}\n\nProject files:\n{files:data}{guides}{retry}"
 
 

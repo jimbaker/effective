@@ -19,7 +19,7 @@ from effective.keys import Segment
 from effective.ops import LedgerRow
 from effective.permission import ApprovalPolicy, Governance
 from effective.runread import StoreNotFound, UnreadableLocation
-from effective.runs import RunState
+from effective.runs import RunState, UnmappedState
 
 WRITE_OFF = ApprovalPolicy(
     policy="approve-write-off",
@@ -132,6 +132,7 @@ def test_one_run_read_by_url_shows_its_record_its_park_and_its_ledger(store):
     rows = runread.ledger(url, by_name["ok"].run_id, queue=queue)
     assert [row["kind"] for row in rows] == ["note"]
     assert runread.status(url, by_name["ok"].task_id, queue=queue) == by_name["ok"]
+    assert runread.status(url, uuid4(), queue=queue) is None
     assert runread.view(url, by_name["ok"].task_id, queue=queue).nodes
 
     parked = by_name["parks"].task_id
@@ -232,3 +233,21 @@ def test_a_file_name_sqlite_reads_as_uri_syntax_names_that_file_and_no_other(tmp
         conn.execute("CREATE TABLE written (x)")
     made = {p.name for p in tmp_path.iterdir()} - set(before)
     assert made <= {f"{path.name}-wal", f"{path.name}-shm"}  # a WAL store's own sidecars
+
+
+def test_one_run_is_read_without_reading_the_others(tmp_path: Path):
+    """A run is read by its id alone: a store whose other runs cannot be read still shows it, and
+    reading each run a store holds costs a read of that run, not of the whole queue."""
+    url = f"sqlite:///{tmp_path / 'runs.db'}"
+    engine = open(url)
+    try:
+        _ran(engine)
+    finally:
+        engine.close()
+    by_name = {r.task_name: r for r in runread.runs(url)}
+    with closing(sqlite3.connect(tmp_path / "runs.db")) as conn, conn:
+        conn.execute("UPDATE tasks SET state = 'unknown' WHERE name = 'boom'")
+    with pytest.raises(UnmappedState):
+        runread.runs(url)
+    assert runread.status(url, by_name["ok"].task_id) == by_name["ok"]
+    assert runread.view(url, by_name["ok"].task_id).nodes

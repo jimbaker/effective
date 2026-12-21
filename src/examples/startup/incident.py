@@ -126,12 +126,8 @@ def drill(
 
 def narrow(focus: Focus, level: Level) -> Effect[Answered[Diagnosis] | Deeper[Focus]]:
     cause, meaning, question = focus.cause, CAUSES[focus.cause], focus.question
-    notes = t""
-    for source, note in focus.evidence.items():
-        notes += t"{source}: {note:data}\n"
-    remedies = t""
-    for named, does in focus.runbook.items():
-        remedies += t"- {named}: {does:data}\n"
+    notes = [t"{source}: {note:data}\n" for source, note in focus.evidence.items()]
+    remedies = [t"- {named}: {does:data}\n" for named, does in focus.runbook.items()]
     finding, settled, follow = Field(str), Field(bool), Field(str)
     remedy = Gated(str, partial(_held, focus.runbook), "a remedy the runbook does not hold")
     template = t"""An incident drill tests the cause `{cause}`, that {meaning}. The open question:

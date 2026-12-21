@@ -31,6 +31,7 @@ from effective.domain import (
     WireQuestion,
     WireScore,
 )
+from effective.templates import flattened
 
 NO_MATCH = "none of these"
 
@@ -70,7 +71,7 @@ class Unasked(ValueError):
 
 
 @dataclass(frozen=True)
-class Battery:
+class Judgment:
     """What one call asks: the state and every question over it."""
 
     state: dict[str, Any]
@@ -155,13 +156,13 @@ def _set_context(state: dict[str, Any], text: str) -> None:
     state["context"] = text
 
 
-def battery(template: Template) -> Battery:
+def judgment(template: Template) -> Judgment:
     """The processor: split `template` into state and questions by the table above."""
     state: dict[str, Any] = {}
     questions: dict[str, WireQuestion] = {}
     context: list[str] = []
     pending = ""
-    for item in template:
+    for item in flattened(template):
         match item:
             case str() as text:
                 pending += text
@@ -185,7 +186,14 @@ def battery(template: Template) -> Battery:
     _set_context(state, "".join(context).strip())
     if not questions:
         raise TemplateError("a judgment asks at least one question")
-    return Battery(state, questions)
+    return Judgment(state, questions)
+
+
+Battery = Judgment
+"""Deprecated: `Judgment`'s earlier name, kept for one release; import `Judgment`."""
+
+battery = judgment
+"""Deprecated: `judgment`'s earlier name, kept for one release; import `judgment`."""
 
 
 _ELEMENT = re.compile(r"\[(\d+)\]$")

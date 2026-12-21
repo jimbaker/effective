@@ -45,6 +45,7 @@ class FakeClient:
     asked: list[dict[str, Any]] = field(default_factory=list)
     tokens: int | None = 400
     hold: threading.Event | None = None
+    noul: float = 0.1
 
     def system_one(self, *, state, questions, model):
         self.asked.append({"state": state, "questions": questions, "model": model})
@@ -57,7 +58,7 @@ class FakeClient:
                 "kind": sdk.ChoiceAnswer(
                     choice="delivery", confidence=0.8, probabilities={"delivery": 0.8}
                 ),
-                "expected": sdk.NoulAnswer(noul=0.1),
+                "expected": sdk.NoulAnswer(noul=self.noul),
                 "size": sdk.ScoreAnswer(
                     score=1.0, confidence=0.6, legend={}, probabilities={0: 0.4, 1: 0.6}
                 ),
@@ -185,6 +186,16 @@ def test_a_judgment_whose_cap_cannot_be_written_still_raises_its_bill(tmp_path, 
     with pytest.raises(Billed) as failed:
         Jev(FakeClient(), TokenBudget(tmp_path / "spend", 10**6), estimate=0)(JUDGED)
     assert (type(failed.value.__cause__), failed.value.usage.prompt_tokens) == (OSError, 400)
+
+
+@pytest.mark.parametrize("flavor", FLAVORS)
+@pytest.mark.parametrize("noul", [1.5, -0.1, float("nan")])
+def test_an_answer_that_is_no_probability_is_refused_with_its_bill(tmp_path, flavor, noul):
+    budget = TokenBudget(tmp_path / "spend.json", 1_000_000)
+    with pytest.raises(Billed) as failed:
+        _jev(flavor, _client(flavor, noul=noul), budget)(JUDGED)
+    assert type(failed.value.__cause__) is ValidationError
+    assert (failed.value.usage.prompt_tokens, budget.spent) == (400, 400)
 
 
 def test_an_unreadable_kept_answer_is_asked_again(tmp_path):

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from _office import office_store, register_office
 
-from effective import nouns, operating
+from effective import nouns, operating, runread
 from effective.cli import group
 from effective.command import run as run_command
 
@@ -218,7 +218,7 @@ def test_a_failure_partway_through_a_stream_names_the_runs_it_started(
                 calls.append(a)
                 if len(calls) == 2:
                     if not readable:
-                        monkeypatch.setattr(operating, "run", _down)
+                        monkeypatch.setattr(runread, "opened", _down)
                     raise RuntimeError("the store went away")
                 return spawn(*a, **k)
 

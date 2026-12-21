@@ -106,9 +106,9 @@ def environ(variables: Mapping[str, str]) -> Credentials:
 
 def dotenv(at: str | Path, variables: Mapping[str, str]) -> Credentials:
     """The store that reads, at each call, the variable `variables` names for a reference's name
-    from the `.env` file `at`, taking each value as written, with no `${...}` expanded. The file
-    is read and never loaded into the environment. A relative `at` is read from the working
-    directory when the store is built."""
+    from the `.env` file `at`, UTF-8 with or without a byte order mark, taking each value as
+    written, with no `${...}` expanded. The file is read and never loaded into the environment. A
+    relative `at` is read from the working directory when the store is built."""
     path, named = Path(at).absolute(), dict(variables)
 
     def resolved(ref: SecretRef) -> Secret:
@@ -116,7 +116,7 @@ def dotenv(at: str | Path, variables: Mapping[str, str]) -> Credentials:
         value = None
         if (variable := named.get(ref.name)) is not None and path.is_file():
             with suppress(UnicodeDecodeError):
-                value = dotenv_values(path, interpolate=False).get(variable)
+                value = dotenv_values(path, interpolate=False, encoding="utf-8-sig").get(variable)
         if not value:
             raise Unresolved(ref, str(path))
         return Secret(ref, value)

@@ -406,9 +406,7 @@ def brief(
 ) -> Template:
     """What the model sees of the research: the question, the cells, the cell this lead is for,
     and one page, fenced as data because it comes from the open web. Never the evidence so far."""
-    asked = t""
-    for name, asks in cells.items():
-        asked += t"- {name}: {asks}\n"
+    asked = [t"- {name}: {asks}\n" for name, asks in cells.items()]
     focus, url, text = lead.cell, page.final, page.text
     claims, leads = Field(list[Claim]), Field(list[Next])
     belonging, quoting = (ANY_PART, NEAREST) if judged else (OWN, COMPLETE)

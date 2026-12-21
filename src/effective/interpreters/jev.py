@@ -150,7 +150,7 @@ class Jev:
         )
         with billed(usage):
             reserved.settle(self.estimate if tokens is None else tokens)
-        return Answers({name: _answer(a) for name, a in response.answers.items()}), usage
+            return Answers({name: _answer(a) for name, a in response.answers.items()}), usage
 
     def _system_one(
         self, state: dict[str, Any], questions: dict[str, jev.Choice | jev.Noul | jev.Score]

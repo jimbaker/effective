@@ -11,7 +11,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from string.templatelib import Template
-from typing import Any, Never, assert_never, cast
+from typing import Any, Never, assert_never, cast, overload
 
 from pydantic import BaseModel
 
@@ -22,10 +22,10 @@ from effective.judgment import (
     NO_MATCH,
     Choice,
     TemplateError,
-    battery,
     checked,
     field_names,
     gathered,
+    judgment,
 )
 from effective.keys import Index, Key, Name, compose_key, scope_prefix
 from effective.ops import (
@@ -74,7 +74,7 @@ def judge[M: BaseModel](name: str, template: Template, output: type[M]) -> Effec
     """Ask every question in `template` in one `Judge`; `output`'s fields are the question names.
 
     The step is named `name`, an atom."""
-    asked = battery(template)
+    asked = judgment(template)
     if (fields := field_names(asked.questions)) != set(output.model_fields):
         raise TemplateError(f"questions {sorted(fields)} != fields {sorted(output.model_fields)}")
     op = Judge(state=asked.state, questions=asked.questions, response_schema=Answers)
@@ -113,7 +113,7 @@ def select(
     if len(options) != len(candidates) or no_match in options:
         raise TemplateError("candidates must be distinct and exclude the no-match option")
     pick = Choice({**options, no_match: None})
-    chosen = yield from judge(name, template + t"{pick}", _Selection)
+    chosen = yield from judge(name, t"{template}{pick}", _Selection)
     return chosen.pick
 
 
@@ -279,8 +279,44 @@ def respawn_generation(
     )
 
 
-def gather[T](branches: Sequence[Callable[[], Effect[T]]]) -> Effect[list[T]]:
+type _Branch[T] = Callable[[], Effect[T]]
+
+_NO_BRANCH: Any = object()
+"""What `gather()` is given when an empty list of branches is unpacked into it."""
+
+
+@overload
+def gather[T](branches: Sequence[_Branch[T]]) -> Effect[list[T]]: ...
+@overload
+def gather[A](a: _Branch[A], /) -> Effect[tuple[A]]: ...
+@overload
+def gather[A, B](a: _Branch[A], b: _Branch[B], /) -> Effect[tuple[A, B]]: ...
+@overload
+def gather[A, B, C](a: _Branch[A], b: _Branch[B], c: _Branch[C], /) -> Effect[tuple[A, B, C]]: ...
+@overload
+def gather[A, B, C, D](
+    a: _Branch[A], b: _Branch[B], c: _Branch[C], d: _Branch[D], /
+) -> Effect[tuple[A, B, C, D]]: ...
+@overload
+def gather[A, B, C, D, E](
+    a: _Branch[A], b: _Branch[B], c: _Branch[C], d: _Branch[D], e: _Branch[E], /
+) -> Effect[tuple[A, B, C, D, E]]: ...
+@overload
+def gather[T](*branches: _Branch[T]) -> Effect[tuple[T, ...]]: ...
+def gather(
+    branches: Sequence[_Branch[Any]] | _Branch[Any] = _NO_BRANCH, *others: _Branch[Any]
+) -> Effect[Any]:
     """Run independent sub-workflows concurrently; join their results in branch order.
+
+    Give the branches one by one when there are a few, each with an answer of its own type, and
+    as a list when the data says how many there are:
+
+        email, found = yield from gather(partial(received, id), partial(compared, id))
+        pages = yield from gather([partial(fetch, url) for url in urls])
+
+    The first answers a tuple, typed position by position for up to five branches, and the second
+    a list. Both place the branches alike, so a run recorded under one form replays under the
+    other.
 
     The applicative combinator: ``results = yield from gather([b0, b1, ...])`` where each
     ``bi`` is a thunk returning an ``Effect``. Results come back indexed by branch position,
@@ -294,8 +330,14 @@ def gather[T](branches: Sequence[Callable[[], Effect[T]]]) -> Effect[list[T]]:
     the round incomplete, and the refusals arrive on the resume that completes it. Any other
     error is a task-level failure, which retry-with-replay converges.
     """
-    raw = yield Gather(branches=tuple(branches))
-    return cast(list[T], raw)
+    if branches is _NO_BRANCH:
+        return tuple((yield Gather(branches=())))
+    one_by_one = callable(branches)
+    if others and not (one_by_one and all(map(callable, others))):
+        raise TypeError("gather takes a list of branches, or the branches one by one")
+    if one_by_one:
+        return tuple((yield Gather(branches=(cast(_Branch[Any], branches), *others))))
+    return (yield Gather(branches=tuple(branches)))
 
 
 def quorum[T](

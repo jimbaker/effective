@@ -123,6 +123,7 @@ from effective.operating import (
     QueueRecord,
     QueuesShown,
     Registration,
+    ReservedParams,
     RevocationRecord,
     Revoking,
     RunRecord,
@@ -884,7 +885,7 @@ def runs_started(
             assert_never(unreachable)
     try:
         return operating.start_runs(chosen.store, register, wanted, queue=chosen.queue)
-    except NotRegistered as refused:
+    except (NotRegistered, ReservedParams) as refused:
         return Refusal(t"{refused}")
     except PartlyStarted as partly:
         return Records(partly.started, refused=Refusal(t"{partly}", code=1))

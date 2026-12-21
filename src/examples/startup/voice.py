@@ -81,9 +81,7 @@ def pages(tickets: Sequence[str]) -> Effect[Sequence[Sequence[str]]]:
 
 
 def observe(page: Sequence[str]) -> Effect[Themes]:
-    tickets = t""
-    for ticket in page:
-        tickets += t"- {ticket:data}\n"
+    tickets = [t"- {ticket:data}\n" for ticket in page]
     themes = Field(dict[str, int])
     template = t"""Support tickets:
 {tickets}Name each problem these tickets raise, with how many tickets raise it: {themes}"""
@@ -105,9 +103,7 @@ def merged(counts: Sequence[Themes]) -> Effect[Themes]:
 
 
 def consolidate(current: Themes) -> Effect[Themes]:
-    listed = t""
-    for name, tickets in current.items():
-        listed += t"- {name:data}: {tickets}\n"
+    listed = [t"- {name:data}: {tickets}\n" for name, tickets in current.items()]
     themes = Field(dict[str, int])
     template = t"""Themes from support tickets, with their ticket counts:
 {listed}Merge themes that name the same problem, adding their counts: {themes}"""

@@ -109,7 +109,7 @@ from effective.keys import AuthorityTag, Index, Key, Run, Segment
 from effective.keys.grammar import KeySyntaxError
 from effective.ledgerread import StoredRow
 from effective.markdown import plain
-from effective.ops import CONFIG_PARAM, ROOT_PARAM
+from effective.ops import CONFIG_PARAM, ROOT_PARAM, SUBSTRATE_PARAMS
 from effective.parked import ParkedTask, answer, pending_key, revoke_at
 from effective.permission import (
     REQUESTED,
@@ -1499,6 +1499,20 @@ class NotRegistered(LookupError):
         return f"no workflow {self.workflow!r} is registered: one of {', '.join(self.registered)}"
 
 
+class ReservedParams(ValueError):
+    """A run asked with params only the substrate writes (`effective.ops.SUBSTRATE_PARAMS`), as a
+    spawn a workflow yields may not carry them: a caller cannot start a run under a governance,
+    format, root, or budget carry it chose."""
+
+    def __init__(self, workflow: str, names: Sequence[str]) -> None:
+        super().__init__(workflow, names)
+        self.workflow, self.names = workflow, tuple(names)
+
+    def __str__(self) -> str:
+        named = ", ".join(self.names)
+        return f"a run of {self.workflow!r} cannot be asked with {named}: the engine sets them"
+
+
 class _Registrar:
     """An engine for a registration to register on that records each workflow and runs nothing."""
 
@@ -1564,7 +1578,8 @@ def start_runs(
 ) -> list[RunRecord]:
     """Enqueue a run for each request `wanted` in `store`, in order, and return each run's record
     as it stands, `ready` until a worker claims it. Every request's workflow is checked before any
-    run is enqueued; each request is then enqueued in turn, and a failure after the first raises
+    run is enqueued, and one whose params name one only the substrate writes is refused
+    (`ReservedParams`); each request is then enqueued in turn, and a failure after the first raises
     `PartlyStarted`, naming the runs the earlier ones started, with their records when the store
     can still be read. A second request under one key returns
     the run the first started. A SQLite store is made if need be."""
@@ -1572,6 +1587,8 @@ def start_runs(
     for one in wanted:
         if one.workflow not in names:
             raise NotRegistered(one.workflow, names)
+        if marks := sorted(name for name in one.params if name in SUBSTRATE_PARAMS):
+            raise ReservedParams(one.workflow, marks)
     task_ids: list[UUID] = []
     try:
         with opened(store, queue, create=True) as engine:
@@ -1590,10 +1607,12 @@ def start_runs(
 
 
 def _runs_of(store: Location, task_ids: Sequence[UUID], queue: str) -> list[RunRecord]:
-    """The runs just started under `task_ids`, as they stand."""
-    started = [run(store, task_id, queue=queue) for task_id in task_ids]
-    assert None not in started, "a run just started is in its store"
-    return [found for found in started if found is not None]
+    """The runs just started under `task_ids`, as they stand, read in one query and returned in
+    the order of `task_ids`."""
+    with runread.opened(store, queue=queue) as reads:
+        found = {status.task_id: status for status in reads.runs(task_ids)}
+    assert set(task_ids) <= set(found), "a run just started is in its store"
+    return [_record(found[task_id], queue) for task_id in task_ids]
 
 
 def start(

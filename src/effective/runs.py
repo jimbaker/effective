@@ -18,7 +18,9 @@ The failure needs no decision: both engines keep the SDK's record of a failed ru
 its text either way.
 """
 
+import json
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -127,9 +129,10 @@ def _state(raw: str, states: dict[str, RunState] = _SQLITE_STATES) -> RunState:
     return states[raw]
 
 
-def _sqlite_runs(queue: str) -> Template:
-    """Every run of `queue`, newest first, with `waiting_on` answered only where the task is
-    parked.
+def _sqlite_runs(queue: str, task_ids: Iterable[UUID] | None = None) -> Template:
+    """Every run of `queue`, or those `task_ids` names, newest first, with `waiting_on` answered
+    only where the task is parked. Runs asked for by id are selected by the table's key, so a read
+    of one run reads that run alone.
 
     **A park is a STATE.** `tasks.waiting_event` names the event a park registered under, and the
     claim that takes the task out of `waiting` is what ends that park, so a sleep, a retry or a
@@ -142,11 +145,17 @@ def _sqlite_runs(queue: str) -> Template:
     *what this run is parked on*, and a run whose deadline is running out is parked on it right up
     to the claim that ends it. Showing the name is how an operator sees the wait they are about to
     lose."""
-    return (
-        t"SELECT task_id, name, state, failure, "
-        t"  CASE WHEN state = 'waiting' THEN waiting_event END, params "
-        t"FROM tasks WHERE queue = {queue} ORDER BY rowid DESC"
-    )
+    if task_ids is None:
+        chosen = t""
+    else:
+        asked = json.dumps([str(task_id) for task_id in task_ids])
+        chosen = t"AND task_id IN (SELECT value FROM json_each({asked}))"
+    return t"""
+        SELECT task_id, name, state, failure,
+               CASE WHEN state = 'waiting' THEN waiting_event END, params
+        FROM tasks
+        WHERE queue = {queue} {chosen:q}
+        ORDER BY rowid DESC"""
 
 
 def read_sqlite_runs(path: str | Path, *, queue: str = "default") -> tuple[RunStatus, ...]:
@@ -164,10 +173,13 @@ def read_sqlite_runs(path: str | Path, *, queue: str = "default") -> tuple[RunSt
 
 
 def read_sqlite_runs_conn(
-    conn: sqlite3.Connection, *, queue: str = "default"
+    conn: sqlite3.Connection,
+    *,
+    queue: str = "default",
+    task_ids: Iterable[UUID] | None = None,
 ) -> tuple[RunStatus, ...]:
     """`read_sqlite_runs` over an ALREADY-OPEN connection — an `:memory:` store has no path to
-    reopen. Mirrors the pair in `checkpoints` and `parked`."""
+    reopen. Mirrors the pair in `checkpoints` and `parked`. Given `task_ids`, only those runs."""
     return tuple(
         RunStatus(
             task_id=task_id,
@@ -179,25 +191,32 @@ def read_sqlite_runs_conn(
             params=read_json(params) if params else None,
         )
         for task_id, name, state, failure, waiting_event, params in conn.execute(
-            *bind(_sqlite_runs(queue))
+            *bind(_sqlite_runs(queue, task_ids))
         )
     )
 
 
 def read_absurd_runs(
-    conn: psycopg.Connection[Any], *, queue: str = "default"
+    conn: psycopg.Connection[Any],
+    *,
+    queue: str = "default",
+    task_ids: Iterable[UUID] | None = None,
 ) -> tuple[RunStatus, ...]:
-    """Every task on an Absurd queue, newest first, joined to its latest attempt.
+    """Every task on an Absurd queue, or those `task_ids` names, newest first, joined to its
+    latest attempt. Tasks asked for by id are selected by the table's key.
 
     The task row holds the state; its latest attempt, `t.last_attempt_run`, holds the failure and
     the wake event, so the join gives one row per task, as `read_absurd_parked`'s does. A task
     never claimed has a pending attempt of its own, so the join keeps every task."""
     r_tbl, t_tbl = queue_table("r", queue), queue_table("t", queue)
+    chosen = t"" if task_ids is None else t"WHERE t.task_id = ANY({list(task_ids)})"
     rows = conn.execute(
-        t"SELECT t.task_id, t.task_name, t.state, r.wake_event, r.failure_reason, t.params "
-        t"FROM absurd.{t_tbl:i} t "
-        t"LEFT JOIN absurd.{r_tbl:i} r ON r.run_id = t.last_attempt_run "
-        t"ORDER BY t.enqueue_at DESC, t.task_id DESC"
+        t"""
+        SELECT t.task_id, t.task_name, t.state, r.wake_event, r.failure_reason, t.params
+        FROM absurd.{t_tbl:i} t
+        LEFT JOIN absurd.{r_tbl:i} r ON r.run_id = t.last_attempt_run
+        {chosen:q}
+        ORDER BY t.enqueue_at DESC, t.task_id DESC"""
     ).fetchall()
     return tuple(
         RunStatus(

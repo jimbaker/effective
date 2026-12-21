@@ -35,6 +35,8 @@ from string.templatelib import Interpolation, Template
 from typing import Any, assert_never
 from unicodedata import combining, east_asian_width
 
+from effective.templates import nested
+
 PUNCTUATION = frozenset("\\`*_[]<>|~#&")
 """Characters escaped in a hole's text: each can open or close markdown here, or, as `&` can,
 start an entity a renderer would resolve."""
@@ -126,8 +128,10 @@ def plain(template: Template) -> str:
         match item:
             case str() as text:
                 parts.append(text)
-            case Interpolation(value=Template() as nested):
-                parts.append(plain(nested))
+            case Interpolation(value=value, expression=held) if (
+                subs := nested(value, held)
+            ) is not None:
+                parts.extend(plain(sub) for sub in subs)
             case Interpolation() as hole:
                 parts.append(_text(hole))
             case unreachable:
@@ -141,8 +145,10 @@ def _render(template: Template, *, cell: bool) -> Markdown:
         match item:
             case str() as text:
                 parts.append(_PIPE.sub(r"\1\\|", text) if cell else text)
-            case Interpolation(value=Template() as nested):
-                parts.append(_render(nested, cell=cell))
+            case Interpolation(value=value, expression=held) if (
+                subs := nested(value, held)
+            ) is not None:
+                parts.extend(_render(sub, cell=cell) for sub in subs)
             case Interpolation(value=Markdown() as rendered):
                 parts.append(_PIPE.sub(r"\1\\|", rendered) if cell else rendered)
             case Interpolation(format_spec="code") as hole:

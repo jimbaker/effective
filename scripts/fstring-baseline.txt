@@ -605,14 +605,6 @@ src/effective/skills.py :: 'unparseable frontmatter line: ' :: raise -> structur
 src/effective/spawning.py :: ': ' :: raise -> structured exception :: 2
 src/effective/spawning.py :: 'child task  failed of : ' :: raise -> structured exception
 src/effective/sql.py :: 'inside a "quoted identifier". Interpolate the identifier itself with the identifier spec — t"… FROM {table:}", which quotes it for you — not inside the quotes' :: text
-src/effective/sql.py :: 'interpolation {!} carries a conversion. A parameter is passed to the driver as a Python value, so converting it to text here would bind a different value than the template says. Convert it before composing.' :: raise -> structured exception
-src/effective/sql.py :: 'interpolation {:} carries a format spec this DSL does not define. The slot belongs to the processor:  means a quoted identifier, and a bare hole is a bound parameter. Render the value before composing.' :: raise -> structured exception
-src/effective/sql.py :: 'interpolation {} is .' :: raise -> structured exception
-src/effective/sql.py :: 'interpolation {} is a  — a driver binds one scalar per placeholder. For an IN list, compose one hole per element (the arity has to reach the SQL); for a JSON column, serialize it first.' :: raise -> structured exception
-src/effective/sql.py :: 'the SQL carries a manual  placeholder () — mixing hand-written placeholders with interpolations permutes the parameter order silently. Write the value as an interpolation instead.' :: raise -> structured exception
-src/effective/sql.py :: '{:} contains a NUL, which cannot be quoted.' :: raise -> structured exception
-src/effective/sql.py :: '{:} is a , not a str — an identifier is a name. Drop the : spec to bind it as a value.' :: raise -> structured exception
-src/effective/sql.py :: '{:} is empty — not an identifier.' :: raise -> structured exception
 src/effective/sweeps/fstring.py :: '\n f-strings outside a designated position' :: text
 src/effective/sweeps/fstring.py :: '\nfstring-sweep:  baselined,  new,  stale,  hoisted' :: text
 src/effective/sweeps/fstring.py :: ': :  baselined,  left; ' :: text

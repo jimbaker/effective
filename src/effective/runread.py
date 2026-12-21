@@ -87,8 +87,8 @@ class _SqliteReads:
         self.conn = conn
         self.queue = queue
 
-    def runs(self) -> tuple[RunStatus, ...]:
-        return read_sqlite_runs_conn(self.conn, queue=self.queue)
+    def runs(self, task_ids: Iterable[UUID] | None = None) -> tuple[RunStatus, ...]:
+        return read_sqlite_runs_conn(self.conn, queue=self.queue, task_ids=task_ids)
 
     def queues(self) -> tuple[str, ...]:
         # A SQLite store makes a queue by writing on it, so its queues are those its runs, its
@@ -165,8 +165,8 @@ class _AbsurdReads:
         self.conn = conn
         self.queue = queue
 
-    def runs(self) -> tuple[RunStatus, ...]:
-        return read_absurd_runs(self.conn, queue=self.queue)
+    def runs(self, task_ids: Iterable[UUID] | None = None) -> tuple[RunStatus, ...]:
+        return read_absurd_runs(self.conn, queue=self.queue, task_ids=task_ids)
 
     def queues(self) -> tuple[str, ...]:
         rows = self.conn.execute("SELECT queue_name FROM absurd.list_queues() ORDER BY 1")
@@ -377,7 +377,7 @@ def parks(store: Location, task_id: UUID, *, queue: str = "default") -> tuple[Pa
 def status(store: Location, task_id: UUID, *, queue: str = "default") -> RunStatus | None:
     """This run's engine row, or `None` for a task id the store does not hold."""
     with opened(store, queue=queue) as reads:
-        return next((r for r in reads.runs() if r.task_id == task_id), None)
+        return next(iter(reads.runs([task_id])), None)
 
 
 def ledger(store: Location, run_id: str, *, queue: str = "default") -> tuple[dict, ...]:
@@ -417,7 +417,7 @@ def view(
     with opened(store, queue=queue) as reads:
         committed = reads.tape(task_id)
         run_graph, parked = _graph(reads, task_id, committed, telemetry)
-        run = next((r for r in reads.runs() if r.task_id == task_id), None)
+        run = next(iter(reads.runs([task_id])), None)
         return run_view(
             project(run_graph) if project else run_graph,
             ledger=reads.ledger(run.run_id if run else str(task_id)),

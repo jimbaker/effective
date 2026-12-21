@@ -9,10 +9,11 @@ hole whose *value* cannot be one parameter. Each refusal exists because the proc
 """
 
 import sqlite3
+from string.templatelib import Interpolation, Template
 
 import pytest
 
-from effective.sql import PLACEHOLDER, Query, SqlTemplateError, bind, quote_identifier
+from effective.sql import PLACEHOLDER, Misuse, Query, SqlTemplateError, bind, quote_identifier
 
 # --- composition: structure out, data aside -----------------------------------------------
 
@@ -83,6 +84,164 @@ def test_a_nul_bearing_identifier_is_refused():
         quote_identifier("c_\x00default", "table")
 
 
+# --- layout: the processed SQL keeps the template's lines and indentation -------------------
+
+
+def test_a_multiline_query_keeps_its_lines_without_the_source_indentation():
+    queue = "default"
+    query = bind(t"""
+        SELECT state
+        FROM tasks
+        WHERE queue = {queue}""")
+    assert query.sql == "SELECT state\nFROM tasks\nWHERE queue = ?"
+
+
+def test_a_multiline_fragment_is_indented_to_its_hole():
+    queue, task_id, state = "default", "t-1", "waiting"
+    chosen = t"""
+        AND task_id = {task_id}
+        AND state = {state}"""
+    query = bind(t"""
+        SELECT state
+        FROM tasks
+        WHERE queue = {queue}
+          {chosen:q}
+        ORDER BY rowid""")
+    assert query == Query(
+        "SELECT state\nFROM tasks\nWHERE queue = ?\n  AND task_id = ?\n  AND state = ?\n"
+        "ORDER BY rowid",
+        ("default", "t-1", "waiting"),
+    )
+
+
+def test_layout_leaves_a_multiline_string_literal_as_written():
+    query = bind(t"""
+        SELECT 'line1
+        line2' AS v""")
+    assert query.sql == "SELECT 'line1\n        line2' AS v"
+
+
+def test_layout_leaves_a_literal_inside_a_fragment_as_written():
+    quoted = t"""
+        'x
+    y'"""
+    assert (
+        bind(t"""
+        SELECT
+            {quoted:q} AS v""").sql
+        == "SELECT\n    'x\n    y' AS v"
+    )
+
+
+def test_layout_leaves_a_quoted_identifier_as_written(conn):
+    name = "a\n    b"
+    query = bind(t"""
+        SELECT task_id
+        FROM {name:i}""")
+    assert query.sql == 'SELECT task_id\nFROM "a\n    b"'
+
+
+def test_a_blank_last_line_is_dropped():
+    assert (
+        bind(t"""
+        SELECT 1
+        """).sql
+        == "SELECT 1"
+    )
+
+
+def test_a_blank_last_line_after_a_comment_is_dropped():
+    assert (
+        bind(t"""
+        SELECT 1 -- one
+        """).sql
+        == "SELECT 1 -- one"
+    )
+
+
+# --- a spread: a sequence unfolded into the SQL, one element at a time ---------------------
+
+
+def test_a_spread_hole_binds_each_value_with_commas_between():
+    table, row = "orders", (1, "paper", 12.5)
+    assert bind(t"INSERT INTO {table:i} VALUES ({row:*})") == Query(
+        'INSERT INTO "orders" VALUES (?, ?, ?)', row
+    )
+
+
+def test_an_identifier_spread_quotes_each_name():
+    columns = ["order_id", "item"]
+    assert bind(t"SELECT {columns:i*} FROM orders").sql == (
+        'SELECT "order_id", "item" FROM orders'
+    )
+
+
+def test_a_spread_in_list_reaches_the_driver_with_its_arity(conn):
+    for name in "abc":
+        conn.execute(*bind(t"INSERT INTO checkpoints (name) VALUES ({name})"))
+    wanted = ["a", "c"]
+    rows = conn.execute(
+        *bind(t"SELECT name FROM checkpoints WHERE name IN ({wanted:*})")
+    ).fetchall()
+    assert sorted(rows) == [("a",), ("c",)]
+
+
+def test_an_empty_spread_is_the_empty_set(conn):
+    for name in "ab":
+        conn.execute(*bind(t"INSERT INTO checkpoints (name) VALUES ({name})"))
+    wanted: list[str] = []
+    found = bind(t"SELECT name FROM checkpoints WHERE name IN ({wanted:*})")
+    kept = bind(t"SELECT name FROM checkpoints WHERE name NOT IN ({wanted:*})")
+    assert conn.execute(*found).fetchall() == []
+    assert sorted(conn.execute(*kept).fetchall()) == [("a",), ("b",)]
+
+
+def test_an_empty_identifier_spread_is_refused():
+    columns: list[str] = []
+    with pytest.raises(SqlTemplateError) as refused:
+        bind(t"SELECT {columns:i*} FROM checkpoints")
+    assert refused.value.misuse is Misuse.NO_NAMES
+
+
+@pytest.mark.parametrize(("spec", "bad"), [("*", "abc"), ("*", 3), ("i*", "abc")])
+def test_a_spread_of_anything_but_a_list_or_tuple_is_refused(spec, bad):
+    with pytest.raises(SqlTemplateError, match="bad"):
+        bind(Template("SELECT ", Interpolation(bad, "bad", None, spec)))
+
+
+# --- a fragment: a template inside a template ----------------------------------------------
+
+
+def test_a_fragment_composes_inside_its_template_with_its_parameters_in_order():
+    queue, task_id = "default", "t-1"
+    chosen = t"AND task_id = {task_id} "
+    query = bind(t"SELECT state FROM tasks WHERE queue = {queue} {chosen:q}ORDER BY rowid")
+    assert query == Query(
+        "SELECT state FROM tasks WHERE queue = ? AND task_id = ? ORDER BY rowid",
+        ("default", "t-1"),
+    )
+
+
+def test_an_empty_fragment_composes_to_nothing():
+    queue, chosen = "default", t""
+    assert bind(t"SELECT 1 FROM tasks WHERE queue = {queue} {chosen:q}") == Query(
+        "SELECT 1 FROM tasks WHERE queue = ? ", ("default",)
+    )
+
+
+def test_a_fragment_is_held_to_the_same_refusals_as_its_template():
+    prefix = "a"
+    chosen = t"AND name LIKE '{prefix}%'"
+    with pytest.raises(SqlTemplateError, match="prefix"):
+        bind(t"SELECT 1 FROM tasks WHERE 1 {chosen:q}")
+
+
+@pytest.mark.parametrize("bad", ["AND 1", 42])
+def test_a_fragment_hole_holding_no_template_is_refused(bad):
+    with pytest.raises(SqlTemplateError, match="bad"):
+        bind(t"SELECT 1 FROM tasks WHERE 1 {bad:q}")
+
+
 # --- the refusals a Template makes possible and an f-string cannot --------------------------
 
 
@@ -135,7 +294,7 @@ def test_a_placeholder_inside_a_string_literal_is_data_not_a_placeholder():
 
 def test_an_undefined_format_spec_is_refused_rather_than_silently_dropped():
     n = 7
-    with pytest.raises(SqlTemplateError, match="format spec this DSL does not define"):
+    with pytest.raises(SqlTemplateError, match="carries a format spec this DSL"):
         bind(t"SELECT {n:03d}")
 
 
@@ -147,8 +306,9 @@ def test_a_conversion_is_refused_rather_than_binding_a_different_value():
 
 @pytest.mark.parametrize("ids", [[1, 2], (1, 2), {1, 2}, {"a": 1}])
 def test_a_container_value_is_refused_with_the_fix_named(ids):
-    with pytest.raises(SqlTemplateError, match="one scalar per placeholder"):
+    with pytest.raises(SqlTemplateError, match=r"\{ids:\*\}") as refused:
         bind(t"SELECT 1 FROM t WHERE id IN {ids}")
+    assert refused.value.misuse is Misuse.CONTAINER
 
 
 # --- against the real driver: the safety property, executed -------------------------------

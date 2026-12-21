@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 import pytest
+from tdom import html
 
 from effective.cache import Cache, FileStore
 from effective.cost import Usage
@@ -51,7 +52,15 @@ def test_the_main_text_leaves_out_layout_and_a_repeated_passage():
 
 
 def test_text_is_cut_at_the_limit():
-    assert len(text_of("<p>" + "word " * LIMIT + "</p>")) == LIMIT
+    words = "word " * LIMIT
+    assert len(text_of(str(html(t"<p>{words}</p>")))) == LIMIT
+
+
+def test_a_caller_may_name_a_longer_limit():
+    filler = "x" * LIMIT
+    page = str(html(t"<p>{filler} total 12.34</p>"))
+    assert "12.34" not in text_of(page)
+    assert text_of(page, limit=2 * LIMIT).endswith("total 12.34")
 
 
 def test_links_are_absolute_web_links_kept_once_with_their_first_anchor_text():
