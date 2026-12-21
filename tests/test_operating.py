@@ -6,6 +6,7 @@ import json
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,8 +23,8 @@ from _office import (
 )
 from pydantic import ValidationError
 
-from effective import nouns, operating, runread
-from effective.api import await_event, call_tool, compose_key
+from effective import Ordinal, Subject, nouns, operating, runread
+from effective.api import await_event, call_tool, compose_key, gather
 from effective.cost import MeteredInterpreter, Usage
 from effective.engines import open
 from effective.engines.sqlite import SqliteApp, SqliteLedger
@@ -104,6 +105,11 @@ def test_an_approval_shows_its_request_and_the_effect_a_decision_binds(store):
     assert settled.state == "completed"
 
 
+def _unreached(op):
+    """What a workflow that only waits on people reaches: nothing."""
+    raise AssertionError(op)
+
+
 def _reviews(run_id: str):
     return (yield from await_event(compose_key(t"review:{Segment(run_id)}"), dict))
 
@@ -113,9 +119,9 @@ def test_a_run_waiting_on_its_own_await_is_waiting_and_no_approval(store):
 
     @engine.register_task("review")
     def reviewed(params, ctx):
-        return DurableHandler(
-            ctx, MeteredInterpreter(llm=lambda _op: ({}, Usage()), tools=lambda _op: "ran")
-        ).run(lambda: _reviews(params["run_id"]))
+        return DurableHandler(ctx, MeteredInterpreter(llm=_unreached, tools=_unreached)).run(
+            lambda: _reviews(params["run_id"])
+        )
 
     engine.spawn("review", {"run_id": "r-review"})
     work(engine)
@@ -155,7 +161,7 @@ def test_a_store_policy_lists_by_the_name_its_requests_are_filtered_by(store):
     def written_off_under_the_root(params, ctx):
         return DurableHandler(
             ctx,
-            MeteredInterpreter(llm=lambda _op: ({}, Usage()), tools=lambda _op: "ran"),
+            MeteredInterpreter(llm=_unreached, tools=_unreached),
             ledger=ledger_of(engine, run_id),
         ).run(lambda: writes_off(run_id, 500))
 
@@ -174,7 +180,7 @@ def test_an_approval_is_found_whatever_ledger_id_its_run_writes_under(store):
     def claimed(params, ctx):
         return DurableHandler(
             ctx,
-            MeteredInterpreter(llm=lambda _op: ({}, Usage()), tools=lambda _op: "ran"),
+            MeteredInterpreter(llm=_unreached, tools=_unreached),
             ledger=ledger_of(engine, ledger_id),
             governance=OFFICE,
         ).run(lambda: writes_off(ledger_id, 500))
@@ -213,7 +219,7 @@ def test_a_fork_waiting_on_its_bases_approval_is_listed(store):
             seed=seed,
             fork_point=Key.parse(base_park.wake_event),
             hypothetical_ledger=ledger,
-            domain=MeteredInterpreter(llm=lambda _op: ({}, Usage()), tools=lambda _op: "ran"),
+            domain=MeteredInterpreter(llm=_unreached, tools=_unreached),
             forked_from=base.run_id,
             forked_at_event="fork",
             base_params=status.params or {},
@@ -232,7 +238,7 @@ def test_a_request_in_a_ledger_that_names_no_run_is_listed_with_none(store):
     def unnamed(params, ctx):
         return DurableHandler(
             ctx,
-            MeteredInterpreter(llm=lambda _op: ({}, Usage()), tools=lambda _op: "ran"),
+            MeteredInterpreter(llm=_unreached, tools=_unreached),
             ledger=ledger_of(engine, None),
             governance=OFFICE,
         ).run(lambda: writes_off(params["claim"], 500))
@@ -255,7 +261,7 @@ def test_a_forks_own_request_never_replaces_its_bases(store):
         return (yield from writes_off(run_id, choice["amount"]))
 
     def domain():
-        return MeteredInterpreter(llm=lambda _op: ({}, Usage()), tools=lambda _op: "ran")
+        return MeteredInterpreter(llm=_unreached, tools=_unreached)
 
     @engine.register_task("write-off")
     def base_task(params, ctx):
@@ -555,9 +561,9 @@ def test_an_event_sent_resumes_the_run_that_waits_on_it(store):
 
     @engine.register_task("review")
     def reviewed(params, ctx):
-        return DurableHandler(
-            ctx, MeteredInterpreter(llm=lambda _op: ({}, Usage()), tools=lambda _op: "ran")
-        ).run(lambda: _reviews(params["run_id"]))
+        return DurableHandler(ctx, MeteredInterpreter(llm=_unreached, tools=_unreached)).run(
+            lambda: _reviews(params["run_id"])
+        )
 
     engine.spawn("review", {"run_id": "r-review"})
     work(engine)
@@ -568,6 +574,61 @@ def test_an_event_sent_resumes_the_run_that_waits_on_it(store):
     done = operating.run(url, waiting.task_id, queue=queue)
     assert done is not None
     assert done.state == "completed"
+
+
+def _typed(run_id: str):
+    """Two readings a person types, each awaited in a branch of its own."""
+
+    def typed(index: int):
+        asked = yield from await_event(_reading(run_id, index), dict)
+        return asked["by"]
+
+    return (yield from gather([partial(typed, 0), partial(typed, 1)]))
+
+
+def _reading(run_id: str, index: int) -> Key:
+    return compose_key(t"typed:{Subject(run_id)},{Ordinal(index)}")
+
+
+def test_an_event_sent_to_a_run_reaches_the_wait_its_workflow_named_in_a_gather(store):
+    engine, url, queue = store
+
+    @engine.register_task("typing")
+    def typing(params, ctx):
+        return DurableHandler(ctx, MeteredInterpreter(llm=_unreached, tools=_unreached)).run(
+            lambda: _typed(params["run_id"])
+        )
+
+    engine.spawn("typing", {"run_id": "r-typing"})
+    engine.spawn("typing", {"run_id": "r-other"})
+    work(engine)
+    (waiting,) = (r for r in operating.runs(url, queue=queue) if r.run_id == "r-typing")
+    first, second = (_reading("r-typing", index).stored() for index in (0, 1))
+    with pytest.raises(operating.NotWaiting):
+        operating.send(url, first, {"by": "owner"}, queue=queue, run="r-other")
+    sent = operating.send(url, first, {"by": "owner"}, queue=queue, run="r-typing")
+    assert sent.name == waiting.waiting_on
+    work(engine)
+    operating.send(url, second, {"by": "clerk"}, queue=queue, run=str(waiting.task_id))
+    work(engine)
+    with runread.opened(url, queue=queue) as reads:
+        assert reads.results([waiting.task_id]) == {waiting.task_id: ["owner", "clerk"]}
+
+
+def test_an_event_sent_by_a_run_id_two_waiting_tasks_carry_is_refused(store):
+    engine, url, queue = store
+
+    @engine.register_task("typing")
+    def typing(params, ctx):
+        return DurableHandler(ctx, MeteredInterpreter(llm=_unreached, tools=_unreached)).run(
+            lambda: _typed(params["run_id"])
+        )
+
+    for _ in range(2):
+        engine.spawn("typing", {"run_id": "r-twice"})
+    work(engine)
+    with pytest.raises(operating.SeveralWaiting):
+        operating.send(url, _reading("r-twice", 0).stored(), {}, queue=queue, run="r-twice")
 
 
 def test_a_cancelled_run_stays_cancelled_and_a_finished_one_is_left_alone(store):
@@ -607,6 +668,9 @@ def test_a_decision_s_reason_is_kept_with_its_answer_in_the_ledger(store):
     work(engine)
     (row,) = operating.ledger_rows(url, run_ids["write-off"], queue=queue, kind=DECIDED)
     assert row.row["answer"]["answers"]["approve-write-off"]["reason"] == reason
+    refused = operating.run(url, asked.task_id, queue=queue)
+    assert refused is not None
+    assert reason in (refused.failure or "")
 
 
 def test_a_decision_without_a_reason_answers_as_before(store):
@@ -694,6 +758,7 @@ def _filled(text: str, words: dict[str, str]) -> str:
         (["event", "send", "{event}", "--store", "{office}"], ""),
         (["approval", "approve", "-", "--store", "{office}", "--by", "a:b"], "{asked}"),
         (["event", "send", "review:r9", "--store", "{office}", "--payload", "{"], ""),
+        (["event", "send", "review:r9", "--store", "{office}", "--run", "{task}"], ""),
         (["policy", "set", "{office}", "--store", "{office}", "--by", "cfo"], ""),
         (["run", "cancel", "{task}", "--store", "{office}"], ""),
         (["run", "cancel", str(uuid4()), "--store", "sqlite:///no/such/store.db"], ""),
@@ -710,6 +775,7 @@ def _filled(text: str, words: dict[str, str]) -> str:
         "an approval's own event",
         "an approver named by no segment",
         "no JSON payload",
+        "no wait of the run's on it",
         "no governance",
         "no run",
         "no store to write",

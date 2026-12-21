@@ -230,7 +230,7 @@ def test_an_act_that_reads_no_rows_is_a_form_of_its_options(store):
     _, url, queue = store
     client = browser(url, queue)
     form = Page(client.get("/view/event/send").text)
-    assert {field["name"] for field in form.fields} == {"name", "payload", "back"}
+    assert {field["name"] for field in form.fields} == {"name", "payload", "run", "back"}
     sent = client.post("/view/event/send", data={"name": "audit", "payload": '{"n": 1}'})
     assert sent.status_code == 200
     assert "audit" in Page(sent.text).cells

@@ -252,6 +252,32 @@ def test_a_policy_as_data_gates_as_the_policy_it_describes(amount, answer, by, v
     assert type(CREDIT_POLICY(_credit(amount), _decided(answer, by))) is verdict
 
 
+def _rejected(name: str, by: str, reason: str | None) -> GateState:
+    answer = {"decision": "reject"} | ({} if reason is None else {"reason": reason})
+    return GateState(
+        run_id="r", gate="firm", op_key="credit",
+        answers={name: (answer,)}, approvers={name: (Segment(by),)},
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("policy", "name"),
+    [(CREDIT_POLICY, "approve-credit"), (as_policy(()), "permission")],
+    ids=["an approval policy", "a permission policy"],
+)
+@pytest.mark.parametrize(
+    ("reason", "said"),
+    [("no receipt attached", "no receipt attached"), (None, "not approved"), ("", "not approved")],
+    ids=["a reason", "no reason", "an empty reason"],
+)
+def test_a_rejection_gives_the_approver_s_reason(policy, name, reason, said):
+    match policy(_credit(500), _rejected(name, "controller", reason)):
+        case Refuse(refusals=refusals):
+            assert [(one.reason, one.by) for one in refusals] == [(said, Segment("controller"))]
+        case other:
+            pytest.fail(repr(other))
+
+
 def test_a_policy_as_data_shows_its_terms_and_the_evidence_a_row_holds():
     match CREDIT_POLICY(_credit(500, cites="MSA-5.1"), _decided(None, None)):
         case GatePark(requests=(request,)):

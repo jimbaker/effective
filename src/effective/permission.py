@@ -295,10 +295,8 @@ def as_policy(
                 pass
             case [*_, {"decision": "approve"}]:
                 return Proceed()
-            case [*_, {"reason": str(reason)}]:
-                return refuse(reason or NOT_APPROVED, policy=name, by=approver_of(state, name))
-            case _:
-                return refuse(NOT_APPROVED, policy=name, by=approver_of(state, name))
+            case answers:
+                return _rejection(answers, name, approver_of(state, name))
         verdicts: list[Verdict] = []
         for tier in tiers:
             verdicts.append(_verdict_of(tier, op))
@@ -407,8 +405,17 @@ def _decided(
             return again(BEYOND_THE_APPROVERS, approver=approver, **held)
         case [*_, {"decision": "approve"}], _:
             return Proceed()
-        case _, approver:
-            return refuse(NOT_APPROVED, policy=policy, by=approver)
+        case answers, approver:
+            return _rejection(answers, policy, approver)
+
+
+def _rejection(answers: Sequence[Any], policy: str, by: Segment | None) -> Gating:
+    """A rejection's refusal: the approver's reason, or `not approved` when they gave none."""
+    match answers:
+        case [*_, {"reason": str(reason)}] if reason:
+            return refuse(reason, policy=policy, by=by)
+        case _:
+            return refuse(NOT_APPROVED, policy=policy, by=by)
 
 
 class NotAnApproverTable(TypeError):

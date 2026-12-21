@@ -1052,7 +1052,11 @@ def event_sent(chosen: EventSent) -> EventRecord | Refusal:
     except ValueError as refused:
         return Refusal(t"{refused}")
     try:
-        return operating.send(chosen.store, name.stored(), payload, queue=chosen.queue)
+        return operating.send(
+            chosen.store, name.stored(), payload, queue=chosen.queue, run=chosen.run or None
+        )
+    except (operating.NotWaiting, operating.SeveralWaiting) as refused:
+        return Refusal(t"{refused}")
     except UndecidedAnswer as refused:
         return Refusal(
             t"{refused}: decide an approval with approval approve or approval reject, and answer "

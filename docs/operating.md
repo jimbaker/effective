@@ -182,9 +182,16 @@ own.
 </picture>
 
 `worker start --until-empty` drains ready work; without the flag, the CLI worker waits for more.
-`event send` supplies a named external fact. `run cancel` changes the run's state; a running attempt
-observes cancellation at its next checkpoint. Cancellation does not undo an external action that
-has already happened.
+`run cancel` changes the run's state; a running attempt observes cancellation at its next checkpoint.
+Cancellation does not undo an external action that has already happened.
+
+`event send` delivers an event by name. Inside a `gather` or a fork, Effective adds prefixes to the
+name, so a workflow that waits on `review:m1` may appear in `run list` as waiting on
+`gather:0,1;review:m1`. `event send review:m1 --run TASK_ID` looks up the full name. A run id also
+works, if exactly one of its tasks is waiting on that event.
+
+Every run waiting on the full name receives the event. Put the message's id in the name of each
+review event, for example, so that reviews of different messages stay separate.
 
 ## Exercise authority
 

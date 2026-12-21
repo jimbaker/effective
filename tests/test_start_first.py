@@ -21,4 +21,4 @@ def test_each_name_started_first_is_a_test_in_the_tree():
 
 
 def test_each_name_the_tree_configures_starts_first():
-    assert set(configured("start_first", "test") or ()) <= START_FIRST
+    assert set(configured("start_first", "test") or ()) <= set(START_FIRST)

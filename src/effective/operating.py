@@ -106,6 +106,7 @@ from effective.graph.view import (
     regroup,
 )
 from effective.keys import AuthorityTag, Index, Key, Run, Segment
+from effective.keys.frame import split_frames
 from effective.keys.grammar import KeySyntaxError
 from effective.ledgerread import StoredRow
 from effective.markdown import plain
@@ -1028,14 +1029,26 @@ class EventRecord(BaseModel):
 
 
 class NotWaiting(LookupError):
-    """An approval whose run no longer waits on it: decided already, or the run moved on."""
+    """A wait no run holds now: an approval decided already, a run that moved on, or a wait the
+    run has not reached."""
 
     def __init__(self, event: str) -> None:
         super().__init__(event)
         self.event = event
 
     def __str__(self) -> str:
-        return f"no run waits on {self.event!r} any longer"
+        return f"no run waits on {self.event!r} now"
+
+
+class SeveralWaiting(LookupError):
+    """A run id that several parked tasks carry, a run and its children among them."""
+
+    def __init__(self, run: str, tasks: int) -> None:
+        super().__init__(run)
+        self.run, self.tasks = run, tasks
+
+    def __str__(self) -> str:
+        return f"{self.run!r} names {self.tasks} waiting tasks; name one by its task id"
 
 
 class PartlyDecided(RuntimeError):
@@ -1370,12 +1383,43 @@ def revoke(
         ]
 
 
-def send(store: Location, name: str, payload: Any, *, queue: str = "default") -> EventRecord:
+def send(
+    store: Location, name: str, payload: Any, *, queue: str = "default", run: str | None = None
+) -> EventRecord:
     """Deliver `payload` under `name` to every run on `queue` that waits on the name, now or later.
-    The first delivery under a name stands: sending again changes nothing."""
+    The first delivery under a name stands: sending again changes nothing.
+
+    The handler parks a wait inside a `gather` branch or a fork under frames its workflow never
+    wrote (`gather:0,1;review:m1`), so a send of the bare name misses it. Given `run`, a task id or
+    a run id, `name` is the one the run's workflow awaited, and the payload is sent under the
+    name that run is parked on, frames included. Delivery is still by name: every run parked
+    under that name wakes, and one that parks under it later finds the payload, so a workflow
+    scopes the names it awaits on the run's subject. A run not parked on `name` now is
+    `NotWaiting`: a later branch of a `gather` parks once the branches before it are answered.
+    A run id that several parked tasks carry is `SeveralWaiting`; name one by its task id."""
     with opened(store, queue) as engine:
-        engine.emit_event(Key.parse(name), payload)
-    return EventRecord(name=name, payload=payload)
+        sent = Key.parse(name) if run is None else _awaited(engine, run, Key.parse(name))
+        engine.emit_event(sent, payload)
+    return EventRecord(name=sent.stored(), payload=payload)
+
+
+def _awaited(engine: SqliteApp | AbsurdEngine, run: str, name: Key) -> Key:
+    """The name `run` is parked on for `name`, the name its workflow awaited, with the frames the
+    handler placed the wait in."""
+    awaited = name.stored()
+    parked = {
+        park.task_id: park.wake_event
+        for park in engine.parked()
+        if run in (str(park.task_id), park.params.get("run_id"))
+        and split_frames(park.wake_event)[1] == awaited
+    }
+    match list(parked.values()):
+        case []:
+            raise NotWaiting(awaited)
+        case [wake]:
+            return Key.parse(wake)
+        case _:
+            raise SeveralWaiting(run, len(parked))
 
 
 def cancel(store: Location, task_id: UUID, *, queue: str = "default") -> RunRecord | None:
@@ -1868,6 +1912,10 @@ class EventSent(QueueOptions):
     """The event's name, a key such as `review:m1`."""
     payload: str = "{}"
     """The event's payload, as JSON."""
+    run: str = ""
+    """A task id or a run id, to look up the event's full name. Give `name` without the prefixes
+    that a `gather` or a fork adds. The id and the name must match exactly one waiting task.
+    Every run waiting on the full name receives the event."""
 
 
 type FileName = str

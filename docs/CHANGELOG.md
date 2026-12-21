@@ -68,8 +68,22 @@ otherwise.
   `RecordedValueRejected`. If Jev returns an invalid probability, `Jev` raises `Billed` with the
   call's usage, and the validation error as its cause.
 
+### Approvals
+
+- **An approval policy now includes the approver's reason in `Refused.reason`**, as a permission
+  policy already did. `Refused.refusals` names the policy and the approver. If the rejection ends
+  the run, the reason appears in the run's failure. With no reason, or an empty one, it still reads
+  "not approved".
+
 ### Runs
 
+- **`event send NAME --run ID` looks up the event's full name.** Inside a `gather` or a fork,
+  Effective adds prefixes to the name a workflow waits on: `review:m1` becomes
+  `gather:0,1;review:m1`, and an event sent as `review:m1` misses that wait. With `--run`, a task
+  id or a run id, you give the name without its prefixes. In Python, call
+  `operating.send(store, name, payload, run=ID)`. The ID and the name must match exactly one
+  waiting task: otherwise `NotWaiting` or `SeveralWaiting` is raised. As before, every run waiting
+  on the full name receives the event.
 - **A start request may not set the names in `effective.ops.SUBSTRATE_PARAMS`**, which Effective
   sets itself: a caller could use one to turn off a required approval. Remove them from your
   requests. `operating.start_runs` raises `ReservedParams` before it starts any run, and the

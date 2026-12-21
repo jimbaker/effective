@@ -492,28 +492,29 @@ NEEDS = ("coding",)
 `coding`, which has no free-threaded wheel."""
 
 
-START_FIRST = frozenset(
-    {
-        "tests/test_shape_conformance.py::test_two_crashes_in_a_tree_search_converge",
-        "tests/test_agentfirm_rounds.py::test_two_settlements_of_one_round_gathered_hold_in_every_schedule_a_crash_interrupts",
-        "tests/test_agentfirm_erp_port.py::test_two_attempts_at_once_land_one_entry_on_odoo",
-        "tests/test_agentfirm_erp_port.py::test_two_keys_recovering_one_stale_claim_land_the_document_once_in_every_schedule",
-        "tests/test_agentfirm_erp_port.py::test_two_attempts_land_once_in_every_schedule_of_their_calls",
-        "tests/test_agentfirm_erp_port.py::test_an_op_lands_once_whatever_a_fault_interrupts",
-        "tests/test_watched_descent.py::test_two_crashes_converge",
-        "tests/test_agentfirm_erp_port.py::test_an_op_lands_once_when_its_replay_overlaps_it",
-        "tests/test_shape_conformance.py::test_a_crash_at_every_step_and_join_of_every_task_converges",
-        "tests/test_agentfirm_fixpoint.py::test_two_firm_runs_of_one_case_equal_one_in_every_schedule",
-        "tests/test_fixpoint.py::test_fixpoint_past_the_recursion_limit_on_both_engines",
-        "tests/test_fixpoint.py::test_a_branch_keeps_the_depth_arm_on_both_engines",
-        "tests/test_agentfirm_erp_port.py::test_two_releases_of_one_match_at_once_remove_it",
-        *(configured("start_first", "test") or ()),
-    }
+START_FIRST = (
+    "tests/test_agentfirm_controls.py::test_an_outsiders_re_park_survives_a_crash_at_every_op",
+    "tests/test_shape_conformance.py::test_two_crashes_in_a_tree_search_converge",
+    "tests/test_watched_descent.py::test_two_crashes_converge",
+    "tests/test_agentfirm_fixpoint.py::test_a_firm_run_equals_one_whatever_a_crash_interrupts",
+    "tests/test_agentfirm_rounds.py::test_two_settlements_of_one_round_gathered_hold_in_every_schedule_a_crash_interrupts",
+    "tests/test_agentfirm_factors.py::test_a_crash_after_a_steps_effect_loses_only_a_model_calls_record",
+    "tests/test_agentfirm_fixpoint.py::test_two_firm_runs_of_one_case_equal_one_in_every_schedule",
+    "tests/test_agentfirm_erp_port.py::test_two_keys_recovering_one_stale_claim_land_the_document_once_in_every_schedule",
+    "tests/test_agentfirm_controls.py::test_the_firms_effects_do_not_read_the_notes_and_tickets",
+    "tests/test_shape_conformance.py::test_a_crash_at_every_step_and_join_of_every_task_converges",
+    "tests/test_react_over_descend.py::test_run_agent_past_the_recursion_limit_on_the_recorder_and_replay",
+    "tests/test_agentfirm_erp_port.py::test_two_attempts_land_once_in_every_schedule_of_their_calls",
+    "tests/test_shape_conformance.py::test_a_crash_after_every_step_converges",
+    "tests/test_pruned_search.py::test_two_crashes_converge",
+    "tests/test_revocation.py::test_each_run_of_the_revocation_model_checks_as_the_model_on_both_engines",
+    *(configured("start_first", "test") or ()),
 )
-"""The tests whose longest case runs 10s or more under the gate, named without their
-parameters, with those a tree declares in `[tool.effective.test].start_first`. A worker that
-takes one of them last holds the suite open after the rest finish, so they start first.
-`pytest -n auto --dist loadgroup --no-cov --durations=40` recomputes the list."""
+"""The tests whose longest case runs 10s or more under the gate, slowest first, named without
+their parameters, then those a tree declares in `[tool.effective.test].start_first`. A worker that
+takes one of them last holds the suite open after the rest finish, so they start first, the
+slowest before the others. `pytest -n auto --dist loadgroup --no-cov --durations=40` recomputes
+the list."""
 
 
 @pytest.hookimpl(wrapper=True)
@@ -610,8 +611,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
     A test that proves more than one seam in isolation declares which of `ROLES`, and every other
     test is marked `unit` here, so `-m unit` selects exactly the population whose overlap is
-    waste. The order is the seed's shuffle with `START_FIRST` moved to the front, so it runs after
-    the shuffle. A test of a tier in `SPENDING` the run does not name is skipped."""
+    waste. The order is the seed's shuffle with `START_FIRST` moved to the front, in its own
+    order, so it runs after the shuffle. A test of a tier in `SPENDING` the run does not name is
+    skipped."""
     unnamed = [tier for tier in SPENDING if tier != config.option.markexpr.strip()]
     for item in items:
         for tier in unnamed:
@@ -619,7 +621,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
                 item.add_marker(pytest.mark.skip(reason=f"spends money: run `just {tier}-test`"))
         if not any(item.get_closest_marker(role) for role in ROLES):
             item.add_marker(pytest.mark.unit)
-    items.sort(key=lambda item: item.nodeid.split("[", 1)[0] not in START_FIRST)
+    first = {name: place for place, name in enumerate(START_FIRST)}
+    items.sort(key=lambda item: first.get(item.nodeid.split("[", 1)[0], len(first)))
 
 
 def pytest_configure(config) -> None:
