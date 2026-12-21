@@ -12,9 +12,10 @@ from pydantic import ValidationError
 
 sdk = pytest.importorskip("typesafe_sdk")
 
-from effective.cost import Billed, Usage  # noqa: E402
+from effective.cost import Billed, MeteredInterpreter, Usage  # noqa: E402
 from effective.domain import (  # noqa: E402
     ChoiceAnswer,
+    Identity,
     Judge,
     NoulAnswer,
     ScoreAnswer,
@@ -107,6 +108,21 @@ def test_jev_converts_the_wire_both_ways_and_meters_input_tokens(tmp_path, flavo
         "size": ScoreAnswer(score=1.0, confidence=0.6, probabilities={"0": 0.4, "1": 0.6}),
     }
     assert (usage.prompt_tokens, budget.spent) == (400, 400)
+
+
+@pytest.mark.parametrize("flavor", FLAVORS)
+def test_each_answer_names_the_model_that_gave_it(tmp_path, flavor):
+    budget = TokenBudget(tmp_path / "spend.json", 1_000_000)
+    judging = _jev(flavor, _client(flavor), budget)
+    interpreter = MeteredInterpreter(llm=_unasked, tools=_unasked, judge=judging)
+    answers, _ = interpreter.run_metered(JUDGED)
+    assert {answer.by for answer in answers.root.values()} == {
+        Identity(provider="typesafe", model="jev-latest")
+    }
+
+
+def _unasked(op):
+    raise AssertionError("only the judge is asked")
 
 
 @pytest.mark.parametrize("flavor", FLAVORS)

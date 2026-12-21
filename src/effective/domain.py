@@ -78,12 +78,34 @@ class WireScore(BaseModel):
 type WireQuestion = Annotated[WireChoice | WireNoul | WireScore, Field(discriminator="type")]
 
 
+class Identity(BaseModel):
+    """Who answers: a provider, its model, and the address of the server where one is named, since
+    two servers may give one name to different models. Its text, for a person to read, is
+    `gemini/gemini-decision-2`, or `local/llama-3 at http://127.0.0.1:8080/v1`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provider: str = Field(min_length=1, pattern=r"^[^/\s]+$")
+    model: str = Field(min_length=1)
+    at: str | None = Field(default=None, exclude_if=lambda at: at is None)
+
+    def __str__(self) -> str:
+        named = plain(t"{self.provider}/{self.model}")
+        return named if self.at is None else plain(t"{named} at {self.at}")
+
+
+By = Annotated[Identity | None, Field(exclude_if=lambda by: by is None)]
+"""Who gave an answer, as the `Answerer` that answered names it. `None` where the judge names no
+one, and then left out of the answer's JSON."""
+
+
 class ChoiceAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     choice: str
     confidence: float
     probabilities: dict[str, float]
+    by: By = None
 
 
 class NoulAnswer(BaseModel):
@@ -93,6 +115,7 @@ class NoulAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     p: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
+    by: By = None
 
 
 class ScoreAnswer(BaseModel):
@@ -101,6 +124,7 @@ class ScoreAnswer(BaseModel):
     score: float
     confidence: float
     probabilities: dict[str, float]
+    by: By = None
 
 
 class Answers(RootModel[dict[str, ChoiceAnswer | NoulAnswer | ScoreAnswer]]):

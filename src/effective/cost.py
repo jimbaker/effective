@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, Protocol, assert_never, runtime_checkable
 from pydantic import StrictBool, StrictStr, TypeAdapter, ValidationError
 
 from effective.config.combinator import BOOL, Config, bindings, given, over, union
-from effective.domain import AskLLM, AsksModel, CallTool, DomainOp, Judge
+from effective.domain import Answers, AskLLM, AsksModel, CallTool, DomainOp, Identity, Judge
 
 if TYPE_CHECKING:
     # `cache` imports this module, so the annotation is the only place `Cache` appears here.
@@ -41,6 +41,7 @@ from effective.layers import (
     domain_layer,
     drive_through,
 )
+from effective.markdown import plain
 from effective.ops import FEATURES_PARAM, FORMAT_PARAM, ROOT_PARAM, UnreadFeatures, UnreadFormat
 from effective.refusals import CompositionRefused
 
@@ -347,6 +348,92 @@ type ToolRunner = Callable[[CallTool[Any]], Any]
 type JudgeCall = Callable[[Judge[Any]], tuple[Any, Usage]]
 
 
+@runtime_checkable
+class Answerer(Protocol):
+    """A model call's caller that names who answers it, as an `Identity`: an `LLMCall`, a route's
+    caller, or a `JudgeCall`. Given one, `MeteredInterpreter` records it beside each call's result
+    and usage, so an audit can read who answered; a judgment's answers carry it too, as `by`.
+    `Jev` and `GeminiDecisions` are answerers, and `answerer` makes one of any other caller."""
+
+    @property
+    def identity(self) -> Identity: ...
+
+    def __call__(self, op: Any) -> tuple[Any, Usage]: ...
+
+
+@dataclass(frozen=True)
+class _Named:
+    identity: Identity
+    call: Callable[[Any], tuple[Any, Usage]]
+
+    def __call__(self, op: Any) -> tuple[Any, Usage]:
+        return self.call(op)
+
+
+def answerer(identity: Identity, call: Callable[[Any], tuple[Any, Usage]]) -> Answerer:
+    """`call`, answering as `identity`."""
+    return _Named(identity, call)
+
+
+@dataclass
+class Told:
+    """Who answered one model call, as the code that produced the answer reports it: the caller
+    that was asked, or the cache that kept the answer. `None` where no one is named."""
+
+    by: Identity | None = None
+
+
+_listening: ContextVar[tuple[Told, ...]] = ContextVar("listening", default=())
+
+
+@contextmanager
+def told() -> Iterator[Told]:
+    """Hear who answers the model call made inside, as the durable handler does for its
+    checkpoint and `telemetry.traced` for its span."""
+    heard = Told()
+    token = _listening.set((*_listening.get(), heard))
+    try:
+        yield heard
+    finally:
+        _listening.reset(token)
+
+
+@contextmanager
+def _apart() -> Iterator[None]:
+    """Hide the listeners around a call while its caller or tool runs, so a model the caller asks
+    on its own reports to that model's call alone."""
+    token = _listening.set(())
+    try:
+        yield
+    finally:
+        _listening.reset(token)
+
+
+def tell(by: Identity | None) -> None:
+    """Report who answers the model call under way, to every `told` around it."""
+    for heard in _listening.get():
+        heard.by = by
+
+
+def identity_of(call: object) -> Identity | None:
+    """Who `call` answers as, or `None` for a caller that names no one."""
+    match call:
+        case Answerer(identity=Identity() as named):
+            return named
+        case Answerer(identity=other):
+            raise TypeError(plain(t"an answerer's identity is an Identity: {other!r}"))
+        case _:
+            return None
+
+
+def _stamped(answers: Any, by: Identity) -> Answers:
+    """`answers`, each given by `by` unless it already names who gave it."""
+    held = Answers.model_validate(answers).root
+    return Answers(
+        {name: answer.model_copy(update={"by": answer.by or by}) for name, answer in held.items()}
+    )
+
+
 def _no_judge(op: Judge[Any]) -> tuple[Any, Usage]:
     raise LookupError(
         f"a Judge op reached an interpreter with no judge caller ({sorted(op.questions)}); "
@@ -358,7 +445,8 @@ class _Calls:
     """The production base interpreter: runs an op for real. ``llm``, each of ``models`` and
     ``judge`` return ``(result, Usage)``; ``tools`` returns the tool result directly. An
     `AskLLM` with no route goes to ``llm``, and one naming a route to that route's caller in
-    ``models``. Metering is the layer's job."""
+    ``models``. A caller that is an `Answerer` is reported as who answers its ops (`tell`), and
+    a judge's name is written on each answer. Metering is the layer's job."""
 
     def __init__(
         self,
@@ -371,6 +459,22 @@ class _Calls:
         self.tools = tools
         self.judge = judge
         self.models: Mapping[str, LLMCall] = dict(models or {})
+        self._by = identity_of(llm)
+        self._judge_by = identity_of(judge)
+        self._route_by = {route: identity_of(call) for route, call in self.models.items()}
+
+    def _identity(self, op: DomainOp[Any]) -> Identity | None:
+        """Who answers `op`: the identity of the caller it goes to, or `None` for a caller that
+        names no one and for a tool call."""
+        match op:
+            case AskLLM(model=route):
+                return self._by if route is None else self._route_by.get(route)
+            case Judge():
+                return self._judge_by
+            case CallTool():
+                return None
+            case unreachable:
+                assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
 
     def check_route(self, op: DomainOp[Any]) -> None:
         """Refuse an `AskLLM` on a route no caller serves, before a cache or a layer sees it."""
@@ -383,20 +487,33 @@ class _Calls:
     def _ask(self, op: AskLLM[Any]) -> tuple[Any, Usage]:
         match op.model:
             case None:
-                return self.llm(op)
-            case route if (caller := self.models.get(route)) is not None:
-                return caller(op)
+                caller = self.llm
+            case route if (routed := self.models.get(route)) is not None:
+                caller = routed
             case route:
                 raise UnroutedModel(route, sorted(self.models))
+        tell(self._identity(op))  # who was asked, and so who answered unless the call fails
+        with _apart():
+            return caller(op)
+
+    def _judged(self, op: Judge[Any]) -> tuple[Any, Usage]:
+        tell(self._judge_by)
+        with _apart():
+            answers, usage = self.judge(op)
+        by = self._judge_by
+        if by is None or not (op.response_schema is Answers or isinstance(answers, Answers)):
+            return answers, usage
+        return _stamped(answers, by), usage
 
     def run(self, op: DomainOp[Any]) -> Any:
         match op:
             case AskLLM():
                 return self._ask(op)  # (result, usage)
             case Judge():
-                return self.judge(op)  # (result, usage)
+                return self._judged(op)  # (result, usage)
             case CallTool():
-                return self.tools(op)
+                with _apart():
+                    return self.tools(op)
             case unreachable:
                 assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
 
@@ -407,9 +524,10 @@ class _Calls:
             case AskLLM():
                 return self._ask(op)  # already (result, usage)
             case Judge():
-                return self.judge(op)
+                return self._judged(op)
             case CallTool():
-                return self.tools(op), Usage()
+                with _apart():
+                    return self.tools(op), Usage()
             case unreachable:
                 assert_never(unreachable)  # pragma: no cover - `ty` proves this arm dead
 

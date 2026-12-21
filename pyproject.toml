@@ -26,6 +26,9 @@ dependencies = [
     # The pure-Python build, over the system libpq; the `binary` extra bundles one.
     "psycopg>=3.3",
     "openai>=3.24.0",
+    # The HTTP client OpenAI's library and Gemini's Decisions caller (`effective.interpreters.gemini`)
+    # send through.
+    "httpx2>=2.13",
     # `effective.cards.render_shiny` lowers a CardSpec into an htmltools tag tree.
     "htmltools>=0.7.0",
     # The `.env` credential store (`effective.config.stores.dotenv`); uvicorn's `standard` extra

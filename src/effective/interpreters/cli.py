@@ -24,7 +24,7 @@ from pydantic import TypeAdapter
 
 from effective.channels import Message
 from effective.cost import Usage, billed
-from effective.domain import AskLLM
+from effective.domain import AskLLM, Identity
 from effective.interpreters.openai import GPT6_LUNA, GPT6_SOL, Price, with_answer
 from effective.react import AssistantTurn
 from effective.spend import TokenBudget
@@ -114,6 +114,11 @@ class ClaudePrint:
     """Tokens reserved on `budget` while a call runs, corrected to its spend when it returns. With
     calls running at once the cap holds to within their spend past it, so 0 bounds nothing."""
 
+    @property
+    def identity(self) -> Identity:
+        """Anthropic's model `model`, which answers."""
+        return Identity(provider="anthropic", model=self.model)
+
     def __call__(self, op: AskLLM[Any]) -> tuple[Any, Usage]:
         system, prompt = _split(op.messages, self.tools)
         reserved = self.budget.reserve(self.estimate)
@@ -176,6 +181,11 @@ class CodexExec:
     estimate: int = field(kw_only=True)
     """Tokens reserved on `budget` while a call runs, corrected to its spend when it returns. With
     calls running at once the cap holds to within their spend past it, so 0 bounds nothing."""
+
+    @property
+    def identity(self) -> Identity:
+        """OpenAI's model `model`, which answers."""
+        return Identity(provider="openai", model=self.model)
 
     def __call__(self, op: AskLLM[Any]) -> tuple[Any, Usage]:
         price = CODEX_PRICES[self.model]

@@ -39,8 +39,8 @@ from pydantic import BaseModel, TypeAdapter
 from pydantic_core import to_json, to_jsonable_python
 
 from effective.channels import Message
-from effective.cost import MeteredDomain, Usage
-from effective.domain import AskLLM, CallTool, DomainOp, Judge
+from effective.cost import MeteredDomain, Usage, tell, told
+from effective.domain import AskLLM, CallTool, DomainOp, Identity, Judge
 from effective.keys import Key
 from effective.layers import mark_reused
 
@@ -255,13 +255,19 @@ class Cached:
                 kept = json.loads(stored)
                 result = _revived(schema, kept["result"])
                 bought = TypeAdapter(Usage).validate_python(kept["usage"])
+                by = None if (said := kept.get("by")) is None else Identity.model_validate(said)
             except Exception:  # an entry that does not read back, for any reason, is a miss
                 pass
             else:
                 mark_reused(op, bought)
+                tell(by)  # who gave the kept answer, and no one where the entry does not say
                 return result, Usage()
-        result, usage = self.base.run_metered(op)
-        if self.cache.keeps(op, result) and (entry := _entry(schema, result, usage)) is not None:
+        with told() as heard:
+            result, usage = self.base.run_metered(op)
+        if (
+            self.cache.keeps(op, result)
+            and (entry := _entry(schema, result, usage, heard.by)) is not None
+        ):
             with suppress(OSError):
                 self.cache.store.write(digest, entry)
         return result, usage
@@ -271,7 +277,7 @@ class Cached:
         return self.run_metered(op)[0]
 
 
-def _entry(schema: Any, result: Any, usage: Usage) -> bytes | None:
+def _entry(schema: Any, result: Any, usage: Usage, by: Identity | None = None) -> bytes | None:
     """What to keep for `result`, or `None` when reading it back would not give `result` exactly.
 
     Exactly means the same `_encoded` form, type by type and field by field, so no `__eq__` of
@@ -281,6 +287,7 @@ def _entry(schema: Any, result: Any, usage: Usage) -> bytes | None:
         stored = to_jsonable_python(result)
         if _text(_encoded(_revived(schema, stored))) != _text(_encoded(result)):
             return None
-        return to_json({"result": stored, "usage": to_jsonable_python(usage)})
+        entry = {"result": stored, "usage": to_jsonable_python(usage)}
+        return to_json(entry if by is None else entry | {"by": by.model_dump()})
     except Exception:  # keeping is optional, and the call it follows was paid for
         return None

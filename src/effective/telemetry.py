@@ -35,8 +35,8 @@ from typing import Any, Literal, TextIO, assert_never
 
 from pydantic_core import to_json, to_jsonable_python
 
-from effective.cost import Billed, Usage
-from effective.domain import AskLLM, AsksModel, CallTool, DomainOp, Judge
+from effective.cost import Billed, Usage, told
+from effective.domain import AskLLM, AsksModel, CallTool, DomainOp, Identity, Judge
 from effective.keys import Key
 from effective.layers import DomainLayer, current_placement, domain_layer, reuse_watch
 
@@ -283,6 +283,10 @@ class Span:
     # call a second worker made again apart from the first worker's, since each counts its
     # attempts from 0.
     execution: str = ""
+    answerer: Identity | None = None
+    """Who a model call was put to, as the code that produced the answer reports it (`cost.tell`):
+    the caller asked, or for a kept answer the model that gave it; on an error span, who was
+    asked."""
 
     @property
     def span_id(self) -> str:
@@ -479,6 +483,9 @@ def genai_attributes(span: Span) -> dict[str, Any]:
         attrs["gen_ai.agent.name"] = span.agent_name
     if span.tool_name is not None:
         attrs["gen_ai.tool.name"] = span.tool_name
+    if span.answerer is not None:
+        attrs["gen_ai.provider.name"] = span.answerer.provider
+        attrs["gen_ai.request.model"] = span.answerer.model
     attrs.update(_content_attributes(span))
     attrs.update(span.usage_attributes)
     if span.key is not None:
@@ -1489,7 +1496,7 @@ def traced(
         key = current_placement()
         t0 = clock()
         try:
-            with reuse_watch() as reused:
+            with reuse_watch() as reused, told() as heard:
                 out = yield op
         except Exception as exc:  # record an ERROR span (with elapsed), then re-raise
             dur_ns = int((clock() - t0) * 1e9)
@@ -1505,7 +1512,7 @@ def traced(
                 duration_ns=dur_ns,
             )
             try:
-                emit(span)
+                emit(replace(span, answerer=heard.by))
             except Exception:
                 # The op's failure, its bill included, outranks a span left unwritten; the
                 # sink's error stays on its `__context__`.
@@ -1525,9 +1532,13 @@ def traced(
         # describe the lookup; what the answer cost when it was asked rides beside them.
         match [bought for answered, bought in reused if answered is op]:
             case [bought, *_]:
-                emit(replace(span, fields={**span.fields, **_reused_fields(bought)}))
+                emit(
+                    replace(
+                        span, answerer=heard.by, fields={**span.fields, **_reused_fields(bought)}
+                    )
+                )
             case []:
-                emit(span)
+                emit(replace(span, answerer=heard.by))
         match op:
             case AsksModel():
                 turn[0] += 1  # a model call is a turn, so its span has an id of its own

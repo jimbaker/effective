@@ -46,6 +46,22 @@ otherwise.
 
 ### Judgments and model calls
 
+- **A model call can record the provider and model that answered it.** `Jev`, `GeminiDecisions`,
+  `ClaudePrint`, and `CodexExec` have an `identity`, an `effective.domain.Identity` that reads as
+  `typesafe/jev-latest` and may include the server's address. For any other caller, pass
+  `effective.cost.answerer(identity, call)` to `MeteredInterpreter` as `llm`, `judge`, or a route
+  in `models`. The identity is recorded as `by` in the call's checkpoint, kept with a cached
+  answer, and put on the call's span as `gen_ai.provider.name` and `gen_ai.request.model`. Calls
+  recorded before this release have no `by`.
+- **`ChoiceAnswer`, `NoulAnswer`, and `ScoreAnswer` give the model's identity as `answer.by`.** A
+  rule written for one model can check it, even on replay. It is `None` when the model is unknown.
+- **A caller with an `identity` attribute of another type is refused** by `MeteredInterpreter` with
+  a `TypeError`. Rename the attribute, or wrap the caller with `answerer`.
+- **`effective.interpreters.gemini.GeminiDecisions` answers judgments through Gemini's Decisions
+  API.** It reserves an estimated number of tokens on a `TokenBudget`, then charges the input
+  tokens Gemini reports, which can be more. You give the price per million input tokens. A 429
+  raises `RateLimited`, which `retry_domain` retries when given a `backoff`; a server error or a
+  lost connection raises `TransientError`. `httpx2` is now a direct dependency.
 - **`NoulAnswer.p` must be a number from 0 to 1**, where any float was accepted. NaN, a boolean,
   and a string are refused. Correct any judge or test fixture that answers outside the range, and
   finish under `1c8d496` any run that recorded such an answer, since replaying it raises

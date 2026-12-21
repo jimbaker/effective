@@ -69,7 +69,7 @@ from effective.choice import (
     stored_endings,
 )
 from effective.config.combinator import Config
-from effective.cost import Feature, MeteredDomain, RecordedFormat, Usage, has, marked
+from effective.cost import Feature, MeteredDomain, RecordedFormat, Usage, has, marked, told
 from effective.counterfactual import ForkedDeadline, ForkedPrefixAwait, ForkedSleep
 from effective.decision import load_answer
 from effective.digest import as_stored
@@ -78,6 +78,7 @@ from effective.domain import (
     AsksModel,
     CallTool,
     DomainOp,
+    Identity,
     SpawnArgs,
     Spawned,
     SpawnResult,
@@ -1326,13 +1327,18 @@ def _load_step(schema: type, raw: Any) -> Any:
     return _load(schema, raw)
 
 
-def _encode_usage_envelope(result: Any, usage: Usage) -> dict[str, Any]:
-    """The v1 AskLLM checkpoint value: `{result, usage}` on the SAME row.
+def _encode_usage_envelope(
+    result: Any, usage: Usage, by: Identity | None = None
+) -> dict[str, Any]:
+    """The v1 AskLLM checkpoint value: `{result, usage}` on the SAME row, and `by`, who answered,
+    where the caller names it (`cost.Answerer`). A call whose caller names no one keeps the
+    two-field value.
 
     A separate `usage:{op_key}` row is broken by a crash between the two commits: the
     result replays without its thunk, and the usage lived only in the now-gone provider
     response. So usage rides the same commit as the result."""
-    return {"result": _dump(result), "usage": _dump(usage)}
+    value = {"result": _dump(result), "usage": _dump(usage)}
+    return value if by is None else value | {"by": _dump(by)}
 
 
 def _decode_usage_envelope(raw: Any) -> tuple[Any, Usage]:
@@ -2194,6 +2200,13 @@ class DurableHandler:
             case run_metered:
                 return run_metered(inner)
 
+    def _called(self, inner: DomainOp[Any]) -> dict[str, Any]:
+        """A model call's checkpoint value: its result, its usage, and who the code that produced
+        the answer says answered it (`cost.tell`)."""
+        with told() as heard:
+            result, usage = self._call_model(inner)
+        return _encode_usage_envelope(result, usage, heard.by)
+
     def _step(self, op: Step[Any], inner: DomainOp[Any]) -> Any:
         """Interpret a `Step` onto a durable checkpoint: a model call's is `{result, usage}`, a
         tool call's its bare result, and an op outside `AsksModel | CallTool` is a type error."""
@@ -2213,9 +2226,7 @@ class DurableHandler:
                 # envelope returned, so the usage re-derives here and the meter re-trips at
                 # the same op. The workflow still sees the bare result, so
                 # its byte-identity holds.
-                raw = self._checkpoint(
-                    op, slot, lambda inner=inner: _encode_usage_envelope(*self._call_model(inner))
-                )
+                raw = self._checkpoint(op, slot, lambda inner=inner: self._called(inner))
                 result_raw, usage = _decode_usage_envelope(raw)
                 self._meter = self._meter + usage
                 return _load_step(schema, result_raw)

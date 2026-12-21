@@ -6,14 +6,16 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel, ValidationError
+from pydantic_core import to_jsonable_python
 
 from effective import RecordingHandler, ReplayHandler, TraceEntry
 from effective.api import judge, select
-from effective.cost import BudgetExceeded, CostBudget, MeteredInterpreter, Usage
+from effective.cost import BudgetExceeded, CostBudget, MeteredInterpreter, Usage, answerer
 from effective.domain import (
     Answers,
     AskLLM,
     ChoiceAnswer,
+    Identity,
     Judge,
     NoulAnswer,
     ScoreAnswer,
@@ -220,6 +222,9 @@ def _judging(answers: dict[str, Any], usage: Usage = JEV_USAGE):
     return call, asked
 
 
+GEMINI = Identity(provider="gemini", model="g-1")
+
+
 def _poison(_op):
     raise AssertionError("replay must not reach the domain")
 
@@ -249,6 +254,100 @@ def test_a_durable_judge_records_its_usage_and_replays_without_the_judge(app):
     )
     assert again.run(_screen) == out
     assert again.meter == first.meter
+
+
+def test_a_durable_judge_names_who_answered_and_replays_the_name(app):
+    call, _ = _judging(SCREENED)
+    task = app.spawn("screen", {})
+    first = DurableHandler(
+        SqliteTaskContext(app.conn, task, clock=app.clock),
+        MeteredInterpreter(llm=_poison, tools=_poison, judge=answerer(GEMINI, call)),
+    )
+    out = first.run(_screen)
+    assert [answer["by"] for answer in out.values()] == [
+        {"provider": "gemini", "model": "g-1"}
+    ] * 2
+
+    again = DurableHandler(
+        SqliteTaskContext(app.conn, task, clock=app.clock),
+        MeteredInterpreter(llm=_poison, tools=_poison, judge=_poison),
+    )
+    assert again.run(_screen) == out
+
+
+def test_a_judge_that_names_no_one_records_no_name():
+    call, _ = _judging(SCREENED)
+    answered, _ = MeteredInterpreter(llm=_poison, tools=_poison, judge=call).run_metered(
+        _judgment()
+    )
+    assert {answer.by for answer in answered.root.values()} == {None}
+    assert "by" not in to_jsonable_python(answered)["KIND"]
+
+
+def test_an_answer_that_names_its_model_keeps_the_name():
+    def routed(op: Judge[Any]) -> tuple[Any, Usage]:
+        named = {
+            name: answer | {"by": {"provider": "real", "model": "fallback"}}
+            for name, answer in SCREENED.items()
+        }
+        return Answers.model_validate(named), JEV_USAGE
+
+    judging = answerer(Identity(provider="router", model="primary"), routed)
+    answered, _ = MeteredInterpreter(llm=_poison, tools=_poison, judge=judging).run_metered(
+        _judgment()
+    )
+    assert {answer.by for answer in answered.root.values()} == {
+        Identity(provider="real", model="fallback")
+    }
+
+
+def test_a_judgment_answered_in_another_shape_passes_through_unnamed():
+    op = Judge(state={}, questions=_judgment().questions, response_schema=dict)
+    judging = answerer(GEMINI, lambda op: ({"verdict": "yes"}, JEV_USAGE))
+    interpreter = MeteredInterpreter(llm=_poison, tools=_poison, judge=judging)
+    assert interpreter.run_metered(op) == ({"verdict": "yes"}, JEV_USAGE)
+
+
+def test_a_judge_named_by_anything_but_text_is_refused():
+    call, _ = _judging(SCREENED)
+    with pytest.raises(TypeError, match="an Identity"):
+        MeteredInterpreter(llm=_poison, tools=_poison, judge=answerer("gemini/g-1", call))  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize(
+    ("identity", "text"),
+    [
+        (GEMINI, "gemini/g-1"),
+        (
+            Identity(provider="local", model="m-1", at="http://127.0.0.1:1/v1"),
+            "local/m-1 at http://127.0.0.1:1/v1",
+        ),
+    ],
+    ids=["a provider's model", "a model at an address"],
+)
+def test_an_identity_reads_as_its_provider_and_model(identity, text):
+    assert str(identity) == text
+
+
+@pytest.mark.parametrize("provider", ["", "openrouter/x", "two words"])
+def test_an_identity_whose_provider_is_not_one_word_is_refused(provider):
+    with pytest.raises(ValidationError):
+        Identity(provider=provider, model="m-1")
+
+
+def test_select_hands_the_workflow_who_chose(app):
+    def resolving():
+        chosen = yield from select("resolve", t"{visitor} Which?", names)
+        return [chosen.choice, str(chosen.by)]
+
+    call, _ = _judging({"pick": _choice("Alice Smith-Jones")})
+    run = DurableHandler(
+        SqliteTaskContext(app.conn, app.spawn("resolve", {}), clock=app.clock),
+        MeteredInterpreter(
+            llm=_poison, tools=_poison, judge=answerer(Identity(provider="jev", model="j-1"), call)
+        ),
+    )
+    assert run.run(resolving) == ["Alice Smith-Jones", "jev/j-1"]
 
 
 def test_an_interpreter_with_no_judge_caller_says_so():

@@ -25,6 +25,7 @@ from effective.cost import Usage, billed
 from effective.domain import (
     Answers,
     ChoiceAnswer,
+    Identity,
     Judge,
     NoulAnswer,
     ScoreAnswer,
@@ -106,7 +107,7 @@ def _keep(kept: Path, record: dict[str, Any]) -> None:
 
 @dataclass
 class Jev:
-    """A `JudgeCall`: pass it as `MeteredInterpreter(judge=...)`."""
+    """An `Answerer`: pass it as `MeteredInterpreter(judge=...)`."""
 
     client: JevClient
     budget: TokenBudget
@@ -115,6 +116,11 @@ class Jev:
     estimate: int = field(kw_only=True)
     """Tokens reserved on `budget` while a call runs, corrected to its spend when it returns, so
     calls running at once hold the cap to within their spend past their estimates."""
+
+    @property
+    def identity(self) -> Identity:
+        """TypeSafe's model `model`, which answers."""
+        return Identity(provider="typesafe", model=self.model)
 
     def __call__(self, op: Judge[Any]) -> tuple[Answers, Usage]:
         kept = self._kept(op)
