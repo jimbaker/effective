@@ -29,7 +29,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 MODELS = REPO / "formal" / "quint"
-IMAGE = "effective-formal:0.34.0-0.62.4"  # the image scripts/formal_quint_container.sh runs
+IMAGE = "effective-formal:0.35.0-0.62.4"  # the image scripts/formal_quint_container.sh runs
 HOST_QUINT = REPO / "infra" / "formal" / "node_modules" / ".bin" / "quint"
 # Parse each model into a temporary directory of this run's own, and print one JSON line per
 # model: its file name, its IR and its source map.

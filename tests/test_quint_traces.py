@@ -186,29 +186,58 @@ def test_an_unknown_option_starts_no_checker(
 
 def test_each_container_is_started_with_a_bound_on_its_memory(monkeypatch: pytest.MonkeyPatch):
     started: list[list[str]] = []
+    settings: list[dict[str, str]] = []
 
     def ran(argv: list[str], **_: object) -> SimpleNamespace:
         started.append(argv)
-        return SimpleNamespace(stdout="", stderr="")
+        spec = Path(argv[argv.index("-v") + 1].split(":")[0])
+        settings.append(json.loads((spec / "tlc.json").read_text()))
+        return SimpleNamespace(stdout="", stderr=qt.NONE_FOUND)
 
     monkeypatch.setattr(qt.subprocess, "run", ran)
     trace = qt.TRACES[0]
-    qt.quint(trace.model, (qt.MODELS / trace.model).read_text(), [], host=False)
+    qt.still_a_run(trace, trace.file.read_text(), host=False)
     (argv,) = started
+    assert settings == [{"maxHeap": "-Xmx512m", "workers": "1"}]
+    assert "--tlc-config=tlc.json" in argv[-1]
+    assert "/spec/tlc.json" in argv[-1]
     assert {"--memory=3g", "--memory-swap=3g"} <= set(argv)
-    assert "JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=60" in argv
+    assert "JVM_ARGS=-XX:MaxRAMPercentage=60" in argv
 
 
-def test_a_checker_that_dies_is_not_read_as_a_trace_the_model_refuses(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("report", "followed"),
+    [
+        ("Error: Invariant q_inv is violated.\nerror: found a counterexample", True),
+        ("Error: Invariant q_inv is violated by the initial state:", True),
+        ("[ok] No violation found (439ms).", False),
+    ],
+    ids=["reached", "reached-at-once", "unreached"],
+)
+def test_a_trace_is_a_run_when_tlc_reaches_its_last_state(
+    report: str, followed: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A container killed for memory reports neither a counterexample nor their absence, so it
-    says nothing of the trace."""
     trace = qt.TRACES[0]
-    itf = trace.file.read_text()
-    said = {"report": "Killed"}
-    monkeypatch.setattr(qt, "quint", lambda *_: ("", said["report"]))
-    with pytest.raises(RuntimeError, match="Killed"):
-        qt.still_a_run(trace, itf, host=False)
-    said["report"] = f"[ok] {qt.NONE_FOUND}"
-    assert not qt.still_a_run(trace, itf, host=False)
+    asked: list[list[str]] = []
+    monkeypatch.setattr(qt, "quint", lambda _m, _s, args, _h: asked.append(args) or ("", report))
+    assert qt.still_a_run(trace, trace.file.read_text(), host=False) is followed
+    assert "--backend=tlc" in asked[0]
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "Killed",
+        "Error: Assumption line 8 of module following is false.\nerror: found a counterexample",
+    ],
+    ids=["killed", "false-assumption"],
+)
+def test_a_checker_that_stops_before_following_a_trace_gives_no_verdict(
+    report: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A container killed for memory reports no result. A false `assume` stops TLC before the
+    first state, and quint reports it as it does a broken invariant."""
+    trace = qt.TRACES[0]
+    monkeypatch.setattr(qt, "quint", lambda *_: ("", report))
+    with pytest.raises(RuntimeError, match="no verdict"):
+        qt.still_a_run(trace, trace.file.read_text(), host=False)

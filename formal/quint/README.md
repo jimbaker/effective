@@ -734,7 +734,7 @@ clarifying either formula, so each model keeps its own, and the pattern is named
 
 Toolchain: **pinned per-machine via `just formal-setup`** (idempotent, and installed locally):
 see `infra/formal/PIN.txt` for the co-versioning record and the supply-chain procedure.
-Quint 0.34.0 installs into `infra/formal/node_modules` by `npm ci --ignore-scripts`
+Quint 0.35.0 installs into `infra/formal/node_modules` by `npm ci --ignore-scripts`
 (lockfile sha512 integrity); `verify` auto-fetches **Apalache 0.62.4** (symbolic
 checker → SMT/Z3; needs a Java runtime ≥ 21) into `~/.quint/`. `formal-image` checks
 `apalache.jar` against the PIN's sha256 while building the image `formal-verify` runs, and

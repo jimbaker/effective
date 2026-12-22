@@ -22,7 +22,7 @@ WORKDIR /home/formal/toolchain
 COPY --chown=formal package.json package-lock.json PIN.txt ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 
-# Apalache: the exact artifact quint 0.34.0 would lazily fetch
+# Apalache: the exact artifact quint 0.35.0 would lazily fetch
 # (DEFAULT_APALACHE_VERSION_TAG in dist/src/apalache.js), baked in and
 # verified against the PIN before the image is accepted.
 RUN set -e; \

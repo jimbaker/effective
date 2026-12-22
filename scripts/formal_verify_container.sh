@@ -5,13 +5,13 @@
 # never execute with network access or a view of the host filesystem.
 #
 # Image: build once per device with
-#   podman build -t effective-formal:0.34.0-0.62.4 infra/formal/
+#   podman build -t effective-formal:0.35.0-0.62.4 infra/formal/
 # The build itself enforces the supply chain: npm ci --ignore-scripts against
 # the lockfile, and the Apalache jar sha256-checked against infra/formal/PIN.txt
 # (the build FAILS on mismatch, so a running image implies a verified jar).
 set -eo pipefail
 cd "$(dirname "$0")/.."
-IMG=effective-formal:0.34.0-0.62.4
+IMG=effective-formal:0.35.0-0.62.4
 
 # The check LIST is shared with the host fallback (scripts/formal_verify.sh) so the two gates
 # run the same checks.
@@ -22,11 +22,12 @@ source "${FORMAL_REGISTRY:-scripts/formal_checks.sh}"
 # FORMAL_MEMORY bounds each container's memory, so a check that outgrows it is killed inside its
 # own container. Unbounded checkers side by side can exhaust the host's memory, and a kill of
 # podman's pause process stops every container on the machine. TLC's heap is half the bound, set
-# through quint's `--tlc-config`, since quint otherwise starts TLC with `-Xmx8G`. Apalache, which
-# compiles the model for TLC and keeps running beside it, takes a quarter. Native memory, Node and
-# the workdir share the rest.
+# through quint's `--tlc-config`, since quint otherwise starts TLC with `-Xmx8G`. Apalache
+# compiles the model for TLC and keeps running beside it. `JVM_ARGS` limits its heap to a quarter
+# of the bound; its launcher's own limit is 4 GB. Native memory, Node, and the workdir share the
+# rest.
 MEMORY=${FORMAL_MEMORY:-3g}
-LIMITS=(--memory="$MEMORY" --memory-swap="$MEMORY" -e JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=25)
+LIMITS=(--memory="$MEMORY" --memory-swap="$MEMORY" -e JVM_ARGS=-XX:MaxRAMPercentage=25)
 
 podman image exists "$IMG" || {
     echo "formal-verify-container: image $IMG not built — run:" >&2

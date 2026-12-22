@@ -9,11 +9,11 @@ replaying test receives its registered traces through `tests/_itf.py`'s `replays
 files through `states`, which refuses a file beside them that no registration names.
 
 A property often has many counterexamples, and Apalache picks among them differently from run to
-run, so a fresh trace cannot be compared with the committed one byte for byte. `--check` asks the
-checker instead whether the committed trace is still a run of the model: a module appended to the
-model follows the trace state by state, and the checker must reach the trace's last state with
-the property broken there, and each observation the registration says the run reaches holding
-there. A trace the model no longer allows leaves that state unreachable.
+run, so a fresh trace cannot be compared with the committed one byte for byte. `--check` asks TLC
+instead whether the committed trace is still a run of the model. A module appended to the model
+matches each recorded state in order. TLC must reach the last one, where the registered property
+must fail and every registered observation must hold. Apalache writes the traces because quint's
+TLC backend writes no ITF.
 
 Usage:
     uv run python scripts/quint_traces.py            # write the traces, quint in its container
@@ -34,16 +34,21 @@ from typing import Any
 REPO = Path(__file__).resolve().parent.parent
 MODELS = REPO / "formal" / "quint"
 TRACES_DIR = MODELS / "traces"
-IMAGE = "effective-formal:0.34.0-0.62.4"  # the image scripts/formal_quint_container.sh runs
+IMAGE = "effective-formal:0.35.0-0.62.4"  # the image scripts/formal_quint_container.sh runs
 NONE_FOUND = "No violation found"  # its report of none: a checker that died gives neither
 CONTAINERS = 4  # how many checkers run at once
 MEMORY = "3g"  # the most each may take, so a check that outgrows it ends in its own container
-HEAP = "-XX:MaxRAMPercentage=60"  # Apalache's share of it; Node and the workdir have the rest
+HEAP = "-XX:MaxRAMPercentage=60"  # TLC, Node, native memory, and the workdir share the rest
+TLC = {"maxHeap": "-Xmx512m", "workers": "1"}  # a followed trace has few states
+TLC_CONFIG = "tlc.json"  # where a run finds those settings, beside its model
 HOST_QUINT = REPO / "infra" / "formal" / "node_modules" / ".bin" / "quint"
 APALACHE_CHECK = REPO / "scripts" / "formal_apalache_check.sh"  # the pinned jar, before a host run
 FOUND = (
     "found a counterexample"  # quint's report of a violated invariant, as opposed to a deadlock
 )
+# TLC's report that it followed a trace to its end. Quint's own line does not show that: quint also
+# reports a counterexample when a false `assume` stops TLC before the first state.
+BROKEN = "Invariant q_inv is violated"
 
 
 @dataclass(frozen=True)
@@ -401,8 +406,10 @@ def quint(model: str, source: str, args: list[str], host: bool) -> tuple[str, st
     with tempfile.TemporaryDirectory() as tmp:
         spec = Path(tmp)
         (spec / model).write_text(source)
-        spec.chmod(0o755)  # the container's user reads the model
-        (spec / model).chmod(0o644)
+        (spec / TLC_CONFIG).write_text(json.dumps(TLC))
+        spec.chmod(0o755)  # the container's user reads both files
+        for file in (model, TLC_CONFIG):
+            (spec / file).chmod(0o644)
         out = spec / "out.itf.json"
         if host:
             run = subprocess.run(
@@ -413,14 +420,14 @@ def quint(model: str, source: str, args: list[str], host: bool) -> tuple[str, st
         # The container's user cannot write the host's directory: the trace comes back on stdout
         # from the container's own tmpfs, and the report on stderr.
         script = (
-            f"cp /spec/{model} /work/ && cd /work && "
+            f"cp /spec/{model} /spec/{TLC_CONFIG} /work/ && cd /work && "
             f"quint verify {model} {' '.join(args)} --out-itf=/work/out.itf.json >/work/log 2>&1; "
             "cat /work/out.itf.json 2>/dev/null; cat /work/log >&2"
         )
         run = subprocess.run(
             [
                 "podman", "run", "--rm", "--network=none",
-                f"--memory={MEMORY}", f"--memory-swap={MEMORY}", "-e", f"JAVA_TOOL_OPTIONS={HEAP}",
+                f"--memory={MEMORY}", f"--memory-swap={MEMORY}", "-e", f"JVM_ARGS={HEAP}",
                 "-v", f"{spec}:/spec:ro,Z", "--tmpfs", "/work:rw,size=512m",
                 "--entrypoint", "sh", IMAGE, "-c", script,
             ],
@@ -440,16 +447,16 @@ def counterexample(trace: Trace, host: bool) -> str:
 
 
 def still_a_run(trace: Trace, itf: str, host: bool) -> bool:
-    """Whether the checker can follow the committed `itf` through `trace`'s model to a state that
-    breaks its invariant; raise when it gives no verdict."""
+    """Whether TLC can follow the committed `itf` through `trace`'s model to a state that breaks
+    its invariant; raise when it gives no verdict."""
     source = unguarded((MODELS / trace.model).read_text(), trace)
     source += following(trace, itf, source)
-    steps = len(json.loads(itf)["states"]) - 1
     args = ["--main=following", "--init=initT", "--step=stepT", "--invariant=followed"]
-    _, report = quint(trace.model, source, [*args, f"--max-steps={steps}"], host)
-    if FOUND not in report and NONE_FOUND not in report:
+    backend = ["--backend=tlc", f"--tlc-config={TLC_CONFIG}"]
+    _, report = quint(trace.model, source, [*args, *backend], host)
+    if BROKEN not in report and NONE_FOUND not in report:
         raise RuntimeError(f"{trace.name}: the checker gave no verdict\n{report}")
-    return FOUND in report
+    return BROKEN in report
 
 
 def main() -> int:

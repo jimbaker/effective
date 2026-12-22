@@ -64,7 +64,8 @@ echo "==> apalache $APALACHE jar hash OK ($ACTUAL)"
 
 # --- lean: pinned elsewhere (formal/lean/lean-toolchain via elan) -----------
 if [ -x "$HOME/.elan/bin/lake" ] || command -v lake >/dev/null 2>&1; then
-    echo "==> lean: lake present ($(PATH="$HOME/.elan/bin:$PATH" lake --version | head -1))"
+    # In formal/lean, elan runs the Lean its lean-toolchain pins; elsewhere, it may download the newest.
+    echo "==> lean: lake present ($(cd formal/lean && PATH="$HOME/.elan/bin:$PATH" lake --version | head -1))"
 else
     echo "==> lean: elan/lake not found — install elan to run 'just formal' Lean half" >&2
 fi

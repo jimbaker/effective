@@ -295,7 +295,7 @@ formal-vectors-check:
     echo "formal-vectors-check: the committed vectors and declaration index match the models"
 
 formal-image:
-    podman build -t effective-formal:0.34.0-0.62.4 infra/formal/
+    podman build -t effective-formal:0.35.0-0.62.4 infra/formal/
 
 # Every registered model check, sandboxed (rootless Podman, no network)
 formal-verify:

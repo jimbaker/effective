@@ -1,16 +1,21 @@
 # Formal-toolchain pins (Quint / Apalache) — the co-versioning record.
 # Install via `just formal-setup`; run via `just formal` (fast) / `just formal-verify` (slow).
-# Sibling precedent: infra/absurd/PIN.txt.
+# Sibling precedent: src/effective/engines/absurd_schema/PIN.txt.
 
-quint            0.34.0     # npm @informalsystems/quint; integrity enforced by
-                            # package-lock.json (sha512-+lErYsupIixqctj52iu1ddw+0zQ5…)
+quint            0.35.0     # npm @informalsystems/quint; integrity enforced by
+                            # package-lock.json (sha512-IMCoGVKZCmbTLvvaZnAdpYj8xIIde…)
                             # via `npm ci --ignore-scripts` — never install globally.
-                            # 0.34.0 was published 2026-11-22; the user waived the
-                            # 7-day wait on 2026-11-24, since the gates run it in the
-                            # network-less container.
+                            # 0.35.0 was published 2026-11-27, and its 7-day wait
+                            # ended 2026-12-04.
+                            # Its npm provenance names the commit tagged v0.35.0, and
+                            # `npm audit signatures` verified every package in the
+                            # lockfile (2026-12-21). The versions of its dependencies
+                            # match those of 0.34.0.
+                            # `verify --backend veil` downloads Lean packages that
+                            # nothing here pins, so no gate uses it.
 
 apalache         0.62.4     # fetched by quint on first `verify` into ~/.quint/;
-                            # quint 0.34.0's DEFAULT_APALACHE_VERSION_TAG.
+                            # quint 0.35.0's DEFAULT_APALACHE_VERSION_TAG.
                             # apalache-dist-0.62.4/apalache/lib/apalache.jar sha256:
 apalache.jar.sha256  e5223915507b65cc5f1638bd037ede60f8a4fc1644aff46355779f9b05df9262
                             # Provenance: two independent fetches agree, on two
@@ -28,17 +33,20 @@ java             >= 21      # a Java runtime; Apalache 0.62 requirement; 25 and 
                             # observed working.
                             # Not installed by the recipe: bring your own Java runtime.
 
-rust-evaluator   v0.8.0     # quint 0.34.0's default, fetched by `quint run` (the
-                            # random simulator) only; not needed for typecheck or
-                            # verify, so no gate runs it and no artifact hash is
-                            # recorded here until the simulator is part of a gate.
+rust-evaluator   v0.8.0     # quint 0.35.0's default, with no artifact hash recorded
+                            # here. quint downloads it for `quint run` (the random
+                            # simulator), and for a `verify` on Apalache that finds
+                            # a counterexample, to name the invariants it broke. The
+                            # gates check on TLC, which never uses it, and the
+                            # containers have no network. `just formal-traces --host`
+                            # writes traces on Apalache, which can cause the download.
 
 # --- container sandbox (the formal-verify default; Containerfile alongside) ---
 
 base-image  docker.io/library/node@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0
                             # node 24 trixie-slim (openjdk-21 is in trixie, not
                             # bookworm), digest-pinned. The image tag is
-                            # effective-formal:<quint>-<apalache> (0.34.0-0.62.4).
+                            # effective-formal:<quint>-<apalache> (0.35.0-0.62.4).
                             # npm ci + the Apalache fetch happen at IMAGE BUILD and
                             # the build fails on jar-hash mismatch, so a runnable
                             # image implies a verified jar; at run time the checks
