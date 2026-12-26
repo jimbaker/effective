@@ -14,15 +14,15 @@ the caller's to raise or to report.
 from collections.abc import Mapping
 from typing import Literal
 
-import httpx
+import httpx2
 
 from effective.interpreters.web import Authorization
 
 
 def answered(
-    http: httpx.Client,
+    http: httpx2.Client,
     method: Literal["GET", "POST"],
-    url: httpx.URL,
+    url: httpx2.URL,
     token: str,
     *,
     params: Mapping[str, str] | None = None,

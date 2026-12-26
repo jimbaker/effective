@@ -51,7 +51,7 @@ model request; its Temporal and Absurd engines need a service and were not run.
 | `Signature`, `InputField`, `OutputField` | a `t"..."` prompt whose interpolations are inputs and output channels (`Field`, `Gated`), with a Pydantic model as the output | the template is written, where DSPy's adapter generates it from the signature |
 | `Module.forward` | a workflow: a generator that yields ops | the program performs no I/O, so a handler decides what each call means |
 | `Predict` | `render(prompt, output=Model)`, then `ask_llm` | the call is an op with a key, so it is recorded and replayed |
-| `ChainOfThought` | a `reasoning` output channel before the answer | |
+| `ChainOfThought` | a `reasoning` output channel before the answer | DSPy uses the model's native reasoning, and asks for a short plan where that is unavailable or disabled |
 | `ReAct`, `ReActV2` | `run_agent`, the ReAct loop | |
 | `RLM` | `run_code` on Monty, and the `recurse` combinator | |
 | `Refine`, `BestOfN` | `Gated` returning `Repair`, which the workflow returns or re-prompts with | a typed check on one field, where `Refine` scores the whole module with a reward |

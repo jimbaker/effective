@@ -31,8 +31,11 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 from collections.abc import Iterator
 from typing import NamedTuple
+
+from effective.gates import TY
 
 ROOT = pathlib.Path.cwd()
 
@@ -42,7 +45,7 @@ class Server:
 
     def __init__(self, root: pathlib.Path) -> None:
         self.proc = subprocess.Popen(
-            ["uvx", "ty", "server"],
+            ["uvx", TY, "server"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -137,7 +140,7 @@ class Server:
         span = first.get("targetSelectionRange") or first.get("range")
         if uri is None or span is None:
             return None
-        return str(uri).removeprefix("file://"), span["start"]["line"] + 1
+        return _path_of(uri), span["start"]["line"] + 1
 
     def references(self, path: pathlib.Path, line: int, column: int) -> set[tuple[str, int]]:
         """Every `(path, line)` the server calls a reference of the name at this position.
@@ -195,8 +198,13 @@ class Server:
         self.proc.terminate()
 
 
+def _path_of(uri: str) -> str:
+    """The path a `file:` URI names, decoded: a URI spells a space `%20`."""
+    return urllib.parse.unquote(uri.removeprefix("file://"))
+
+
 def _relative(uri: str) -> str:
-    return str(uri).removeprefix("file://").replace(f"{ROOT}/", "")
+    return _path_of(uri).replace(f"{ROOT}/", "")
 
 
 def ast_grep() -> str:

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from tdom import html
 
@@ -72,9 +72,9 @@ def test_links_are_absolute_web_links_kept_once_with_their_first_anchor_text():
 
 
 def answering(status: int, body: str, kind: str = "text/html"):
-    def get(url: str) -> httpx.Response:
-        request = httpx.Request("GET", url)
-        return httpx.Response(status, headers={"content-type": kind}, text=body, request=request)
+    def get(url: str) -> httpx2.Response:
+        request = httpx2.Request("GET", url)
+        return httpx2.Response(status, headers={"content-type": kind}, text=body, request=request)
 
     return get
 
@@ -111,11 +111,25 @@ def test_a_page_that_does_not_answer_with_html_is_unreadable(get, outcome):
 
 
 def test_a_page_that_cannot_be_reached_says_why():
-    def unreachable(url: str) -> httpx.Response:
-        raise httpx.ConnectError("refused")
+    def unreachable(url: str) -> httpx2.Response:
+        raise httpx2.ConnectError("refused")
 
     url = "https://vendor.example/"
     assert retrieve(url, get=unreachable) == Fetched.of(url, Unreached(reason="ConnectError"))
+
+
+def test_a_page_that_redirects_to_no_address_is_unreached():
+    def redirects(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(302, headers={"location": "https://a_b.xn--bcher-kva.example/"})
+
+    client = httpx2.Client(transport=httpx2.MockTransport(redirects), follow_redirects=True)
+    url = "https://vendor.example/"
+    assert retrieve(url, get=client.get) == Fetched.of(url, Unreached(reason="InvalidCodepoint"))
+
+
+def test_a_url_that_is_no_address_is_unreached():
+    url = "https://vendor.example:port/"
+    assert retrieve(url) == Fetched.of(url, Unreached(reason="InvalidURL"))
 
 
 def test_the_fetch_tool_asks_for_the_url_and_the_main_text(monkeypatch):
@@ -160,10 +174,10 @@ class Brave:
         self.status = status
         self.sent: list[str] = []
 
-    def __call__(self, url: str, key: str) -> httpx.Response:
+    def __call__(self, url: str, key: str) -> httpx2.Response:
         self.sent.append(url)
         headers = {"x-ratelimit-remaining": "999", "content-type": "application/json"}
-        return httpx.Response(self.status, headers=headers, json=RESULTS)
+        return httpx2.Response(self.status, headers=headers, json=RESULTS)
 
 
 def search(*queries: str) -> CallTool[Any]:
@@ -215,18 +229,18 @@ def test_a_spent_budget_refuses_before_sending(tmp_path: Path):
 
 
 def test_a_request_lost_in_transit_is_still_charged(tmp_path: Path):
-    def lost(url: str, key: str) -> httpx.Response:
-        raise httpx.ReadTimeout("lost")
+    def lost(url: str, key: str) -> httpx2.Response:
+        raise httpx2.ReadTimeout("lost")
 
     budget = TokenBudget(tmp_path / "requests", limit=5)
-    with pytest.raises(httpx.ReadTimeout):
+    with pytest.raises(httpx2.ReadTimeout):
         BraveSearch("k", budget, tmp_path / "raw", get=lost)(search("asset x"))
     assert budget.spent == 1
 
 
 def test_a_response_that_does_not_read_as_hits_is_not_kept(tmp_path: Path):
-    def untitled(url: str, key: str) -> httpx.Response:
-        return httpx.Response(200, json={"web": {"results": [{"url": "https://a.example/"}]}})
+    def untitled(url: str, key: str) -> httpx2.Response:
+        return httpx2.Response(200, json={"web": {"results": [{"url": "https://a.example/"}]}})
 
     tool = BraveSearch("k", TokenBudget(tmp_path / "r", 5), tmp_path / "raw", get=untitled)
     with pytest.raises(KeyError):
@@ -273,9 +287,9 @@ class Tavily:
         self.status = status
         self.sent: list[dict[str, Any]] = []
 
-    def __call__(self, body: dict[str, Any], key: str) -> httpx.Response:
+    def __call__(self, body: dict[str, Any], key: str) -> httpx2.Response:
         self.sent.append(body)
-        return httpx.Response(self.status, json=TAVILY_RESULTS)
+        return httpx2.Response(self.status, json=TAVILY_RESULTS)
 
 
 def test_a_tavily_query_is_paid_for_once_and_answered_from_disk_after(tmp_path: Path):
@@ -324,9 +338,9 @@ def test_tavily_is_sent_the_key_as_a_bearer_header(monkeypatch, tmp_path: Path):
 
     def post(url: str, json: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
         sent.append((url, json, headers))
-        return httpx.Response(200, json=TAVILY_RESULTS)
+        return httpx2.Response(200, json=TAVILY_RESULTS)
 
-    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr(httpx2, "post", post)
     TavilySearch("tvly-secret", TokenBudget(tmp_path / "c", 5), tmp_path / "raw")(
         search("asset x")
     )

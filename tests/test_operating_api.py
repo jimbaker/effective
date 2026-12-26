@@ -11,7 +11,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
-import httpx
 import httpx2
 import pytest
 from _html import elements
@@ -554,8 +553,8 @@ def test_a_slow_sign_in_does_not_hold_up_other_requests():
     app = api("sqlite:///unused.db", register=register_office, authenticate=slow, grants=None)
 
     async def both():
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
             await asyncio.gather(
                 client.get("/run/list", headers=SIGNED_IN | {"x-slow": "1"}),
                 client.get("/run/list", headers=SIGNED_IN),

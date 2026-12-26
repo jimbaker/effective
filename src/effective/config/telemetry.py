@@ -46,7 +46,7 @@ from pathlib import Path
 from secrets import token_bytes
 from typing import Annotated, Any, Literal, TextIO
 
-import httpx
+import httpx2
 from pydantic import BaseModel, ConfigDict, Field
 
 from effective.cloud_trace import CloudTraceSpans, UnfilterableTask, cloud_trace_sink
@@ -80,7 +80,7 @@ class SinkConfig(BaseModel, ABC):
         """The sink this config describes, unguarded."""
 
     @abstractmethod
-    def read(self, task_id: str, *, http: httpx.Client | None = None) -> str:
+    def read(self, task_id: str, *, http: httpx2.Client | None = None) -> str:
         """Every span of `task_id` the sink holds, as the text of one span file."""
 
 
@@ -93,7 +93,7 @@ class OtlpJsonlConfig(SinkConfig):
     def sink(self) -> Sink:
         return otlp_jsonl_sink(self.at)
 
-    def read(self, task_id: str, *, http: httpx.Client | None = None) -> str:
+    def read(self, task_id: str, *, http: httpx2.Client | None = None) -> str:
         return Path(self.at).read_text()
 
 
@@ -108,7 +108,7 @@ class CloudTraceConfig(SinkConfig):
 
         return cloud_trace_sink(self.project, token=gcp.application_default())
 
-    def read(self, task_id: str, *, http: httpx.Client | None = None) -> str:
+    def read(self, task_id: str, *, http: httpx2.Client | None = None) -> str:
         from effective.config import gcp  # the `gcp` extra, imported when a config names it
 
         traces = CloudTraceSpans(self.project, token=gcp.application_default(), http=http)
@@ -128,7 +128,7 @@ class ArchiveConfig(BaseModel):
     """Whether a batch keeps its spans' messages, fields, and error text."""
 
     def batches(
-        self, *, stderr: TextIO | None = None, http: httpx.Client | None = None
+        self, *, stderr: TextIO | None = None, http: httpx2.Client | None = None
     ) -> SpanBatches:
         from effective.config import gcp  # the `gcp` extra, imported when a config names it
 
@@ -153,20 +153,20 @@ class Telemetry(BaseModel):
     archive: ArchiveConfig | None
     """The bucket each claim's spans are kept in, or `None` (`archive: null`) for none."""
 
-    def read(self, task_id: str, *, http: httpx.Client | None = None) -> str:
+    def read(self, task_id: str, *, http: httpx2.Client | None = None) -> str:
         """Every span of `task_id` the deployment keeps, as the text of one span file: the
         sink's, then the archive's. A span both keep is counted once by the fold that measures
         them, which reads each span id once."""
         return _joined(reading(task_id) for _place, reading in self._places(http))
 
-    def _places(self, http: httpx.Client | None) -> list[tuple[str, Callable[[str], str]]]:
+    def _places(self, http: httpx2.Client | None) -> list[tuple[str, Callable[[str], str]]]:
         """Each place the deployment keeps a task's spans, by name, with its reader, sink first."""
         sink = ("sink", partial(self.sink.read, http=http))
         if (archive := self.archive) is None:
             return [sink]
         return [sink, ("archive", lambda task_id: archive.batches(http=http).text(task_id))]
 
-    def source(self, *, http: httpx.Client | None = None) -> SpanSource:
+    def source(self, *, http: httpx2.Client | None = None) -> SpanSource:
         """The deployment's spans as a served page reads them, named by the sink's kind; a read
         that fails names its place, sink or archive, and only the type of its failure, since the
         failure's message can name a file, a project, or a bucket, and carries the spans the other
@@ -283,7 +283,7 @@ def _guarded(sink: Sink, content: bool, key: bytes, stderr: TextIO | None) -> Si
 
 
 def spans_of(
-    telemetry: Telemetry, *, stderr: TextIO | None = None, http: httpx.Client | None = None
+    telemetry: Telemetry, *, stderr: TextIO | None = None, http: httpx2.Client | None = None
 ) -> Spans:
     """`telemetry` opened: its sink, and its archive's batches if it names one, sent through
     `http` when given."""

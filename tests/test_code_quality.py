@@ -11,7 +11,7 @@ Two proofs:
 import json
 from types import SimpleNamespace
 
-from agent.code_quality import check_code, make_code_quality, ty_checker
+from agent.code_quality import check_code, make_code_quality, ruff_checker, ty_checker
 from agent.debug import DebugResult, TestReport, Workspace, debug_loop, make_debug_interpreter
 from effective.handlers.durable import DurableHandler
 
@@ -30,6 +30,13 @@ def test_ruff_rubric_passes_clean_code():
     report = q({"calc.py": "def add(a, b):\n    return a + b\n"})
     assert report.score == 1.0
     assert report.notes == ""
+
+
+def test_a_checker_that_could_not_run_never_reads_as_clean(tmp_path):
+    q = make_code_quality((ruff_checker(config=tmp_path / "missing.toml"),))
+    report = q({"calc.py": "def add(a, b):\n    return a + b\n"})
+    assert report.score < 1.0
+    assert "missing.toml" in report.notes
 
 
 # --- the run_code connection: static quality/ASI on a code string -----------

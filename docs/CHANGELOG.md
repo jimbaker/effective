@@ -101,6 +101,38 @@ otherwise.
   answer cost when it was first asked, in `effective.reused.cost`, `effective.reused.prompt_tokens`, and
   `effective.reused.completion_tokens`. Do not add these to what the run spent.
 
+### HTTP
+
+- **Effective makes its own HTTP requests with `httpx2`, and no longer depends on `httpx`.** The two
+  packages share no classes. Where you gave `http=` an `httpx.Client`, give an `httpx2.Client`. A
+  function you give to `retrieve`, `BraveSearch`, or `TavilySearch` returns an `httpx2.Response`.
+  Catch `httpx2.HTTPError`. If your own code imports `httpx`, declare it among your dependencies.
+- **HTTPS now trusts the operating system's certificate authorities by default**, where `httpx`
+  trusted those in the `certifi` package. A container image must have them: on Debian, install
+  `ca-certificates`, and rebuild the image to drop an authority that is withdrawn. Without them,
+  Effective's own HTTPS requests fail: a login through an identity provider, a secret from Google
+  Secret Manager, a web page, and a web search. `SSL_CERT_FILE`, or else `SSL_CERT_DIR`, still names
+  a list to use instead.
+- **Write an internationalized name in `NO_PROXY` with a scheme**, as `all://xn--bcher-kva.example`,
+  which is that host over HTTP and HTTPS. Without one, `httpx2` 2.13 refuses the name, and no
+  request can be made. The entry does not cover the host's subdomains: list each you need.
+- **A redirect to an invalid host name is an ordinary failure**: the `outcome` of what
+  `retrieve` returns is `Unreached`, and a secret read from Google raises `Unread`. The error from reading the name used to end the run.
+- **`effective.lint` refuses an import of `httpx2` in a workflow**, as it does `httpx`.
+
+### Installing packages
+
+- **`python -m effective.gates` has a new gate, `package-sweep`**, which checks a tree's locks,
+  settings, install commands, and environments, and refuses litellm at any version. The gates do
+  not run until `[tool.effective.lint.gates]` names it: add `"package-sweep" = []`. In each project
+  that has a `uv.lock`, under `[tool.uv]`, set `exclude-newer = "7 days ago"`, or more days, and add
+  `"litellm<0"` to `constraint-dependencies`; then run `uv lock` and `uv sync`. If you install
+  packages from a tree beside yours, name it in `package_siblings` under `[tool.effective.lint]`, such
+  as `["../effective"]`. The docstring of `effective.sweeps.packages` lists what the gate accepts. It
+  asks no server: run `uv audit` as well, for the vulnerabilities published since a lock was made.
+- **The image `effective-code-agent:pin` installs pytest's dependencies by hash.** Rebuild it with
+  `podman build -t effective-code-agent:pin -f infra/code-agent/Dockerfile infra/code-agent`.
+
 ## 2026-12-21, since `1c8d496`
 
 ### Templates

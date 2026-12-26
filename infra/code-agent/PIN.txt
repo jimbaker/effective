@@ -6,7 +6,7 @@
 image        docker.io/library/python:3.12-slim
 digest       sha256:423ed6ab25b1921a477529254bfeeabf5855151dc2c3141699a1bfc852199fbf
 
-# Python test runner (pinned exact in the Dockerfile):
+# Python test runner (it and its dependencies pinned by hash in requirements.txt):
 pytest       8.3.4
 
 # Local image tag, built with

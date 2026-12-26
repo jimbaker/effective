@@ -69,6 +69,7 @@ from effective.ops import WorkflowOp
 FORBIDDEN_IMPORT_ROOTS: frozenset[str] = frozenset(
     {
         "httpx",
+        "httpx2",
         "requests",
         "aiohttp",
         "urllib",

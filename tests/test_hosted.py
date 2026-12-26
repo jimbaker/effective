@@ -7,7 +7,7 @@ import traceback
 from collections.abc import Callable
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from _databases import empty_database
 from _issuer import CLIENT, ISSUER, Issuer
@@ -60,8 +60,8 @@ def firm(capsys, *argv: str, given: str = "") -> list[dict]:
 def issuer(monkeypatch) -> Issuer:
     """The issuer every sign-in this test builds reaches, in place of the network."""
     standing = Issuer()
-    transport, client = httpx.MockTransport(standing), httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **settings: client(transport=transport))
+    transport, client = httpx2.MockTransport(standing), httpx2.Client
+    monkeypatch.setattr(httpx2, "Client", lambda **settings: client(transport=transport))
     return standing
 
 

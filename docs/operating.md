@@ -938,6 +938,10 @@ proxies it trusts. The factory refuses a deployment whose login is local or whos
 readable `postgresql://` or `sqlite://` URL. It reads the deployment and the store's secret once,
 when it starts, so a changed setting or a rotated password takes effect at the next start.
 
+The server reaches the identity provider and Google Cloud over HTTPS, and trusts the certificate
+authorities of its operating system, or those in the file that `SSL_CERT_FILE` names. A slim
+container image may have none: on Debian, install `ca-certificates`.
+
 ### From an empty database on Google Cloud
 
 1. Create a Cloud SQL for PostgreSQL instance and a database, and keep its URL, for example

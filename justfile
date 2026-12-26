@@ -60,6 +60,14 @@ lint:
 typecheck:
     uvx ty@0.0.73 check --python .venv
 
+# TARGET is the `path:line` that DEFINES the symbol, here or in a package `.venv` holds:
+# `just whouses src/effective/budget.py:171 --all --references`. Run it before a rename, a move, or a
+# dependency swap. `--all` also lists where each other candidate resolved, and `--references`
+# compares `ty`'s own search.
+# List a symbol's uses through the type checker
+whouses TARGET *FLAGS:
+    target="$1"; shift; uv run python scripts/whouses.py "$target" src tests scripts examples "$@"
+
 # Format and autofix
 fmt:
     uv run ruff format src tests examples scripts
@@ -120,8 +128,15 @@ eval-jsonl FILE:
 preflight *ARGS:
     uv run python scripts/preflight.py "$@"
 
+# The tree's locks, settings, and install commands. `gates` runs it first, since `uv run` in any
+# other recipe installs what the lock names, and `--no-project` installs nothing. `lint` reads the
+# environments too, once they are up to date.
+[doc("Packages no one has reviewed, in the locks, settings, and install commands")]
+packages:
+    uv run --no-project --offline python -IS src/effective/sweeps/packages.py --files
+
 # Every gate but the tests
-gates: preflight lint docs-check wiki-lint key-check
+gates: packages preflight lint docs-check wiki-lint key-check
 
 # The gate: `gates` and the test suite
 check: gates test

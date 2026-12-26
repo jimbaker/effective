@@ -43,14 +43,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
-import httpx
+import httpx2
 from pydantic import BaseModel, Field, ValidationError
 
 from effective.gcp_rest import answered
 from effective.telemetry import Sink, Span, label_value, otlp_line
 
-TELEMETRY = httpx.URL("https://telemetry.googleapis.com/v1/traces")
-CLOUD_TRACE = httpx.URL("https://cloudtrace.googleapis.com")
+TELEMETRY = httpx2.URL("https://telemetry.googleapis.com/v1/traces")
+CLOUD_TRACE = httpx2.URL("https://cloudtrace.googleapis.com")
 RETENTION = timedelta(days=30)
 """How long the trace store keeps a span: the `_Trace` bucket's retention."""
 SPAN_LIMIT = 10_000
@@ -123,13 +123,13 @@ def cloud_trace_sink(
     project: str,
     *,
     token: Callable[[], str],
-    http: httpx.Client | None = None,
+    http: httpx2.Client | None = None,
     clock: Callable[[], int] = time.time_ns,
     service_name: str = "effective",
 ) -> Sink:
     """Post each span to the Telemetry API for `project`. Raises `TraceNotSent` for a span it
     does not take."""
-    client = http or httpx.Client(timeout=10)
+    client = http or httpx2.Client(timeout=10)
     resource = {"key": "gcp.project_id", "value": {"stringValue": project}}
 
     def emit(span: Span) -> None:
@@ -160,13 +160,13 @@ class CloudTraceSpans:
         project: str,
         *,
         token: Callable[[], str],
-        http: httpx.Client | None = None,
+        http: httpx2.Client | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         span_limit: int = SPAN_LIMIT,
     ) -> None:
         self.project = project
         self.token = token
-        self.http = http or httpx.Client(timeout=30)
+        self.http = http or httpx2.Client(timeout=30)
         self.clock = clock
         self.span_limit = span_limit
 

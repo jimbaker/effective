@@ -9,15 +9,17 @@
 # is a projection).
 #
 # Supply-chain policy (AGENTS.md): the base image is pinned by DIGEST (not a
-# floating tag); pytest is pinned exact. See PIN.txt for the recorded digests and
-# the cross-machine corroboration line. Built + run rootless under podman.
+# floating tag); pytest and what it brings are pinned by hash in requirements.txt.
+# See PIN.txt for the recorded digests and the cross-machine corroboration line. Built + run rootless under podman.
 FROM docker.io/library/python@sha256:423ed6ab25b1921a477529254bfeeabf5855151dc2c3141699a1bfc852199fbf
 
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir --root-user-action=ignore pytest==8.3.4
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --root-user-action=ignore --require-hashes --only-binary :all: \
+    -r /tmp/requirements.txt
 
 # Deterministic commit identity: a fixed author/committer (dates are pinned per-commit
 # via GIT_AUTHOR_DATE/GIT_COMMITTER_DATE at commit time) so a clean re-run reproduces the

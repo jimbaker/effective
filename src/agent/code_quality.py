@@ -32,6 +32,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from agent.debug import QualityFn, QualityReport
+from effective.gates import TY
 
 # a Checker writes nothing — it reads already-written files and reports (violations, notes)
 type Checker = Callable[[Sequence[Path]], tuple[int, str]]
@@ -47,6 +48,15 @@ def _venv_bin(name: str) -> str | None:
     return str(candidate) if candidate.exists() else shutil.which(name)
 
 
+def _counted(ran: subprocess.CompletedProcess[str], violation: re.Pattern[str]) -> tuple[int, str]:
+    """A run's violations and its output. A tool that fails and names no violation could not check,
+    and counts as one, so that it never reads as clean."""
+    n = len(violation.findall(ran.stdout))
+    if n == 0 and ran.returncode != 0:
+        return 1, (ran.stderr or ran.stdout).strip()
+    return n, ("" if n == 0 else ran.stdout.strip())
+
+
 def ruff_checker(
     *, select: Sequence[str] = ("F", "E9"), config: str | Path | None = None
 ) -> Checker:
@@ -59,25 +69,23 @@ def ruff_checker(
         if config is not None:
             cmd += ["--config", str(config)]
         r = subprocess.run([*cmd, *map(str, paths)], capture_output=True, text=True)
-        n = len(_RUFF_LINE.findall(r.stdout))
-        return n, ("" if n == 0 else r.stdout.strip())
+        return _counted(r, _RUFF_LINE)
 
     return check
 
 
 def ty_checker() -> Checker:
-    """Types via ty (`uvx ty check`). Best for **self-contained** code — an isolated file
-    importing project modules can't resolve them, but run_code Monty scripts are typically
-    self-contained. Opt-in (not in the default rubric)."""
+    """Types via ty, at the release `effective.gates` pins. Best for **self-contained** code: an
+    isolated file cannot resolve an import of a project module, and run_code Monty scripts rarely
+    have one. Opt-in (not in the default rubric)."""
 
     def check(paths: Sequence[Path]) -> tuple[int, str]:
         r = subprocess.run(
-            ["uvx", "ty", "check", "--output-format=concise", *map(str, paths)],
+            ["uvx", TY, "check", "--output-format=concise", *map(str, paths)],
             capture_output=True,
             text=True,
         )
-        n = len(_TY_ERROR.findall(r.stdout))
-        return n, ("" if n == 0 else r.stdout.strip())
+        return _counted(r, _TY_ERROR)
 
     return check
 

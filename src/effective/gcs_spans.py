@@ -44,13 +44,13 @@ from pathlib import PurePosixPath
 from typing import TextIO
 from urllib.parse import quote
 
-import httpx
+import httpx2
 from pydantic import BaseModel, Field, ValidationError
 
 from effective.gcp_rest import answered
 from effective.telemetry import Sink, Span, event, log_sink, otlp_line
 
-STORAGE = httpx.URL("https://storage.googleapis.com")
+STORAGE = httpx2.URL("https://storage.googleapis.com")
 BATCH = "spans.jsonl.gz"
 """The name of a claim's batch, under its task's and its claim's folders."""
 
@@ -109,7 +109,7 @@ class SpanBatches:
         *,
         token: Callable[[], str],
         prefix: str = "spans",
-        http: httpx.Client | None = None,
+        http: httpx2.Client | None = None,
         stderr: TextIO | None = None,
         clock: Callable[[], int] = time.time_ns,
         service_name: str = "effective",
@@ -117,7 +117,7 @@ class SpanBatches:
         self.bucket = bucket
         self.token = token
         self.prefix = prefix
-        self.http = http or httpx.Client(timeout=30)
+        self.http = http or httpx2.Client(timeout=30)
         self.stderr = stderr
         self.clock = clock
         self.service_name = service_name
@@ -162,10 +162,10 @@ class SpanBatches:
                 return joined.getvalue()
 
     @staticmethod
-    def _at(*parts: str) -> httpx.URL:
+    def _at(*parts: str) -> httpx2.URL:
         return STORAGE.copy_with(path=PurePosixPath(*parts).as_posix())
 
-    def _got(self, task_id: str, url: httpx.URL, params: dict[str, str]) -> str:
+    def _got(self, task_id: str, url: httpx2.URL, params: dict[str, str]) -> str:
         failure, text = answered(self.http, "GET", url, self.token(), params=params)
         if failure is not None:
             raise SpanBatchesUnread(self.bucket, task_id, failure)
@@ -204,7 +204,7 @@ class SpanBatches:
             params=params,
             content=packed.getvalue(),
             content_type="text/plain",
-            accepted=frozenset({httpx.codes.PRECONDITION_FAILED}),
+            accepted=frozenset({httpx2.codes.PRECONDITION_FAILED}),
         )
         return failure
 

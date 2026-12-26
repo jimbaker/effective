@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, assert_never
 from urllib.parse import urlencode, urljoin, urlsplit
 
-import httpx
+import httpx2
 from pydantic import BaseModel
 from pydantic import Field as PydanticField
 
@@ -164,14 +164,16 @@ def links_of(html: str, base: str) -> list[Link]:
     return [Link(url=u, text=w) for u, w in list(found.items())[:LINKS]]
 
 
-def _get(url: str) -> httpx.Response:
-    return httpx.get(url, headers={"User-Agent": AGENT}, timeout=20, follow_redirects=True)
+def _get(url: str) -> httpx2.Response:
+    return httpx2.get(url, headers={"User-Agent": AGENT}, timeout=20, follow_redirects=True)
 
 
-def retrieve(url: str, main: bool = False, get: Callable[[str], httpx.Response] = _get) -> Fetched:
+def retrieve(
+    url: str, main: bool = False, get: Callable[[str], httpx2.Response] = _get
+) -> Fetched:
     try:
         response = get(url)
-    except httpx.HTTPError as err:
+    except (httpx2.HTTPError, httpx2.InvalidURL, UnicodeError) as err:  # an unspellable host
         return Fetched.of(url, Unreached(reason=type(err).__name__))
     kind = response.headers.get("content-type", "")
     if response.status_code != 200 or "html" not in kind:
@@ -254,9 +256,9 @@ def brave_url(query: str, count: int) -> str:
     return BRAVE + "?" + urlencode({"q": query, "count": count, "text_decorations": "false"})
 
 
-def _brave_get(url: str, key: str) -> httpx.Response:
+def _brave_get(url: str, key: str) -> httpx2.Response:
     headers = {"Accept": "application/json", "X-Subscription-Token": key}
-    return httpx.get(url, headers=headers, timeout=30)
+    return httpx2.get(url, headers=headers, timeout=30)
 
 
 @dataclass(frozen=True)
@@ -271,7 +273,7 @@ class BraveSearch:
     """Requests sent, against the plan's allowance."""
     raw: Path
     count: int = 10
-    get: Callable[[str, str], httpx.Response] = _brave_get
+    get: Callable[[str, str], httpx2.Response] = _brave_get
 
     def __post_init__(self) -> None:
         if not 1 <= self.count <= 20:
@@ -325,10 +327,10 @@ class Authorization:
         return f"{self.scheme} {self.credentials}"
 
 
-def _tavily_post(body: dict[str, Any], key: str) -> httpx.Response:
+def _tavily_post(body: dict[str, Any], key: str) -> httpx2.Response:
     authorization = Authorization("Bearer", key).render()
     headers = {"Accept": "application/json", "Authorization": authorization}
-    return httpx.post(TAVILY, json=body, headers=headers, timeout=30)
+    return httpx2.post(TAVILY, json=body, headers=headers, timeout=30)
 
 
 @dataclass(frozen=True)
@@ -343,7 +345,7 @@ class TavilySearch:
     """Credits spent, against the plan's allowance: a basic search costs one."""
     raw: Path
     count: int = 10
-    post: Callable[[dict[str, Any], str], httpx.Response] = _tavily_post
+    post: Callable[[dict[str, Any], str], httpx2.Response] = _tavily_post
 
     def __post_init__(self) -> None:
         if not 1 <= self.count <= 20:

@@ -12,11 +12,18 @@ dependencies = [
     "langchain-core>=1.0",
     "pytest>=8.0",
     "pydantic-ai-harness>=0.54.0",
+    # Provides the `orjson` that DSPy imports. No release of orjson fixes its memory errors
+    # (https://osv.dev/vulnerability/CVE-2026-120506); this fork is maintained until 2027-05-31.
+    "meteorjson[orjson]>=3.13",
 ]
 
 [tool.uv]
 package = false
 exclude-newer = "7 days ago"
+exclude-dependencies = ["orjson"]
+# No release satisfies this, so a package that asks for litellm fails to resolve. Releases that steal
+# credentials reached PyPI twice (https://osv.dev/vulnerability/MAL-2026-2144).
+constraint-dependencies = ["litellm<0"]
 
 [tool.uv.sources]
 effective = { path = "../..", editable = true }

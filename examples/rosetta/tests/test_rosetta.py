@@ -1,5 +1,6 @@
 """Every measured row of the Rosetta table, pinned. A probe that changes fails here first."""
 
+import fakes
 import probes
 import pytest
 from probes import Calls
@@ -80,6 +81,11 @@ def test_the_side_effect_before_an_approval(probe, side_effects):
 )
 def test_a_fork_with_the_search_changed(probe, expected):
     assert probe() == expected
+
+
+def test_a_fork_is_held_to_the_passages_it_was_given(monkeypatch):
+    monkeypatch.setitem(fakes.GOOD, "citation", 1)
+    assert probes.dspy_fork().sees == "a citation of no passage"
 
 
 @pytest.mark.parametrize(

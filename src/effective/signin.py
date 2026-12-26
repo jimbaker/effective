@@ -89,7 +89,7 @@ from collections.abc import Callable, Mapping
 from ipaddress import ip_address, ip_network
 from typing import Annotated, Any, Literal, assert_never
 
-import httpx
+import httpx2
 import jwt
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -271,18 +271,18 @@ class OidcSignIn:
         credentials: Credentials,
         *,
         credential: Credential | None = None,
-        http: httpx.Client | None = None,
+        http: httpx2.Client | None = None,
         theme: Theme = EFFECTIVE,
     ) -> None:
         self.config, self.people, self.roles, self.theme = config, people, roles, theme
-        self.origin = httpx.URL(config.origin)
+        self.origin = httpx2.URL(config.origin)
         if self.origin.scheme != "https" and not _loopback(self.origin.host):
             raise InsecureOrigin(config.origin)
         secure = self.origin.scheme == "https"
         self.session_cookie = HOST_COOKIES[SESSION] if secure else SESSION
         self.signing_in_cookie = HOST_COOKIES[SIGNING_IN] if secure else SIGNING_IN
         self.visit_cookie = HOST_COOKIES[VISIT] if secure else VISIT
-        self.http = http or httpx.Client(timeout=10)
+        self.http = http or httpx2.Client(timeout=10)
         self.credential = credential or self._client_secret(credentials)
         key = credentials(config.session).reveal().encode()
         here = self._origin_text()
@@ -405,7 +405,7 @@ class OidcSignIn:
     def discovered(self) -> _Discovered:
         """The issuer's discovery document, read once; its `issuer` must be the configured one."""
         if self._discovered is None:
-            issuer = httpx.URL(self.config.issuer)
+            issuer = httpx2.URL(self.config.issuer)
             where = posixpath.join(issuer.path, ".well-known", "openid-configuration")
             answer = self.http.get(issuer.copy_with(path=where))
             answer.raise_for_status()
@@ -448,7 +448,7 @@ class OidcSignIn:
             answer = self.http.get(self.discovered().jwks_uri)
             answer.raise_for_status()
             self._keys = _KEY_SET.validate_json(answer.content).keys
-        except httpx.HTTPError, ValueError:
+        except httpx2.HTTPError, ValueError:
             return False
         self._keys_read = time.time()
         return True
@@ -520,7 +520,7 @@ class OidcSignIn:
         visit = self._visit(request) or secrets.token_urlsafe(32)
         state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-        asked = httpx.URL(self.discovered().authorization_endpoint).copy_merge_params(
+        asked = httpx2.URL(self.discovered().authorization_endpoint).copy_merge_params(
             {
                 "client_id": self.config.client_id,
                 "response_type": "code",
@@ -627,7 +627,7 @@ class OidcSignIn:
         )
 
 
-def _error(response: httpx.Response) -> str | None:
+def _error(response: httpx2.Response) -> str | None:
     """The OAuth error code a token endpoint's answer names, if it names one."""
     try:
         answer = response.json()

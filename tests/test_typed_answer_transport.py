@@ -10,6 +10,7 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
+import httpx2
 import pytest
 from pydantic import BaseModel, field_validator
 
@@ -30,7 +31,6 @@ from effective.interpreters.tools import make_tool_runner
 from effective.react import AssistantTurn, Tool, Trajectory, load_ending, run_agent
 
 openai = pytest.importorskip("openai")
-httpx = pytest.importorskip("httpx")
 
 
 class Shouted(BaseModel):
@@ -95,13 +95,13 @@ class _Provider:
 
     def __call__(self, request: Any) -> Any:
         self.bodies.append(json.loads(request.content))
-        return httpx.Response(200, json=_reply(json.dumps(self.turns.pop(0))))
+        return httpx2.Response(200, json=_reply(json.dumps(self.turns.pop(0))))
 
     def caller(self) -> ResponsesTurnCaller:
         client = openai.OpenAI(
             api_key="test",
             base_url="http://provider.test/v1",
-            http_client=httpx.Client(transport=httpx.MockTransport(self)),
+            http_client=httpx2.Client(transport=httpx2.MockTransport(self)),
         )
         return ResponsesTurnCaller(client, "system", "gpt-5.6-luna", GPT56_LUNA)
 
@@ -240,12 +240,12 @@ def test_a_miscited_answer_costs_one_turn_on_the_native_transport():
 
     def respond(request: Any) -> Any:
         requests.append(request)
-        return httpx.Response(200, json=replies[len(requests) - 1])
+        return httpx2.Response(200, json=replies[len(requests) - 1])
 
     client = openai.OpenAI(
         api_key="test",
         base_url="http://provider.test/v1",
-        http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+        http_client=httpx2.Client(transport=httpx2.MockTransport(respond)),
     )
     ending = _rag(ResponsesTurnCaller(client, "system", "gpt-5.6-luna", GPT56_LUNA))
     assert isinstance(ending, Trajectory)

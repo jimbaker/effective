@@ -6,7 +6,7 @@ import gzip
 import io
 import json
 
-import httpx
+import httpx2
 import pytest
 from test_gcs_spans import Bucket
 
@@ -22,7 +22,7 @@ pytestmark = pytest.mark.conformance
 
 
 def _batches(bucket: Bucket, **kwargs) -> SpanBatches:
-    client = httpx.Client(transport=httpx.MockTransport(bucket))
+    client = httpx2.Client(transport=httpx2.MockTransport(bucket))
     return SpanBatches("runs", token=lambda: "token", http=client, **kwargs)
 
 
@@ -165,7 +165,7 @@ def test_a_deployment_s_telemetry_sends_to_its_sink_and_keeps_in_its_archive(
     monkeypatch.setattr(gcp, "application_default", lambda: lambda: "token")
     bucket, file = Bucket(), tmp_path / "spans.jsonl"
     sink = OtlpJsonlConfig(kind="otlp-jsonl", at=str(file), content=False)
-    client = httpx.Client(transport=httpx.MockTransport(bucket))
+    client = httpx2.Client(transport=httpx2.MockTransport(bucket))
     spans = spans_of(Telemetry(sink=sink, archive=archive), http=client)
     with spans.claimed("run-1") as claimed:
         claimed(_span("run-1", "read"))

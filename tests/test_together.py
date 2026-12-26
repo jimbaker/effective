@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
-import httpx
+import httpx2
 import pytest
 from _html import elements, one
 from _issuer import CLIENT, ISSUER, Issuer
@@ -247,8 +247,8 @@ def oidc(both: list[Member], **settings: str) -> list[Member]:
 @pytest.mark.parametrize(("name", "research"), [("cfo", 200), ("ops", 403)])
 def test_an_identity_provider_logs_a_person_in_to_every_app(both, monkeypatch, name, research):
     issuer = Issuer()
-    transport, client_class = httpx.MockTransport(issuer), httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **settings: client_class(transport=transport))
+    transport, client_class = httpx2.MockTransport(issuer), httpx2.Client
+    monkeypatch.setattr(httpx2, "Client", lambda **settings: client_class(transport=transport))
     monkeypatch.setenv("OFFICE_SESSION_KEY", "k" * 32)
     client = TestClient(together(oidc(both), origin=""), base_url="https://office.example")
     sent = client.get("/login", params={"to": "/firm/"}, follow_redirects=False)

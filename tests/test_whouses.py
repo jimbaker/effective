@@ -275,6 +275,19 @@ def test_a_use_under_ty_but_not_under_the_rules_is_still_a_use() -> None:
         server.close()
 
 
+def test_a_path_with_a_space_resolves_to_itself(tmp_path: Path) -> None:
+    """The server answers in URIs, which spell a space `%20`. Compared undecoded, no candidate
+    matches its own definition, and every use is reported as something else's."""
+    module = tmp_path / "a b" / "home.py"
+    module.parent.mkdir()
+    module.write_text("def reply():\n    return 1\n\n\nreply()\n")
+    server = wh.Server(module.parent)
+    try:
+        assert server.definition(module, 4, 0) == (str(module), 1)
+    finally:
+        server.close()
+
+
 def test_call_hierarchy_names_the_calling_function() -> None:
     """`callHierarchy/incomingCalls` answers a question neither rung can: not *which lines mention
     this* but *which functions call it*. `kind_of` comes back with `is_tag`, `__post_init__` and

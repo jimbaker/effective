@@ -33,7 +33,7 @@ from contextlib import suppress
 from pathlib import PurePosixPath
 from typing import Any
 
-import httpx
+import httpx2
 
 try:
     import google.auth
@@ -48,7 +48,7 @@ from effective.config.secrets import Credentials, Secret, SecretRef
 from effective.config.stores import Unread, Unresolved
 from effective.interpreters.web import Authorization
 
-SECRET_MANAGER = httpx.URL("https://secretmanager.googleapis.com")
+SECRET_MANAGER = httpx2.URL("https://secretmanager.googleapis.com")
 CLOUD_PLATFORM = "https://www.googleapis.com/auth/cloud-platform"
 STORE = "Secret Manager"
 
@@ -58,11 +58,11 @@ def secret_manager(
     secrets: Mapping[str, str],
     *,
     token: Callable[[], str],
-    http: httpx.Client | None = None,
+    http: httpx2.Client | None = None,
 ) -> Credentials:
     """The store that reads, at each call, the latest version of the secret `secrets` names for
     a reference's name, in `project`."""
-    named, client = dict(secrets), http or httpx.Client(timeout=30)
+    named, client = dict(secrets), http or httpx2.Client(timeout=30)
 
     def resolved(ref: SecretRef) -> Secret:
         if (secret := named.get(ref.name)) is None:
@@ -73,9 +73,9 @@ def secret_manager(
         status, body = _access(client, SECRET_MANAGER.copy_with(path=str(path)), token())
         if status is None:
             raise Unread(ref, STORE, body)
-        if status == httpx.codes.NOT_FOUND:
+        if status == httpx2.codes.NOT_FOUND:
             raise Unresolved(ref, STORE)
-        if not httpx.codes.is_success(status):
+        if not httpx2.codes.is_success(status):
             raise Unread(ref, STORE, status)
         value = _payload(body.get("payload", {})) if isinstance(body, dict) else None
         if not (held := (value or "").removesuffix("\n")):
@@ -85,7 +85,7 @@ def secret_manager(
     return resolved
 
 
-def _access(client: httpx.Client, url: httpx.URL, token: str) -> tuple[int | None, Any]:
+def _access(client: httpx2.Client, url: httpx2.URL, token: str) -> tuple[int | None, Any]:
     """The status and the JSON body of a read of `url` with `token`, or `None` and the name of
     the failure when the request failed: the service could not be reached, or its answer could
     not be read. Each exception, request, and response of
@@ -95,7 +95,7 @@ def _access(client: httpx.Client, url: httpx.URL, token: str) -> tuple[int | Non
         answered = client.get(
             url, headers={"Authorization": Authorization("Bearer", token).render()}
         )
-    except httpx.RequestError as failed:
+    except (httpx2.RequestError, UnicodeError) as failed:  # the latter for a redirect's host name
         return None, type(failed).__name__
     body = None
     with suppress(ValueError):

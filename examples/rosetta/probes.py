@@ -10,7 +10,7 @@ import os
 import sqlite3
 import tempfile
 import tokenize
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -70,7 +70,10 @@ def delta(world: World, run: Callable[[], Any]) -> Calls:
     )
 
 
-def seen(outcome: Any) -> str:
+def seen(outcome: Any, passages: Sequence[str] = PASSAGES) -> str:
+    """The kind of outcome, or that its citation names none of `passages`."""
+    if getattr(outcome, "citation", 0) not in range(len(passages)):
+        return "a citation of no passage"
     return type(outcome).__name__
 
 
@@ -195,7 +198,7 @@ def effective_fork() -> Calls:
     tail = lambda: fork_at(  # noqa: E731
         lambda: port.rag(QUESTION), recorder.trace, OpIndex(0), FORKED, effective_domain(world)
     )
-    return delta(world, lambda: seen(tail().result))
+    return delta(world, lambda: seen(tail().result, FORKED))
 
 
 # --- DSPy -----------------------------------------------------------------------------------
@@ -248,7 +251,7 @@ def dspy_fork() -> Calls:
     with dspy_world(world) as rag:
         rag(question=QUESTION)
         world.search.results = list(FORKED)
-        return delta(world, lambda: seen(rag(question=QUESTION)))
+        return delta(world, lambda: seen(rag(question=QUESTION), FORKED))
 
 
 # --- Pydantic AI ----------------------------------------------------------------------------
@@ -361,7 +364,7 @@ def pydantic_ai_fork() -> Calls:
         )
         history = [forked(message) for message in searched.messages]
         forked_run = port.agent.run(message_history=history, deps=deps, model=model)
-        return seen((await forked_run).output)
+        return seen((await forked_run).output, FORKED)
 
     with scratch() as directory:
         store = SqliteStepStore(database=directory / "steps.db")
@@ -448,7 +451,7 @@ def langgraph_fork() -> Calls:
         graph.invoke({"question": QUESTION}, THREAD)
         searched = next(s for s in graph.get_state_history(THREAD) if s.next == ("respond",))
         fork = graph.update_state(searched.config, {"passages": FORKED}, as_node="search")
-        return delta(world, lambda: seen(graph.invoke(None, fork)["response"]))
+        return delta(world, lambda: seen(graph.invoke(None, fork)["response"], FORKED))
 
 
 # --- lines of code --------------------------------------------------------------------------

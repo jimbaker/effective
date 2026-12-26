@@ -55,7 +55,7 @@ from secrets import token_bytes
 from typing import Any, Literal, Self, assert_never
 from urllib.parse import parse_qs, urlencode, urlunsplit
 
-import httpx
+import httpx2
 import uvicorn
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
@@ -209,7 +209,7 @@ class LocalSignIn:
 
     def __init__(self, people: Sequence[Person], origin: str, theme: Theme = EFFECTIVE) -> None:
         self.people = {person.name: frozenset(person.roles) for person in people}
-        self.origin = httpx.URL(origin)
+        self.origin = httpx2.URL(origin)
         self.theme = theme
         self._sessions = Signer(token_bytes(32), SESSION, origin, "local")
         port = self.origin.port
@@ -458,7 +458,7 @@ def listen(signin: SignInKind, at: Listening, app: Callable[[str], FastAPI]) -> 
             assert_never(unreachable)
     if not 0 < port < 65536:
         return Refusal(t"name a port from 1 to 65535 for serve to listen on, not {port}")
-    origin = httpx.URL(scheme="http", host=host, port=port)
+    origin = httpx2.URL(scheme="http", host=host, port=port)
     # The sign-in reads a trusted proxy's forwarded headers itself, so uvicorn passes the peer
     # and the scheme through as they arrived.
     uvicorn.run(app(str(origin)), host=host, port=port, proxy_headers=False)

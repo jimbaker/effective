@@ -11,7 +11,6 @@ dependencies = [
     "fastapi>=0.142.2",
     "uvicorn[standard]>=0.54.0",
     "pydantic>=2.10",
-    "httpx>=0.28",
     "pyyaml>=6.0",
     "absurd-sdk>=0.5.1",
     # Exact pin: the code engine's entry path and its clock policy follow this API, so a bump
@@ -26,8 +25,7 @@ dependencies = [
     # The pure-Python build, over the system libpq; the `binary` extra bundles one.
     "psycopg>=3.3",
     "openai>=3.24.0",
-    # The HTTP client OpenAI's library and Gemini's Decisions caller (`effective.interpreters.gemini`)
-    # send through.
+    # The HTTP client, which OpenAI's library sends through too.
     "httpx2>=2.13",
     # `effective.cards.render_shiny` lowers a CardSpec into an htmltools tag tree.
     "htmltools>=0.7.0",
@@ -97,7 +95,7 @@ cli = []
 research = [
     "typesafe-sdk==0.7.2",
     "publicsuffixlist>=1.0",
-    # The spelling of a non-ASCII host name that httpx fetches it by.
+    # The spelling of a non-ASCII host name that httpx2 fetches it by.
     "idna>=3.10",
 ]
 
@@ -117,7 +115,6 @@ race = [
 free-threaded = [
     { include-group = "race" },
     "ruff>=0.16.10",
-    "httpx>=0.28",
     "types-pyyaml>=6.0",
     "pyyaml>=6.0.3",
     # The link gates (`scripts/link_check.py`, `scripts/wiki_lint.py`) read links as markdown
@@ -207,6 +204,7 @@ totality = ["src"]
 "fstring-sweep" = ["src"]
 "flatten-sweep" = ["src"]
 "sleep-sweep" = ["src", "tests", "scripts", "examples"]
+"package-sweep" = []
 "lazy-imports" = ["src/effective", "src/agent", "src/tui", "src/examples"]
 # Only the Absurd engine module reaches the SDK's private surface. Tests are unscanned, since
 # their fixtures reach the SDK directly: `python -m effective.lint --sdk-private tests` lists them.
@@ -277,7 +275,9 @@ override-dependencies = ["psycopg>=3.3"]
 # A floor in the lock only; the package metadata is unchanged. certifi 2026.10.19 removes
 # the "emSign ECC Root CA - G3" root, after eMudhra's CA keys were compromised. A lock
 # resolved earlier keeps that root until something moves certifi.
-constraint-dependencies = ["certifi>=2026.10.19"]
+# No release meets `litellm<0`, so a package that asks for litellm fails to resolve
+# (`effective.sweeps.packages.REFUSED` says why, and requires the line).
+constraint-dependencies = ["certifi>=2026.10.19", "litellm<0"]
 
 [tool.uv.sources]
 # Vendored: infra/tdom is tdom 0.1.17's sdist plus one patch (infra/tdom/patches). Upstream's

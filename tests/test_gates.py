@@ -1,5 +1,8 @@
 """`effective.gates`: a tree's table against the package's gates, and the run it plans."""
 
+import subprocess
+from threading import Barrier, Event
+
 import pytest
 
 from effective import gates
@@ -48,14 +51,33 @@ def test_a_mismatched_table_stops_the_run_before_any_gate(monkeypatch, capsys):
 
 
 def test_a_failed_gate_fails_the_run_and_the_rest_still_run(monkeypatch, capsys):
-    ran: list[str] = []
+    ran: list[tuple[str, ...]] = []
 
-    class Done:
-        def __init__(self, command):
-            ran.append(command)
-            self.returncode = 1 if "--deps" in command else 0
+    def run(command, **_):
+        ran.append(command)
+        return subprocess.CompletedProcess(command, 1 if "--deps" in command else 0, "", "")
 
-    monkeypatch.setattr(gates.subprocess, "run", Done)
+    monkeypatch.setattr(gates.subprocess, "run", run)
     assert gates.main([]) == 1
-    assert ran == [command for _, command in commands(configured("gates"))]
+    assert sorted(ran) == sorted(command for _, command in commands(configured("gates")))
     assert capsys.readouterr().err == "gate failed: deps\n"
+
+
+def test_gates_run_at_once_and_print_whole_in_their_own_order(monkeypatch, capsys):
+    planned = commands(EVERY)[:2]
+    together, second_ended = Barrier(2, timeout=10), Event()
+
+    def run(command, **_):
+        together.wait()
+        if command == planned[0][1]:
+            second_ended.wait(10)
+        else:
+            second_ended.set()
+        return subprocess.CompletedProcess(command, 0, f"{command}\n", "a warning\n")
+
+    monkeypatch.setattr(gates, "commands", lambda _: planned)
+    monkeypatch.setattr(gates.subprocess, "run", run)
+    assert gates.main([]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines() == [str(command) for _, command in planned]
+    assert printed.err == "a warning\n" * 2

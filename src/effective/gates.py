@@ -13,6 +13,9 @@ says only where each gate looks, in `[tool.effective.lint.gates]`:
 | a row of `[]`                      | that gate over its own default set              |
 | omits a gate, or names an unknown  | refused before any gate runs, naming each one   |
 
+The gates run at once, as many as the machine has cores, and each one's output is printed whole, in
+the order of `GATES`. No gate may read what another writes.
+
 So the set of gates is the same in every tree, and a tree's reach for each is one visible row.
 ruff reads only the packaged rules, so a tree's own `[tool.ruff]` settings, `extend-exclude`
 included, do not reach the gate. The ruff and ty gates run through `uvx`, which has to be on the
@@ -20,9 +23,11 @@ included, do not reach the gate. The ruff and ty gates run through `uvx`, which 
 """
 
 import argparse
+import os
 import subprocess
 import sys
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from importlib.resources import files
 
@@ -78,6 +83,7 @@ GATES: tuple[Gate, ...] = (
     Gate("fstring-sweep", (sys.executable, "-m", "effective.sweeps.fstring", "--gate")),
     Gate("flatten-sweep", (sys.executable, "-m", "effective.sweeps.flatten", "--gate")),
     Gate("sleep-sweep", (sys.executable, "-m", "effective.sweeps.sleep", "--gate")),
+    Gate("package-sweep", (sys.executable, "-m", "effective.sweeps.packages")),
     *(
         Gate(mode, _lint("--" + mode))
         for mode in (
@@ -120,6 +126,10 @@ def commands(table: dict[str, list[str]]) -> list[tuple[str, tuple[str, ...]]]:
     return [(gate.name, (*gate.command, *table[gate.name])) for gate in GATES]
 
 
+def _run(planned: tuple[str, tuple[str, ...]]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(planned[1], capture_output=True, text=True, check=False)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m effective.gates")
     parser.add_argument("--dry-run", action="store_true", help="print each command, run none")
@@ -133,7 +143,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         for _name, command in planned:
             print(" ".join(command))
         return 0
-    failed = [name for name, command in planned if subprocess.run(command).returncode != 0]
+    failed: list[str] = []
+    with ThreadPoolExecutor(os.process_cpu_count()) as pool:
+        for (name, _), done in zip(planned, pool.map(_run, planned), strict=True):
+            print(done.stdout, end="", flush=True)
+            print(done.stderr, end="", file=sys.stderr, flush=True)
+            if done.returncode != 0:
+                failed.append(name)
     for name in failed:
         print("gate failed:", name, file=sys.stderr)
     return 1 if failed else 0

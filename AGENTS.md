@@ -119,7 +119,9 @@ wiki/                 one concept a page; wiki/index.md catalogs it and indexes 
   `# ty: ignore[rule]` carries a documented reason.
 - **Third-party toolchains: trust, but verify.** A tool from a package ecosystem comes in pinned
   and verified, never floating; npm especially, whose deep dependency graphs make it a richer
-  supply-chain target than PyPI. The pattern: an exact version and lockfile integrity
+  supply-chain target than PyPI. The `package-sweep` gate (`effective.sweeps.packages`) refuses what
+  comes in otherwise, and at any version a package in its `REFUSED` table, such as litellm. The
+  pattern: an exact version and lockfile integrity
   (`npm ci --ignore-scripts`, never a global install); fetched artifacts hash-recorded in an
   `infra/<tool>/PIN.txt` and corroborated from two independent machines before being trusted; and,
   when the dependency graph is deep enough to hide in, sandboxed execution (rootless Podman,
@@ -187,12 +189,14 @@ parameter instead of explaining it**.
 | recipe | does |
 |---|---|
 | `just install` | `uv sync` |
-| `just check` | the gate: preflight, lint (ruff, the `effective.lint` rules, the f-string and flatten gates, `ty`), `docs-check`, `wiki-lint`, `key-check`, and `just test` |
+| `just packages` | checks locks, settings, and install commands for packages no one has reviewed; `just check` runs it before anything is installed, and `just lint` checks the environments too |
+| `just check` | the gate: `packages`, preflight, lint (ruff, the `effective.lint` rules, the f-string and flatten gates, `ty`), `docs-check`, `wiki-lint`, `key-check`, and `just test` |
 | `just check-full` | the same gate with `just test-full`: run it before a merge to a shared branch or a release |
 | `just test` | the test suite, seed-pinned, against the test Postgres; refuses to start without one. Its costliest sweeps sample their crashes on Postgres ([ADR-0023](docs/adr/0023-test-roles.md), §4b) |
 | `just test-full` | the test suite with every sweep whole, as CI runs it |
 | `just pytest FILES` | the given tests against the test Postgres, without coverage |
 | `just test-fast` | infra-free tests only, under `EFFECTIVE_SKIP_PG=1`, the override that skips Postgres |
+| `just whouses PATH:LINE --all --references` | the uses of the symbol defined at that line, resolved through `ty`: run it before a rename, a move, or a dependency swap. After `old = new`, a call through `old` resolves to `new`, so ask about `new` too |
 | `just fmt` | format and autofix |
 | `just pgt-up` / `just pgt-down` | start and bootstrap, or remove, the digest-pinned test Postgres under rootless Podman (role, database, vendored Absurd schema, migrations) |
 | `just pgt-test` | the durable lane: crash at every op, suspend and resume, conformance |

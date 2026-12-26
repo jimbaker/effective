@@ -800,7 +800,7 @@ class _SocketState(Enum):
     |-------------|------------------------------------------------------------------------|
     | `REQUESTED` | not yet the reader's: the request is in flight, or the stop came first |
     | `READING`   | the reader's, from entering the stream to its last event               |
-    | `RELEASED`  | httpx's pool's from the pull after the last event, or closed           |
+    | `RELEASED`  | httpx2's pool's from the pull after the last event, or closed          |
 
     A stop leaves a `RELEASED` socket alone, so a provider that holds the body open after its last
     event keeps the reader until the read times out; the op has its answer already.

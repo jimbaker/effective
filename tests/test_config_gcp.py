@@ -5,7 +5,7 @@ import base64
 import traceback
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 import pytest
 
 google_auth = pytest.importorskip("google.auth", reason="the gcp extra has no free-threaded wheel")
@@ -25,18 +25,18 @@ def payload(data: bytes, *, checksum: int | None = None) -> dict:
     return {"data": base64.b64encode(data).decode(), "dataCrc32c": str(given)}
 
 
-def served(payloads: dict[str, dict]) -> tuple[httpx.Client, list[httpx.Request]]:
+def served(payloads: dict[str, dict]) -> tuple[httpx2.Client, list[httpx2.Request]]:
     """A Secret Manager that holds `payloads` by secret id, each at its latest version."""
-    sent: list[httpx.Request] = []
+    sent: list[httpx2.Request] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
         secret = request.url.path.split("/")[-3]
         if secret not in payloads:
-            return httpx.Response(404, json={"error": {"status": "NOT_FOUND"}})
-        return httpx.Response(200, json={"payload": payloads[secret]})
+            return httpx2.Response(404, json={"error": {"status": "NOT_FOUND"}})
+        return httpx2.Response(200, json={"payload": payloads[secret]})
 
-    return httpx.Client(transport=httpx.MockTransport(handle)), sent
+    return httpx2.Client(transport=httpx2.MockTransport(handle)), sent
 
 
 def ref(name: str, scope: str = "orders") -> SecretRef:
@@ -93,27 +93,36 @@ def test_a_secret_the_store_cannot_give_is_unresolved_and_carries_no_cause(names
 TOKEN = "ya29.SYNTHETIC-TOKEN-CANARY"
 
 
-def _failing(answer) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(answer))
+def _failing(answer) -> httpx2.Client:
+    return httpx2.Client(transport=httpx2.MockTransport(answer))
 
 
-def _refused(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(403, json={"error": {"status": "PERMISSION_DENIED"}})
+def _refused(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(403, json={"error": {"status": "PERMISSION_DENIED"}})
 
 
-def _unreachable(request: httpx.Request) -> httpx.Response:
-    raise httpx.ConnectError("no route", request=request)
+def _unreachable(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ConnectError("no route", request=request)
 
 
-def _corrupt(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=b"not gzip")
+def _corrupt(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(200, headers={"Content-Encoding": "gzip"}, content=b"not gzip")
+
+
+def _astray(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(302, headers={"location": "https://a_b.xn--bcher-kva.example/"})
 
 
 @pytest.mark.adversarial
 @pytest.mark.parametrize(
     ("answer", "reason"),
-    [(_refused, 403), (_unreachable, "ConnectError"), (_corrupt, "DecodingError")],
-    ids=["refused", "unreachable", "unreadable"],
+    [
+        (_refused, 403),
+        (_unreachable, "ConnectError"),
+        (_corrupt, "DecodingError"),
+        (_astray, "InvalidCodepoint"),
+    ],
+    ids=["refused", "unreachable", "unreadable", "redirected to no address"],
 )
 def test_a_read_that_fails_is_unread_and_holds_no_token(answer, reason):
     store = secret_manager(PROJECT, {"cert": "c"}, token=lambda: TOKEN, http=_failing(answer))

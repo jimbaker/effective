@@ -27,6 +27,7 @@ from typing import Any
 
 from effective.domain import CallTool, DomainOp
 from effective.engines.sqlite import SqliteApp, SqliteLedger
+from effective.gates import TY
 from effective.handlers.durable import DurableHandler
 from effective.keys import Run
 from effective.machine.evidence import CommandRun, Predicate
@@ -74,7 +75,7 @@ def gates(target: str, snapshot: str, *, full: bool) -> CommandRun:
     for label, argv in (
         ("ruff-check", ["uv", "run", "ruff", "check", target]),
         ("ruff-format", ["uv", "run", "ruff", "format", "--check", target]),
-        ("ty", ["uvx", "ty", "check", target]),
+        ("ty", ["uvx", TY, "check", target]),
     ):
         if shutil.which(argv[0]) is None:
             return CommandRun(exit_code=2, collection_error=f"{argv[0]} is not on PATH")

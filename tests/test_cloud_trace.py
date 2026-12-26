@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from effective.cloud_trace import (
@@ -87,13 +87,13 @@ class Trace:
         self.failing = failing
         self.sent: list[dict] = []
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
         assert request.headers["authorization"] == "Bearer canary-7f3a"
         if request.url.host == "telemetry.googleapis.com":
             assert (request.method, request.url.path) == ("POST", "/v1/traces")
             assert request.headers["content-type"] == "application/json"
             if self.failing is not None:
-                return httpx.Response(self.failing)
+                return httpx2.Response(self.failing)
             line = json.loads(request.content)
             self.sent.append(line)
             for resource in line["resourceSpans"]:
@@ -110,7 +110,7 @@ class Trace:
                                 | {a["key"]: _label(a["value"]) for a in span["attributes"]},
                             }
                         )
-            return httpx.Response(200, json={})
+            return httpx2.Response(200, json={})
         assert (request.method, request.url.path) == (
             "GET",
             "/v1/projects/example-project/traces",
@@ -127,11 +127,11 @@ class Trace:
         page = {"traces": [{"traceId": t, "spans": self.traces[t]} for t in found[at : at + 1]]}
         if at + 1 < len(found):
             page["nextPageToken"] = str(at + 1)
-        return httpx.Response(200, json=page)
+        return httpx2.Response(200, json=page)
 
 
-def _client(trace) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(trace))
+def _client(trace) -> httpx2.Client:
+    return httpx2.Client(transport=httpx2.MockTransport(trace))
 
 
 def _spans(trace, **limits) -> CloudTraceSpans:
@@ -159,8 +159,8 @@ def _span(key: str, *, session: str = TASK, attempt: int = 1, cost: float | None
 
 
 def test_a_span_the_probe_wrote_reads_back_as_its_step_s_cost_and_duration():
-    def probed(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=PROBED)
+    def probed(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=PROBED)
 
     measured = span_measurements(_spans(probed).text(TASK), session_id=TASK)
     assert measured == {"step;tool:read#2": (pytest.approx(0.0042), 23_456_789)}
@@ -198,8 +198,8 @@ def test_a_span_read_from_cloud_trace_and_from_a_span_file_counts_once(tmp_path)
 def test_a_v1_span_id_reads_as_the_hex_id_it_was_sent_with(decimal, hex_id):
     span = PROBED_SPAN | {"spanId": decimal}
 
-    def answered(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"traces": [{"traceId": "ab", "spans": [span]}]})
+    def answered(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"traces": [{"traceId": "ab", "spans": [span]}]})
 
     (line,) = _spans(answered).text(TASK).splitlines()
     assert json.loads(line)["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["spanId"] == hex_id
@@ -216,8 +216,8 @@ def test_a_v1_span_id_reads_as_the_hex_id_it_was_sent_with(decimal, hex_id):
 def test_a_time_with_fewer_fractional_digits_reads_as_the_same_instant(start, end, ns):
     span = PROBED_SPAN | {"startTime": start, "endTime": end}
 
-    def answered(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"traces": [{"traceId": "ab", "spans": [span]}]})
+    def answered(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"traces": [{"traceId": "ab", "spans": [span]}]})
 
     measured = span_measurements(_spans(answered).text(TASK), session_id=TASK)
     assert measured["step;tool:read#2"][1] == ns
@@ -245,18 +245,18 @@ def _held(failure: BaseException) -> list[object]:
         value
         for frame, _line in traceback.walk_tb(failure.__traceback__)
         for value in frame.f_locals.values()
-        if isinstance(value, httpx.Request | httpx.Response) or CANARY in repr(value)
+        if isinstance(value, httpx2.Request | httpx2.Response) or CANARY in repr(value)
     ]
 
 
 @pytest.mark.parametrize("failure", ["ConnectError", 403, "RuntimeError"])
 def test_a_read_that_fails_raises_holding_no_request_or_token(failure):
-    def refused(request: httpx.Request) -> httpx.Response:
+    def refused(request: httpx2.Request) -> httpx2.Response:
         if failure == "ConnectError":
-            raise httpx.ConnectError("down", request=request)
+            raise httpx2.ConnectError("down", request=request)
         if failure == "RuntimeError":
             raise RuntimeError("the client is closed")
-        return httpx.Response(failure)
+        return httpx2.Response(failure)
 
     with pytest.raises(TraceUnread) as raised:
         _spans(refused).text(TASK)
@@ -277,8 +277,8 @@ def test_a_span_cloud_trace_refuses_raises_holding_no_request_or_token():
 
 
 def test_a_span_the_telemetry_api_takes_but_rejects_raises():
-    def rejecting(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"partialSuccess": {"rejectedSpans": "1"}})
+    def rejecting(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"partialSuccess": {"rejectedSpans": "1"}})
 
     sink = cloud_trace_sink("example-project", token=lambda: CANARY, http=_client(rejecting))
     with pytest.raises(TraceNotSent) as raised:
@@ -292,8 +292,8 @@ def test_a_label_the_writer_types_reads_back_typed_and_any_other_as_text():
         | {"gen_ai.usage.input_tokens": "7", "effective.reused": "false", "gen_ai.agent.name": "7"}
     }
 
-    def answered(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"traces": [{"traceId": "ab", "spans": [span]}]})
+    def answered(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"traces": [{"traceId": "ab", "spans": [span]}]})
 
     (line,) = _spans(answered).text(TASK).splitlines()
     (row,) = decode_otlp_line(json.loads(line))
@@ -309,9 +309,9 @@ def test_a_label_the_writer_types_reads_back_typed_and_any_other_as_text():
 def test_a_trace_s_spans_of_another_task_are_left_out():
     other = PROBED_SPAN | {"labels": PROBED_SPAN["labels"] | {"gen_ai.conversation.id": "other"}}
 
-    def answered(request: httpx.Request) -> httpx.Response:
+    def answered(request: httpx2.Request) -> httpx2.Response:
         page = {"traces": [{"traceId": "ab", "spans": [PROBED_SPAN, other]}]}
-        return httpx.Response(200, json=page)
+        return httpx2.Response(200, json=page)
 
     lines = _spans(answered).text(TASK).splitlines()
     tasks = {
@@ -325,8 +325,8 @@ def test_a_trace_s_spans_of_another_task_are_left_out():
 def test_a_time_not_in_utc_is_refused_as_unreadable():
     span = PROBED_SPAN | {"startTime": "2026-12-07T05:30:00+05:30"}
 
-    def answered(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"traces": [{"traceId": "ab", "spans": [span]}]})
+    def answered(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"traces": [{"traceId": "ab", "spans": [span]}]})
 
     with pytest.raises(TraceUnread) as raised:
         _spans(answered).text(TASK)
@@ -349,9 +349,9 @@ def test_a_typed_label_reads_back_as_a_valid_otlp_line_holding_the_writer_s_valu
     labels = PROBED_SPAN["labels"] | {"gen_ai.usage.input_tokens": label}
     span = PROBED_SPAN | {"labels": labels}
 
-    def answered(request: httpx.Request) -> httpx.Response:
+    def answered(request: httpx2.Request) -> httpx2.Response:
         page = {"traces": [{"traceId": PROBED["traces"][0]["traceId"], "spans": [span]}]}
-        return httpx.Response(200, json=page)
+        return httpx2.Response(200, json=page)
 
     (line,) = _spans(answered).text(TASK).splitlines()
     (row,) = decode_otlp_line(json.loads(line))
@@ -385,7 +385,7 @@ def tokened(monkeypatch):
 
 
 def test_a_deployment_reads_a_task_s_spans_from_its_cloud_trace(tokened):
-    source = DEPLOYED.source(http=_client(lambda _request: httpx.Response(200, json=PROBED)))
+    source = DEPLOYED.source(http=_client(lambda _request: httpx2.Response(200, json=PROBED)))
 
     measured = span_measurements(source.read(TASK), session_id=TASK)
     other = span_measurements(source.read("another-task"), session_id="another-task")
@@ -399,7 +399,7 @@ def test_a_deployment_reads_a_task_s_spans_from_its_cloud_trace(tokened):
     ids=["a list", "a trace that is no object", "traces that are no list", "no JSON"],
 )
 def test_an_answer_of_another_shape_is_a_deployment_s_unread_spans(tokened, answer):
-    source = DEPLOYED.source(http=_client(lambda _request: httpx.Response(200, content=answer)))
+    source = DEPLOYED.source(http=_client(lambda _request: httpx2.Response(200, content=answer)))
 
     with pytest.raises(SpansUnread) as unread:
         source.read(TASK)

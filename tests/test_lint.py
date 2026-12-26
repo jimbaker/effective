@@ -121,6 +121,17 @@ def wf():
     assert "datetime" not in flagged_text
 
 
+def test_each_http_client_is_refused_in_a_workflow():
+    src = """
+import httpx
+import httpx2
+def wf():
+    yield from step()
+"""
+    refused = [v.text for v in check_source(src) if v.rule == "no-io-import"]
+    assert refused == ["import httpx", "import httpx2"]
+
+
 def test_nondeterministic_calls_are_flagged():
     src = """
 from datetime import datetime

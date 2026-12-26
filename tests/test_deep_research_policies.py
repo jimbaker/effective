@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-import httpx
+import httpx2
 import pytest
 from test_deep_research import CELLS, QUESTION, World, asked, deploying, report_of
 
@@ -33,10 +33,10 @@ def crawled(root: Path, steps: int = 3, reader: str = READER, judge: str = JEV_M
     kept through `BraveSearch` as a live crawl keeps them."""
     world = World()
 
-    def brave(url: str, key: str) -> httpx.Response:
+    def brave(url: str, key: str) -> httpx2.Response:
         (query,) = parse_qs(urlsplit(url).query)["q"]
         results = [{"title": page, "url": page} for page in world.urls(query)]
-        return httpx.Response(200, json={"web": {"results": results}})
+        return httpx2.Response(200, json={"web": {"results": results}})
 
     search = BraveSearch(
         "key", TokenBudget(root / "brave-requests", 100), root / "search", get=brave

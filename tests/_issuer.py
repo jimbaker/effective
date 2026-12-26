@@ -1,10 +1,10 @@
-"""An OpenID Connect issuer a test stands in for, through `httpx.MockTransport`."""
+"""An OpenID Connect issuer a test stands in for, through `httpx2.MockTransport`."""
 
 import time
 from typing import Any
 from urllib.parse import parse_qs
 
-import httpx
+import httpx2
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
@@ -53,10 +53,10 @@ class Issuer:
         self.codes[code] = claims
         return code
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
         match request.method, request.url.path:
             case "GET", "/tenant/v2.0/.well-known/openid-configuration":
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "issuer": ISSUER,
@@ -68,18 +68,18 @@ class Issuer:
             case "GET", "/keys":
                 self.key_reads += 1
                 if self.published is None:
-                    return httpx.Response(503)
+                    return httpx2.Response(503)
                 keys = [
                     {**RSAAlgorithm.to_jwk(key.public_key(), as_dict=True), **fields}
                     for key, fields in self.published
                 ] + self.extra_keys
-                return httpx.Response(200, json={"keys": keys})
+                return httpx2.Response(200, json={"keys": keys})
             case "POST", "/token":
                 form = parse_qs(request.content.decode())
                 self.redeemed.append(form)
                 claims = self.codes.pop(form["code"][0], None)
                 if claims is None:
-                    return httpx.Response(400, json={"error": "invalid_grant"})
-                return httpx.Response(200, json={"id_token": self.token(**claims)})
+                    return httpx2.Response(400, json={"error": "invalid_grant"})
+                return httpx2.Response(200, json={"id_token": self.token(**claims)})
             case _:
-                return httpx.Response(404)
+                return httpx2.Response(404)

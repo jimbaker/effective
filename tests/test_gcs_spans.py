@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 from urllib.parse import unquote
 
-import httpx
+import httpx2
 import pytest
 
 from effective.gcs_spans import NotABatchName, SpanBatches, SpanBatchesUnread
@@ -32,48 +32,48 @@ class Bucket:
         self.encodings: dict[str, str] = {}
         self.page = page
         self.failing = failing
-        self.uploads: list[httpx.Request] = []
+        self.uploads: list[httpx2.Request] = []
         self.blank_first = blank_first
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
         assert request.headers["authorization"] == "Bearer token"
         path = request.url.raw_path.decode().split("?")[0]
         if request.method == "POST" and path == "/upload/storage/v1/b/runs/o":
             self.uploads.append(request)
             if self.failing is not None:
-                return httpx.Response(self.failing)
+                return httpx2.Response(self.failing)
             name = request.url.params["name"]
             if name in self.objects and request.url.params.get("ifGenerationMatch") == "0":
-                return httpx.Response(412)
+                return httpx2.Response(412)
             self.objects[name] = request.read()
             self.encodings[name] = request.url.params.get("contentEncoding", "")
-            return httpx.Response(200, json={"name": name, "generation": "1"})
+            return httpx2.Response(200, json={"name": name, "generation": "1"})
         if request.method == "GET" and path == "/storage/v1/b/runs/o":
             if self.blank_first and "pageToken" not in request.url.params:
-                return httpx.Response(200, json={"nextPageToken": "0"})
+                return httpx2.Response(200, json={"nextPageToken": "0"})
             named = sorted(n for n in self.objects if n.startswith(request.url.params["prefix"]))
             start = int(request.url.params.get("pageToken", "0"))
             shown = named[start : start + self.page]
             listed = {"items": [{"name": name} for name in shown]}
             if start + self.page < len(named):
                 listed["nextPageToken"] = str(start + self.page)
-            return httpx.Response(200, json=listed)
+            return httpx2.Response(200, json=listed)
         if request.method == "GET" and path.startswith("/storage/v1/b/runs/o/"):
             assert request.url.params["alt"] == "media"
             name = unquote(path.removeprefix("/storage/v1/b/runs/o/"))
             assert "/" not in path.removeprefix("/storage/v1/b/runs/o/")
             stored = self.objects[name]
             if self.encodings[name] != "gzip":
-                return httpx.Response(200, content=stored)
+                return httpx2.Response(200, content=stored)
             if "gzip" in request.headers.get("accept-encoding", ""):
-                return httpx.Response(200, content=stored, headers={"content-encoding": "gzip"})
-            return httpx.Response(200, content=gzip.decompress(stored))  # transcoded
-        return httpx.Response(404)
+                return httpx2.Response(200, content=stored, headers={"content-encoding": "gzip"})
+            return httpx2.Response(200, content=gzip.decompress(stored))  # transcoded
+        return httpx2.Response(404)
 
 
 def _batches(bucket: Bucket) -> SpanBatches:
     return SpanBatches(
-        "runs", token=lambda: "token", http=httpx.Client(transport=httpx.MockTransport(bucket))
+        "runs", token=lambda: "token", http=httpx2.Client(transport=httpx2.MockTransport(bucket))
     )
 
 
@@ -153,7 +153,7 @@ def test_a_batch_the_bucket_refuses_is_logged_and_the_claim_goes_on(status):
     batches = SpanBatches(
         "runs",
         token=lambda: "token",
-        http=httpx.Client(transport=httpx.MockTransport(bucket)),
+        http=httpx2.Client(transport=httpx2.MockTransport(bucket)),
         stderr=said,
     )
     with batches.claimed(TASK) as sink:
@@ -168,7 +168,7 @@ def test_a_claim_written_again_keeps_the_batch_first_written_and_warns_of_nothin
     batches = SpanBatches(
         "runs",
         token=lambda: "token",
-        http=httpx.Client(transport=httpx.MockTransport(bucket)),
+        http=httpx2.Client(transport=httpx2.MockTransport(bucket)),
         stderr=said,
     )
     for cost in (0.01, 0.02):
@@ -202,7 +202,7 @@ def test_a_claim_whose_token_cannot_be_had_keeps_its_own_outcome_and_warns():
     batches = SpanBatches(
         "runs",
         token=_broken,
-        http=httpx.Client(transport=httpx.MockTransport(bucket)),
+        http=httpx2.Client(transport=httpx2.MockTransport(bucket)),
         stderr=said,
     )
     with batches.claimed(TASK) as sink:
@@ -226,15 +226,15 @@ def test_a_read_that_fails_raises_holding_no_request_or_token(answer, failure):
     with _batches(bucket).claimed(TASK) as sink:
         sink(_span(0))
 
-    def refused(request: httpx.Request) -> httpx.Response:
+    def refused(request: httpx2.Request) -> httpx2.Response:
         if answer == "listing" or request.url.params.get("alt") == "media":
             if failure == "ConnectError":
-                raise httpx.ConnectError("down", request=request)
-            return httpx.Response(failure)
+                raise httpx2.ConnectError("down", request=request)
+            return httpx2.Response(failure)
         return bucket(request)
 
     batches = SpanBatches(
-        "runs", token=lambda: "token", http=httpx.Client(transport=httpx.MockTransport(refused))
+        "runs", token=lambda: "token", http=httpx2.Client(transport=httpx2.MockTransport(refused))
     )
     with pytest.raises(SpanBatchesUnread) as raised:
         batches.text(TASK)
@@ -244,7 +244,7 @@ def test_a_read_that_fails_raises_holding_no_request_or_token(answer, failure):
         value
         for frame, _line in traceback.walk_tb(unread.__traceback__)
         for value in frame.f_locals.values()
-        if isinstance(value, httpx.Request | httpx.Response)
+        if isinstance(value, httpx2.Request | httpx2.Response)
     ]
     assert held == []
 
@@ -275,8 +275,8 @@ def test_a_listing_whose_first_page_is_empty_still_reads_the_pages_after_it():
     ids=["a list", "an item with no name", "no JSON"],
 )
 def test_a_listing_of_another_shape_is_refused_as_unread(listing):
-    answering = httpx.Client(
-        transport=httpx.MockTransport(lambda _request: httpx.Response(200, content=listing))
+    answering = httpx2.Client(
+        transport=httpx2.MockTransport(lambda _request: httpx2.Response(200, content=listing))
     )
     batches = SpanBatches("runs", token=lambda: "token", http=answering)
 

@@ -676,7 +676,7 @@ class _ShutDowns:
 def test_a_cancel_after_the_last_event_leaves_the_socket_to_httpxs_pool(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """The reader has read `response.completed`, and httpx hands the socket back to its pool on
+    """The reader has read `response.completed`, and httpx2 hands the socket back to its pool on
     the reader's next pull, where another call on the client may take it. The face presses Esc
     as the reader makes that pull, and the stop shuts nothing down."""
     shut: list[int] = []

@@ -110,7 +110,10 @@ def dspy_lm(model: Model, *, cache: bool = False) -> Any:
                 model.other()
                 self.owner.answers = iter([feedback])
             else:
-                self.owner.answers = iter([model.answer()])
+                answer = dict(model.answer())
+                # `ChainOfThought` asks for a plan of a model that has no reasoning of its own.
+                answer["plan"] = answer.pop("reasoning")
+                self.owner.answers = iter([answer])
             return super()._complete_messages(messages)
 
     class Counted(DummyLM):

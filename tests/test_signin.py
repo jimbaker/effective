@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-import httpx
+import httpx2
 import jwt
 import pytest
 from _issuer import CLIENT, ISSUER, SIGNING, Issuer
@@ -107,7 +107,7 @@ def served(tmp_path, issuer) -> Iterator[Callable[..., TestClient]]:
                 people,
                 frozenset(deployed.roles),
                 credentials,
-                http=httpx.Client(transport=httpx.MockTransport(issuer)),
+                http=httpx2.Client(transport=httpx2.MockTransport(issuer)),
             )
             app = server(store, register_office, deployed, origin=ORIGIN, signin=signin)
             return TestClient(app, base_url=base)
@@ -502,7 +502,7 @@ def test_an_issuer_whose_discovery_names_another_issuer_is_refused(issuer):
         {},
         frozenset(),
         credentials,
-        http=httpx.Client(transport=httpx.MockTransport(issuer)),
+        http=httpx2.Client(transport=httpx2.MockTransport(issuer)),
     )
     with pytest.raises(IssuerMismatch):
         signin.discovered()
@@ -608,7 +608,7 @@ def signin_over(issuer: Issuer, **over: Any) -> OidcSignIn:
         {"auditor@firm.example": frozenset({"auditor"})},
         frozenset({"auditor"}),
         credentials,
-        http=httpx.Client(transport=httpx.MockTransport(issuer)),
+        http=httpx2.Client(transport=httpx2.MockTransport(issuer)),
     )
 
 
@@ -728,7 +728,7 @@ def test_a_failed_read_of_the_keys_waits_as_a_successful_one_does(issuer, monkey
     issuer.published = None
     read = issuer.key_reads
     for kid in ("invented-1", "invented-2", "invented-3"):
-        with pytest.raises((NotSignedIn, httpx.HTTPError, KeysUnavailable)):
+        with pytest.raises((NotSignedIn, httpx2.HTTPError, KeysUnavailable)):
             signin.from_access_token(issuer.token(kid=kid, email="auditor@firm.example"))
     assert issuer.key_reads - read == 1
     issuer.published = published

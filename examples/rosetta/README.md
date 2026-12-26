@@ -22,4 +22,16 @@ uv run --project examples/rosetta python examples/rosetta/compare.py
 | `fakes.py` | the counting search tool and model, and each framework's adapter to them |
 | `probes.py` | one probe per question and framework, shared by the tests and `compare.py` |
 
+To compare newer releases, resolve them without installing anything, read what changed in
+`uv.lock`, and ask for known vulnerabilities. Then run the measurements, and correct
+[the table](../../wiki/concepts/rosetta.md) where one moved:
+
+```sh
+uv lock --upgrade --project examples/rosetta
+uv audit --frozen --project examples/rosetta
+```
+
+`pyproject.toml` refuses litellm at any version, holds each release back for seven days, and takes
+`orjson` from its maintained fork.
+
 The first run creates `examples/rosetta/.venv`, which git ignores and the root lint skips.

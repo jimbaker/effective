@@ -15,7 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-import httpx
+import httpx2
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -62,7 +62,7 @@ def saved(client: TestClient, path: str, out: Path) -> None:
 def render(chosen: Rendering) -> Said:
     try:
         return rendered(Path(chosen.out).resolve())
-    except httpx.HTTPStatusError as failed:
+    except httpx2.HTTPStatusError as failed:
         route, status = failed.request.url.path, failed.response.status_code
         return Refusal(t"the server answered {route} with {status}")
 
