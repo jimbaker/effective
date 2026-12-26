@@ -332,6 +332,12 @@ class Node:
     A node's identity is `frames` and `key` together, and is derived rather than stored: the
     partition reconstructs the key, so a second field would be a second spelling of one fact."""
 
+    @property
+    def steps(self) -> tuple[str, ...]:
+        """The unrolled keys this node stands for: its `members`, or in an unrolled graph, whose
+        nodes fold nothing, its own."""
+        return self.members or (self.key,)
+
     order: int = 0
     """Where this node ran: its index in the tape, and under a fold the MINIMUM over `members`.
 
@@ -648,7 +654,7 @@ def regroup(
     # which the group's representative alone does not carry.
     order: dict[str, int] = {}
     for node in graph.nodes:
-        members.setdefault(folded[node.key], []).extend(node.members or (node.key,))
+        members.setdefault(folded[node.key], []).extend(node.steps)
         name = folded[node.key]
         if name not in state or _rank(node.state) > _rank(state[name]):
             state[name] = node.state
@@ -697,8 +703,8 @@ def regroup(
 
 
 def phased(graph: RunGraph, of: Callable[[str], str]) -> RunGraph:
-    """A run's graph in its phases, the stages a person names: each op under the phase `of` names
-    for its key, the ledger reads hidden and the edges through them contracted.
+    """A run's graph in the phases a person names: each op under the phase `of` names for its key,
+    the ledger reads hidden, and the edges through them contracted.
 
     | in the result            | is                                                             |
     |--------------------------|----------------------------------------------------------------|

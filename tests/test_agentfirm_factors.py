@@ -28,7 +28,8 @@ from _cash import (
     settlement,
     world,
 )
-from _conformance import Fault, FaultPosition, at_every_op
+from _conformance import Fault, FaultPosition
+from _sweeps import crash_points
 
 from effective.api import Effect
 from examples.agentfirm.cases import CLEAN, SLA_CAP, Case
@@ -102,7 +103,7 @@ def test_a_crash_after_a_steps_effect_loses_only_a_model_calls_record(engine):
     bob = fresh(SLA_CAP)
     admitted(engine, briefed(engine, [bob]).world, admitting(bob), fault=unarmed)
     losses = []
-    for k, fault in at_every_op(unarmed):
+    for k, fault in crash_points(engine, unarmed):
         bob = fresh(SLA_CAP)
         firm = briefed(engine, [bob])
         run = admitted(engine, firm.world, admitting(bob), fault=fault)

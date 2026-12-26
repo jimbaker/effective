@@ -20,12 +20,14 @@ from effective.config.telemetry import (
     opened,
     spans_of,
 )
+from effective.cost import Usage
 from effective.domain import CallTool
 from effective.keys import Key
-from effective.layers import drive_through, placement_scope
+from effective.layers import drive_through, mark_reused, placement_scope
 from effective.telemetry import (
     Span,
     SpansUnread,
+    measured_only,
     otlp_jsonl_sink,
     sidecar_measurements,
     sidecar_spans,
@@ -103,6 +105,49 @@ def test_a_sink_without_content_keeps_an_operation_s_name_and_id_and_its_cost(tm
     (row,), (kept,) = sidecar_spans(path), sidecar_spans(whole)
     assert (row["name"], row["spanId"]) == (kept["name"], kept["spanId"])
     assert sidecar_measurements(path)[KEY.stored()][0] == pytest.approx(0.01)
+
+
+def test_a_sink_without_content_keeps_what_a_reused_answer_cost_when_it_was_asked(tmp_path):
+    bought = Usage(prompt_tokens=7, completion_tokens=3, cost=0.25)
+
+    def kept(op):
+        mark_reused(op, bought)
+        return {"r": 1}
+
+    path = tmp_path / "spans.jsonl"
+    _call(opened(_sink_config(path, content=False)), base=kept)
+
+    (row,) = sidecar_spans(path)
+    assert "receipt.pdf" not in json.dumps(row)
+    assert {name: at for name, at in row["attributes"].items() if "reused" in name} == {
+        "effective.reused": True,
+        "effective.reused.cost": 0.25,
+        "effective.reused.prompt_tokens": 7,
+        "effective.reused.completion_tokens": 3,
+    }
+
+
+def test_a_span_that_goes_through_two_sinks_without_content_keeps_its_reuse(tmp_path):
+    fields = {"effective.reused": True, "effective.reused.cost": 0.25}
+    span = Span(name="LM.0", kind="LLM", session_id="run-1", fields=fields, key=KEY)
+    kept: list[Span] = []
+    measured_only(measured_only(kept.append))(span)
+    assert kept[0].usage_attributes == fields
+
+
+@pytest.mark.parametrize("claimed", [0.5, "n/a"])
+def test_a_field_named_for_a_measurement_leaves_the_measurement_as_it_was(tmp_path, claimed):
+    span = Span(
+        name="LM.0",
+        kind="LLM",
+        session_id="run-1",
+        usage_attributes={"effective.cost.usd": 0.25},
+        fields={"effective.cost.usd": claimed},
+        key=KEY,
+    )
+    path = tmp_path / "spans.jsonl"
+    opened(_sink_config(path, content=False))(span)
+    assert sidecar_measurements(path)[KEY.stored()][0] == pytest.approx(0.25)
 
 
 def test_a_sink_without_content_keeps_two_events_apart_and_one_event_one(tmp_path):

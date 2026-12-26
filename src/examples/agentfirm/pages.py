@@ -14,7 +14,6 @@ from collections.abc import Mapping, Sequence
 from string.templatelib import Template
 from uuid import UUID
 
-from effective import runread
 from effective.handlers.base import digest_id
 from effective.markdown import plain
 from effective.operating import ApprovalRecord, PhaseCounts, PhaseRecord
@@ -31,26 +30,27 @@ from .accounts import (
     dollars,
     invoice_of,
     reading,
+    reviewing,
     spoken,
     wanted,
 )
 from .cases import Case, Document
 from .deployment import described
-from .settle import DECISION
 from .sla.contract import cents_of
 
 APPROVALS, INVOICES = "/approvals", "/invoices"
 WAITING = "waiting"
 """Where on the home page its list of requests is."""
-READS = ("approval list", "run list", "run show")
-"""The verbs a person's roles must grant to read the runs and requests the pages show beside the
-invoices."""
-HOME, ONE = ("invoice list", *READS), ("invoice show", *READS)
-"""The verbs a person's roles must grant to read the home page, and an invoice's: those that tell
-what the page tells."""
-DECIDES = ("approval list", "approval approve", "approval reject", "invoice list")
+HOME = ("invoice list", "invoice show", "approval list", "run list", "run show")
+"""The verbs a person's roles must grant to read the home page: those that tell what it tells."""
+ONE = HOME
+"""The verbs an invoice's page needs, which tells the same of one invoice."""
+DECIDES = (
+    *("approval list", "approval approve", "approval reject"),
+    *("invoice list", "invoice show", "invoice contract"),
+)
 """The verbs the approvals page needs: it lists, its buttons decide, and each card tells what its
-invoice owes."""
+invoice owes, what has happened to it, and the contract it is billed under."""
 
 
 # --- the home page ------------------------------------------------------------------------
@@ -116,7 +116,7 @@ def _failed(visit: Visit, run: RunStatus, held: Mapping[str, Account]) -> Templa
     account = held.get(invoice_of(run) or "")
     if account is not None:
         return t"<li>{_link(visit, account)}: {_reason(run)}</li>"
-    at = visit.to("view/run/show", task=str(run.task_id))
+    at = visit.to_run(str(run.task_id))
     return t"<li><a href={at}>A run whose invoice is not known</a>: {_reason(run)}</li>"
 
 
@@ -191,14 +191,7 @@ def approvals(visit: Visit) -> Template:
     with reading(visit.store, visit.queue, described) as read:
         asked, every, cases = read.asked, list(read.held.values()), read.cases
         cards = [
-            _card(
-                visit,
-                one,
-                record,
-                asks,
-                cases[record.task_id],
-                _reviewed(read.reads, record.task_id),
-            )
+            _card(visit, one, record, asks, cases[record.task_id])
             for one in every
             for record, asks in one.asked
         ]
@@ -210,12 +203,7 @@ def approvals(visit: Visit) -> Template:
 
 
 def _card(
-    visit: Visit,
-    account: Account,
-    record: ApprovalRecord,
-    asks: Wanted,
-    case: Case | None,
-    found: str | None,
+    visit: Visit, account: Account, record: ApprovalRecord, asks: Wanted, case: Case | None
 ) -> Template:
     """One request: what it asks, why, the contract of the case that asked it, and the buttons that
     decide it."""
@@ -227,7 +215,7 @@ def _card(
         _why(account, asks, case),
         plain(t"The credit is paid to {asks.recipient}.") if credit else None,
         _proposed(asks),
-        found,
+        _review(asks),
         plain(t"This one decision answers: {record.request}") if len(record.binds) > 1 else None,
     ]
     return t"""<article class="card">
@@ -275,15 +263,12 @@ def _proposed(asks: Wanted) -> str | None:
     return plain(t"The models proposed {models}. The contract's terms give {granted}.")
 
 
-def _reviewed(reads: runread.Reads, task: UUID) -> str | None:
-    """Why a settlement's credit is what it is, as the model that checked it says."""
-    for checkpoint in reads.tape(task):
-        match checkpoint.state:
-            case {"result": {"reason": str(reason), "cites": [*cites], "credit": _}}:
-                return plain(t"The model that reviewed it, on {', '.join(cites)}: {reason}.")
-            case _:
-                continue
-    return None
+def _review(asks: Wanted) -> str | None:
+    """What the model that reviewed the credit says, and what it relied on."""
+    if asks.reviewed is None:
+        return None
+    relied = t" It relied on {asks.cites}." if asks.cites else t""
+    return plain(t"{reviewing(asks.reviewed)}{relied}")
 
 
 def _again(asked: ApprovalRecord) -> Template | str:
@@ -322,27 +307,26 @@ def invoice(visit: Visit) -> Template:
         account = read.held.get(visit.named["invoice"])
         if account is None:
             raise NotFound("The firm holds no invoice with this number.")
-        found = {str(run.task_id): _reviewed(read.reads, run.task_id) for run in account.runs}
     counted = [*zip(_amounts(account), ("billed", "paid", "credited", "still owed"), strict=True)]
     extra = ((account.unapplied, "unapplied"), (account.written_off, "written off"))
     counted += [one for one in extra if one[0]]
     runs = [_operated(visit, run) for run in account.runs]
     return t"""<p><b>{account.name}</b> ({account.invoice}): {account.standing}.</p>
     {tiles([Tile(_figure(amount), counts) for amount, counts in counted])}
-    <section><h2>What has happened</h2>{phase_path(_passed(account, found))}</section>
+    <section><h2>What has happened</h2>{phase_path(_passed(account))}</section>
     <section><h2>For an operator</h2><ul>{runs}</ul></section>
     {_every(visit)}"""
 
 
 def _every(visit: Visit) -> Template | str:
-    return t"<p><a href={visit.to('/')}>Every invoice</a></p>" if _may(visit, HOME) else ""
+    return t"<p><a href={visit.to('/')}>Every invoice</a></p>" if visit.may(*HOME) else ""
 
 
-def _passed(account: Account, found: Mapping[str, str | None]) -> list[Passed]:
-    """The account's steps, each stretch in one stage together, with the reviewer's finding beside
-    the credit its run proposed, and what waits or failed in the last stretch of its stage."""
+def _passed(account: Account) -> list[Passed]:
+    """The account's steps, each stretch in one stage together, and what waits or failed in the
+    last stretch of its stage."""
     stretches: list[tuple[Stage, list[Template]]] = []
-    told, shown = dict(found), ""
+    shown = ""
     for step in account.steps:
         if not stretches or stretches[-1][0] is not step.stage:
             stretches.append((step.stage, []))
@@ -353,8 +337,6 @@ def _passed(account: Account, found: Mapping[str, str | None]) -> list[Passed]:
             said.append(t"<time datetime={step.at.isoformat()}>{at}</time>")
             shown = at
         said.append(t"<p>{step.said}</p>")
-        if step.kind == DECISION and (finding := told.pop(step.run or "", None)):
-            said.append(t"<p>{finding}</p>")
     last = {stage: n for n, (stage, _) in enumerate(stretches)}
     states = {last[asks.stage]: "waiting" for _, asks in account.asked if asks.stage in last}
     for run in account.failed:
@@ -375,7 +357,7 @@ INVOICE_CSS = """
 def _operated(visit: Visit, run: RunStatus) -> Template:
     """A link to the run's page, which leads a person whose roles allow it to all it recorded."""
     what = {"resolve": "A settlement", "collect": "A collector"}.get(run.task_name, run.task_name)
-    at = visit.to("view/run/show", task=str(run.task_id))
+    at = visit.to_run(str(run.task_id))
     return t"<li><a href={at}>{what}, {run.state}</a></li>"
 
 
@@ -384,15 +366,10 @@ def _operated(visit: Visit, run: RunStatus) -> Template:
 
 def _link(visit: Visit, account: Account) -> Template | str:
     """The invoice's name, linked to its page where the reader may open it."""
-    if not _may(visit, ONE):
+    if not visit.may(*ONE):
         return account.name
     at = visit.to(plain(t"{INVOICES}/{account.invoice}"))
     return t"<a href={at}>{account.name}</a>"
-
-
-def _may(visit: Visit, needs: Sequence[str]) -> bool:
-    """Whether the reader may open a page that `needs` these verbs."""
-    return all(visit.may(verb) for verb in needs)
 
 
 def _listed(heading: str, lines: Sequence[Template], none: str, at: str | None = None) -> Template:

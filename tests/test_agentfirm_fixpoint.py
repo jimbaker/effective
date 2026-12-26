@@ -48,7 +48,8 @@ from _cash import (
     settlement,
     world,
 )
-from _conformance import Fault, FaultPosition, at_every_op
+from _conformance import Fault, FaultPosition
+from _sweeps import crash_points
 from _turns import Turns, gather_branches, schedules
 
 from effective.api import Effect, claim_ledger, gather
@@ -526,7 +527,7 @@ def test_a_firm_run_equals_one_whatever_a_crash_interrupts(engine, position):
     alone, unarmed = once(engine), Fault(None, position=position)
     first = fresh(SLA_CAP)
     driven(engine, world(engine, [first]), firmed([first]), fault=unarmed)
-    for k, fault in at_every_op(unarmed):
+    for k, fault in crash_points(engine, unarmed):
         bob = fresh(SLA_CAP)
         scripted = world(engine, [bob])
         run = driven(engine, scripted, firmed([bob]), fault=fault)

@@ -48,7 +48,7 @@ class Rendering(BaseModel):
 def signed_in(app, name: str) -> TestClient:
     """A browser on `app` signed in as `name` through the local chooser."""
     client = TestClient(app, base_url=ORIGIN)
-    client.post("/signin", data={"name": name}, headers={"origin": ORIGIN}).raise_for_status()
+    client.post("/login", data={"name": name}, headers={"origin": ORIGIN}).raise_for_status()
     return client
 
 

@@ -14,9 +14,11 @@ from datetime import date
 from decimal import Decimal
 from html import unescape
 from pathlib import Path
+from typing import Any
 
 import pytest
 from _databases import empty_database
+from _places import reached
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -231,7 +233,7 @@ def test_a_run_whose_ops_do_not_follow_the_phases_is_refused_them(
 
 def signed_in(app, name: str) -> TestClient:
     client = TestClient(app)
-    chosen = client.post("/signin", data={"name": name}, headers=OWN, follow_redirects=False)
+    chosen = client.post("/login", data={"name": name}, headers=OWN, follow_redirects=False)
     assert chosen.status_code == 303
     return client
 
@@ -417,6 +419,11 @@ def test_a_card_shows_what_a_store_asks_beside_the_firm(deployed, terms):
     assert "a write-off of $18,000.00" in read(controller, "/")
 
 
+def test_a_card_shows_the_review_where_a_store_asks_with_part_of_the_decision(deployed):
+    _, controller = under(deployed, a_store_asking("sla-credit", "amount", "decided"))
+    assert "The model that reviewed it says" in read(controller, "/approvals")
+
+
 def test_a_request_the_firm_does_not_know_leads_to_the_operating_list(deployed):
     _, controller = under(deployed, a_store_asking("obligation", "owed", "subject"))
     for page in ("/", "/approvals"):
@@ -584,19 +591,56 @@ def test_only_those_who_may_decide_are_sent_to_the_approvals_page(deployed):
     assert 'href="/approvals"' in controller.get("/").text
 
 
+@pytest.mark.parametrize("name", ["controller", "auditor"])
+def test_the_firm_s_pages_tell_what_their_verbs_answer(deployed, name):
+    """The reviewing model's reason and the contract are on a verb's record for each page that
+    shows them: the request's, the invoice's steps, and `invoice contract`."""
+    store = str(deployed / "firm.db")
+    operating.start_runs(store, production, [requested(store, "sla-cap", deployment_config())])
+    operating.work(store, production, until_empty=True)
+    reader = opened(store, name)
+
+    def told(path: str, **asked: str) -> list[dict[str, Any]]:
+        return reader.get(path, params=asked).raise_for_status().json()["records"]
+
+    (asked,) = told("/approval/list")
+    (why,) = [terms["reviewed"] for terms in asked["detail"] if "reviewed" in terms]
+    assert any(why in step["said"] for step in told("/invoice/show", invoice=BOB))
+    assert why in read(reader, f"/invoices/{BOB}")
+    if name == "controller":
+        cards = read(reader, "/approvals")
+        (contract,) = told("/invoice/contract", invoice=BOB)
+        assert why in cards
+        assert " ".join(contract["text"].split()) in cards
+
+
 def test_each_person_lands_on_the_home_page_their_roles_let_them_read(deployed):
     """The people `deploy/local.yaml` names all open it; an operator alone, who may not read
-    the requests waiting, does not."""
+    the requests waiting, lands at Admin."""
     store = str(deployed / "firm.db")
     operating.store_init(store)
     people = deployment({CONFIG: str(FIRM_LOCAL)}).operating
     app = server(store, production, people, origin=HERE, system=FIRM)
-    landed = {one.name: signed_in(app, one.name).get("/").status_code for one in people.people}
-    assert set(landed.values()) == {200}
+    landed = [signed_in(app, one.name).get("/") for one in people.people]
+    assert {(page.status_code, page.url.path) for page in landed} == {(200, "/")}
 
     alone = people.model_copy(update={"people": [Person(name="ops", roles=["operator"])]})
     app = server(store, production, alone, origin=HERE, system=FIRM)
-    assert signed_in(app, "ops").get("/").status_code == 403
+    admin = signed_in(app, "ops").get("/")
+    assert (admin.status_code, admin.url.path) == (200, "/view/index")
+
+
+@pytest.mark.spine
+def test_each_person_of_the_firm_reaches_its_invoices_and_their_lists_by_links(deployed, capsys):
+    store = str(deployed / "firm.db")
+    start(capsys, store)
+    firm(capsys, "worker", "start", "--store", store, "--until-empty")
+    people = deployment({CONFIG: str(FIRM_LOCAL)}).operating
+    app = server(store, production, people, origin=HERE, system=FIRM)
+    for one in people.people:
+        found = reached(signed_in(app, one.name), "/")
+        assert {"/", f"/invoices/{BOB}", "/view/index", "/view/invoice/list"} <= found.paths
+        assert found.refused == {}
 
 
 def test_the_home_page_lists_a_failed_run_with_its_reason(deployed):
@@ -631,7 +675,7 @@ def test_the_firm_s_graph_is_measured_by_its_deployment_s_spans(deployed, capsys
     (app,) = served
     served_at = "http://127.0.0.1:8000"  # the origin `serve` signs in at, by default
     with TestClient(app, base_url=served_at) as auditor:
-        landed = auditor.post("/signin", data={"name": "auditor"}, headers={"origin": served_at})
+        landed = auditor.post("/login", data={"name": "auditor"}, headers={"origin": served_at})
         assert "<h2>Open invoices</h2>" in landed.text
         answered = auditor.get("/run/graph", params={"task": started["task_id"]})
     records = answered.json()["records"]
@@ -774,17 +818,19 @@ def test_a_case_the_firm_does_not_hold_is_refused_over_http_naming_those_it_does
 
 
 @pytest.mark.adversarial
-@pytest.mark.parametrize("path", ["/", f"/invoices/{BOB}"])
-def test_the_firm_s_pages_show_invoices_only_to_whom_the_invoice_verbs_are_granted(deployed, path):
+@pytest.mark.parametrize(("path", "refused"), [("/", 303), (f"/invoices/{BOB}", 403)])
+def test_the_firm_s_pages_show_invoices_only_to_whom_the_invoice_verbs_are_granted(
+    deployed, path, refused
+):
     """A page tells what the invoice verbs tell, so a role granted the runs and the requests and
     not the invoices reads neither."""
     store = str(deployed / "firm.db")
     resolve(store, "sla-cap")
-    without = ("approval list", "run list", "run show")
-    assert reading_as(store, without).get(path).status_code == 403
-    assert (
-        reading_as(store, (*without, "invoice list", "invoice show")).get(path).status_code == 200
-    )
+    without = tuple(verb for verb in HOME if not verb.startswith("invoice"))
+    shown = reading_as(store, without).get(path, follow_redirects=False)
+    assert shown.status_code == refused
+    assert BOB not in shown.text.replace(path, "")
+    assert reading_as(store, HOME).get(path).status_code == 200
 
 
 def reading_as(store: str, verbs: tuple[str, ...]) -> TestClient:
@@ -824,21 +870,12 @@ def test_every_invoice_listed_is_counted_past_due_on_one_day(deployed, capsys, m
 @pytest.mark.parametrize(
     ("verbs", "path", "link", "shown"),
     [
-        (HOME, "/", f"/invoices/{BOB}", False),
-        ((*HOME, "invoice show"), "/", f"/invoices/{BOB}", True),
+        (HOME, "/", f"/invoices/{BOB}", True),
         (DECIDES, "/approvals", f"/invoices/{BOB}", False),
         ((*DECIDES, *ONE), "/approvals", f"/invoices/{BOB}", True),
-        (ONE, f"/invoices/{BOB}", 'href="/"', False),
-        ((*ONE, "invoice list"), f"/invoices/{BOB}", 'href="/"', True),
+        (ONE, f"/invoices/{BOB}", 'href="/"', True),
     ],
-    ids=[
-        "home",
-        "home, with invoices",
-        "approvals",
-        "approvals, with invoices",
-        "one",
-        "one, home",
-    ],
+    ids=["home", "approvals", "approvals, with invoices", "one"],
 )
 def test_a_firm_page_links_only_to_the_pages_its_reader_may_open(
     deployed, verbs, path, link, shown

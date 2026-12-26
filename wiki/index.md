@@ -51,6 +51,7 @@ models cite none, and state their invariants in their own words. Numbers with no
 | 0025 | Accepted | race and quorum |
 | 0026 | Accepted | in-flight cancellation |
 | 0027 | Accepted | how the firm settles: through `settle_cash`, to a fixpoint, each approval bound to its effect |
+| 0030 | Accepted | pages as programs over read verbs: a choice of steps, and navigation from grants |
 
 ## Concepts
 

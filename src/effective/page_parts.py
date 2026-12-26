@@ -7,10 +7,11 @@ phase of the work, and one run's path through the phases.
 | `bars`       | one measure over the members of one group, each bar labeled with its amount     |
 | `phase_map`  | each phase in order, with how many runs reached it, wait in it, and failed      |
 | `phase_path` | each phase one run passed, and what the system says happened there              |
+| `read_again` | nothing: it has a page read again while something on it is under way            |
 
-Each gives a template for a page's body (`effective.operating_api.Page`), needs no script, and
-says in words whatever it also shows by color or length. `effective.theme` styles them, for light
-and dark and for a phone.
+Each gives a template for a page's body (`effective.operating_api.Page`). It says in words whatever
+it also shows by color or length, and only `read_again` needs the script. `effective.theme` styles
+them, for light and dark and for a phone.
 """
 
 from collections.abc import Callable, Sequence
@@ -19,6 +20,14 @@ from string.templatelib import Template
 
 from effective.markdown import plain
 from effective.operating import PhaseCounts, PhaseRecord
+
+
+def read_again(here: str) -> Template:
+    """What asks for the page at `here` again every five seconds and shows it in place. A page
+    holds it only while something it shows is under way. What a person does on the page comes
+    first: it ends a reading under way, and holds off the next until it is answered."""
+    return t"""<div data-refresh hx-get={here} hx-trigger="every 5s"
+    hx-sync="closest main:abort"></div>"""
 
 
 @dataclass(frozen=True)
@@ -122,5 +131,6 @@ __all__ = [
     "bars",
     "phase_map",
     "phase_path",
+    "read_again",
     "tiles",
 ]

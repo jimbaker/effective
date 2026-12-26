@@ -36,7 +36,7 @@ from effective.permission import DECIDED, REQUESTED
 from effective.runread import Reads
 from effective.runs import RunState, RunStatus
 
-from .cases import Case
+from .cases import Case, Document
 from .qtc.notices import LOGGED
 from .qtc.obligation import OBLIGATION, Obligation, State, chains
 from .settle import ATTEMPT_ENDED, DECISION, ENDED, OPENED
@@ -77,6 +77,10 @@ class Wanted:
     recipient: str | None = None
     proposed: Cents | None = None
     """The credit the models proposed, which the contract's terms may not grant."""
+    reviewed: str | None = None
+    """What the model that reviewed the proposal says of the credit, where one did."""
+    cites: str = ""
+    """The documents that model relied on."""
 
     @property
     def stage(self) -> Stage:
@@ -94,16 +98,23 @@ class Wanted:
 def wanted(detail: Sequence[Mapping[str, Any]]) -> Wanted | None:
     """What a request's terms ask for, or `None` for terms the firm's own policies did not write:
     a store's policy may name fewer. The terms a request records are text, its amounts in cents."""
-    proposed = next((int(terms["decided"]) for terms in detail if "decided" in terms), None)
+    models = {name: said for terms in detail if "decided" in terms for name, said in terms.items()}
     for terms in detail:
         match terms:
             case {"invoice": str(invoice), "amount": str(cents), "recipient": str(recipient)}:
-                return Wanted(invoice, int(cents), recipient, proposed)
+                asks = Wanted(invoice, int(cents), recipient)
+                return _weighed(asks, models) if models else asks
             case {"invoice": str(invoice), "amount": str(cents), "obligation": _}:
                 return Wanted(invoice, int(cents))
             case _:
                 continue
     return None
+
+
+def _weighed(asks: Wanted, models: Mapping[str, Any]) -> Wanted:
+    """The credit asked for, with what the models decided of it."""
+    said = {"reviewed": models.get("reviewed"), "cites": models.get("cites", "")}
+    return replace(asks, proposed=int(models["decided"]), **said)
 
 
 @dataclass(frozen=True)
@@ -137,6 +148,13 @@ class Account:
         except ValueError:
             return plain(t"{self.customer}, {period}")
         return plain(t"{self.customer}, {billed:%B %Y}")
+
+    @property
+    def contracts(self) -> tuple[Document, ...]:
+        """Each contract its cases hold, once."""
+        cases = [self.case, *(case for run in self.runs if (case := case_of(run)) is not None)]
+        held = [one for case in cases for one in case.documents if one.kind == "contract"]
+        return tuple({(one.id, one.text): one for one in held}.values())
 
     @property
     def obligation(self) -> Obligation | None:
@@ -328,8 +346,7 @@ class Account:
             case {"kind": "settlement-opened"}:
                 return Stage.CASH, t"{self.customer} claimed a credit, with no payment."
             case {"kind": "settlement-decision", "credit": int(credit), "cites": [*cites]}:
-                under = t", citing {', '.join(cites)}" if cites else t""
-                return Stage.CREDIT, t"The models proposed a credit of {dollars(credit)}{under}."
+                return Stage.CREDIT, _proposal(credit, cites, row.get("reviewed"))
             case {"kind": "approval_requested"}:
                 return _requested(row["request"], row["detail"])
             case {"kind": "approval_decided"}:
@@ -351,6 +368,17 @@ class Account:
             said = t"The credit of {posted} was posted as memo {row['memo']}."
             return _telling(said, row.get("unapplied", 0), "it")
         return t"The credit was not posted: {row['reason']}. Another settlement has to post it."
+
+
+def _proposal(credit: Cents, cites: Sequence[str], reviewed: str | None) -> Template:
+    under = t", citing {', '.join(cites)}" if cites else t""
+    review = "" if reviewed is None else t" {reviewing(reviewed)}"
+    return t"The models proposed a credit of {dollars(credit)}{under}.{review}"
+
+
+def reviewing(reason: str) -> Template:
+    """What the model that reviewed a proposal says of its credit."""
+    return t"The model that reviewed it says: {reason.removesuffix('.')}."
 
 
 def _refused(detail: Mapping[str, str]) -> bool:
@@ -671,6 +699,7 @@ __all__ = [
     "day",
     "dollars",
     "invoice_of",
+    "reviewing",
     "spoken",
     "wanted",
 ]

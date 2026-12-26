@@ -10,13 +10,13 @@ from pathlib import Path
 from urllib.parse import unquote, urlencode
 
 import pytest
+from _layout import column
 from _office import office_store, register_office, spawn_office
 from fastapi.testclient import TestClient
 
 from effective import operating
-from effective.graph.layout import Geometry, NodeGeometry, Rect, elkjs
+from effective.graph.layout import elkjs
 from effective.graph.layout.elkjs import ElkLayoutError
-from effective.keys.registry import MapUnbuilt
 from effective.operating_api import NotSignedIn, SignedIn, System, api, took_effect
 from effective.operating_api import Page as OwnPage
 
@@ -88,7 +88,7 @@ def worked(url: str, queue: str):
 
 class Page(HTMLParser):
     """What a page offers: its links, its table cells, its forms' fields and buttons, and each
-    fold (`<details>`): whether it opens, its summary, its `<pre>`, and whether cells are in it."""
+    fold (`<details>`): whether it opens, its summary, and its `<pre>`."""
 
     def __init__(self, text: str) -> None:
         super().__init__()
@@ -125,12 +125,10 @@ class Page(HTMLParser):
         elif tag == "button":
             self.buttons.append(named)
         if tag == "details":
-            self.folds.append({"open": str("open" in named), "summary": "", "pre": "", "td": ""})
+            self.folds.append({"open": str("open" in named), "summary": "", "pre": ""})
             self._open.append(self.folds[-1])
         elif tag in {"summary", "pre"} and self._open:
             self._fold = tag
-        elif tag == "td" and self._open:
-            self._open[-1]["td"] = "yes"
         if tag == "td" or (tag in {"p", "div"} and "note" in named.get("class", "")):
             self._in = tag
             (self.cells if tag == "td" else self.notes).append("")
@@ -182,6 +180,16 @@ def test_an_approval_listed_on_a_page_is_decided_by_its_button(store, act, ends)
     assert states["write-off"] == ends
 
 
+def test_a_form_the_verb_refuses_says_why_and_does_not_send_its_reader_to_reload(store):
+    _engine, url, queue = store
+    form = "/view/run/start"
+    refused = browser(url, queue, "starter").post(form, data={"workflow": "lost", "back": form})
+    notes = Page(refused.text).notes
+    assert refused.status_code == 409
+    assert any("lost" in note for note in notes)
+    assert not any("reload it" in note for note in notes)
+
+
 def test_a_stale_page_s_act_is_refused_with_a_note_to_reload(store):
     engine, url, queue = store
     spawn_office(engine)
@@ -192,7 +200,7 @@ def test_a_stale_page_s_act_is_refused_with_a_note_to_reload(store):
     again = client.post("/view/approval/reject", data=sent)
     assert again.status_code == 409
     shown = Page(again.text)
-    assert any("moved on" in note for note in shown.notes)
+    assert any("reload it" in note for note in shown.notes)
     assert "/view/approval/list" in shown.links
 
 
@@ -441,63 +449,9 @@ def test_a_filter_whose_values_are_known_is_a_menu_that_keeps_what_was_chosen(st
     assert set(ungranted.choices) == {"state"}  # the workflows are `workflow list`'s to tell
     assert "workflow" in {field["name"] for field in ungranted.fields}
 
-    (note,) = operating.runs(url, queue=queue, workflow="note")
     tracing = browser(url, queue, roles="tracer", views=views)
-    drawn = Page(tracing.get("/view/run/graph", params={"task": str(note.task_id)}).text)
-    assert {"whole", "unrolled", "cycles"} <= set(drawn.choices["view"])
-
-
-def test_a_run_s_graph_opens_in_the_system_s_view_or_unrolled_when_it_refuses_the_run(store):
-    """A link to a run's graph names no view. The system's own draws it in the system's terms; a
-    run of another workflow than the view's is drawn op by op. A view the person names is the one
-    drawn, refused or not."""
-    engine, url, queue = store
-    spawn_office(engine)
-
-    def notes_only(graph):
-        if not any("note" in node.key for node in graph.nodes):
-            raise operating.OutsideView("not a note")
-        return graph
-
-    client = browser(url, queue, roles="tracer", views={"notes": notes_only})
-    runs = {run.workflow: str(run.task_id) for run in operating.runs(url, queue=queue)}
-
-    def opened(workflow: str, **asked: str) -> tuple[int, str]:
-        got = client.get("/view/run/graph", params={"task": runs[workflow], **asked})
-        return got.status_code, Page(got.text).chosen["view"]
-
-    assert opened("note") == (200, "notes")
-    assert opened("write-off") == (200, "unrolled")
-    assert opened("write-off", view="notes") == (409, "notes")
-
-
-def test_a_view_that_fails_is_reported_and_the_run_is_read_once_for_every_view(store, monkeypatch):
-    """Only a view that refuses the run gives way to the next: another failure is the answer."""
-    engine, url, queue = store
-    spawn_office(engine)
-    (note,) = operating.runs(url, queue=queue, workflow="note")
-    asked = {"task": str(note.task_id)}
-    read = []
-    kept = operating.run_graph
-
-    def counting(*args, **kwargs):
-        read.append(args)
-        return kept(*args, **kwargs)
-
-    monkeypatch.setattr(operating, "run_graph", counting)
-
-    def outside(graph):
-        raise operating.OutsideView("another workflow's")
-
-    def unbuilt(graph):
-        raise MapUnbuilt("no key map is built")
-
-    refusing = browser(url, queue, roles="tracer", views={"a": outside, "b": outside})
-    shown = refusing.get("/view/run/graph", params=asked)
-    assert (shown.status_code, len(read)) == (200, 1)
-    failing = browser(url, queue, roles="tracer", views={"a": unbuilt})
-    shown = failing.get("/view/run/graph", params=asked)
-    assert (shown.status_code, "no key map is built" in shown.text) == (409, True)
+    waiting = Page(tracing.get("/view/run/graph").text)  # with no run named yet
+    assert {"whole", "unrolled", "cycles"} <= set(waiting.choices["view"])
 
 
 def test_the_graph_page_opened_with_no_run_asks_for_one(store):
@@ -506,19 +460,6 @@ def test_the_graph_page_opened_with_no_run_asks_for_one(store):
     opened = browser(url, queue, roles="tracer").get("/view/run/graph")
     assert opened.status_code == 200
     assert "task" in {field["name"] for field in Page(opened.text).fields}
-
-
-def test_a_run_s_graph_page_says_which_run_it_draws_to_a_person_who_may_read_it(store):
-    engine, url, queue = store
-    run_ids = spawn_office(engine)
-    (note,) = operating.runs(url, queue=queue, workflow="note")
-    asked = {"task": str(note.task_id)}
-    said = f"write off for {run_ids['note']}"
-
-    reading = browser(url, queue, roles="reader tracer").get("/view/run/graph", params=asked).text
-    assert f"{said} (completed)" in re.sub(r"<[^>]+>", "", reading)
-    tracing = browser(url, queue, roles="tracer").get("/view/run/graph", params=asked).text
-    assert said not in re.sub(r"<[^>]+>", "", tracing)
 
 
 def test_a_graph_is_laid_out_from_top_to_bottom(store):
@@ -531,7 +472,7 @@ def test_a_graph_is_laid_out_from_top_to_bottom(store):
 
     def layout(graph):
         laid.append(graph.direction)
-        return _laid_out(graph)
+        return column(graph)
 
     client = browser(url, queue, roles="tracer", layout=layout)
     client.get("/view/run/graph", params={"task": str(note.task_id)})
@@ -544,34 +485,8 @@ def test_a_column_no_record_fills_is_left_out(store):
     client = browser(url, queue)
     every = Page(client.get("/view/run/list").text).columns
     done = Page(client.get("/view/run/list", params={"state": "completed"}).text).columns
-    assert ("waiting_on" in every, "waiting_on" in done) == (True, False)
-    assert {"task_id", "workflow", "summary", "state"} <= set(done)
-
-
-def _laid_out(graph):
-    """A layout engine that stacks a graph's nodes in a column, for a page to draw."""
-    nodes = tuple(
-        NodeGeometry(node.id, Rect(0.0, 60.0 * index, node.size.width, node.size.height))
-        for index, node in enumerate(graph.nodes)
-    )
-    return Geometry(graph.id, Rect(0.0, 0.0, 400.0, 60.0 * len(nodes)), nodes)
-
-
-def test_a_run_s_graph_page_keeps_its_run_when_its_view_is_changed(store):
-    """The graph page's form offers the view, and the run it draws comes from the link that
-    opened it; submitting the form with another view draws the same run in that view."""
-    engine, url, queue = store
-    spawn_office(engine)
-    (note,) = operating.runs(url, queue=queue, workflow="note")
-    client = browser(url, queue, roles="tracer")
-    text = client.get("/view/run/graph", params={"task": str(note.task_id)}).text
-    (form,) = re.findall(r'<form method="get">.*?</form>', text, re.DOTALL)
-
-    submitted = {f["name"]: f.get("value", "") for f in Page(form).fields if "name" in f}
-    again = client.get("/view/run/graph", params=submitted | {"view": "cycles"})
-
-    assert again.status_code == 200
-    assert str(note.task_id) in again.text
+    assert ("Waiting on" in every, "Waiting on" in done) == (True, False)
+    assert {"Task id", "Workflow", "Summary", "State"} <= set(done)
 
 
 def test_a_run_s_graph_is_drawn_above_its_records_or_its_records_shown_alone(store):
@@ -584,7 +499,7 @@ def test_a_run_s_graph_is_drawn_above_its_records_or_its_records_shown_alone(sto
 
     def layout(graph):
         laid.append(graph)
-        return _laid_out(graph)
+        return column(graph)
 
     def broken(graph):
         raise ElkLayoutError("elkjs worker exited")
@@ -680,24 +595,19 @@ def test_a_long_token_may_break_anywhere_and_a_word_stays_whole(store):
     assert f'write off for <span class="token">{asked["run_id"]}</span>' in text
 
 
-def test_a_drawn_graph_s_records_are_folded_and_an_undrawn_graph_s_shown(store):
+def test_a_drawn_graph_s_rows_are_folded_and_an_undrawn_graph_s_are_in_sight(store):
     engine, url, queue = store
     spawn_office(engine)
     (note,) = operating.runs(url, queue=queue, workflow="note")
     asked = {"task": str(note.task_id), "view": "cycles"}
 
-    drawn, undrawn = (
-        Page(
-            browser(url, queue, roles="tracer", layout=layout)
-            .get("/view/run/graph", params=asked)
-            .text
-        )
-        for layout in (_laid_out, None)
-    )
+    def in_sight(layout) -> list[str]:
+        client = browser(url, queue, roles="tracer", layout=layout)
+        shown = client.get("/view/run/graph", params=asked).text
+        return Page(re.sub(r"<details>.*?</details>", "", shown, flags=re.DOTALL)).cells
 
-    assert [fold["td"] for fold in drawn.folds if fold["td"]] == ["yes"]
-    assert [fold["td"] for fold in undrawn.folds if fold["td"]] == []
-    assert undrawn.cells
+    assert in_sight(column) == []
+    assert in_sight(None)
 
 
 @pytest.mark.skipif(not elkjs.available(), reason="no pinned elkjs worker (run `just elk-image`)")
@@ -722,7 +632,7 @@ def test_a_comparison_s_form_sends_back_the_configs_it_was_opened_with(store):
     _, url, queue = store
     client = browser(url, queue, roles="comparer")
     sent = _sent(client.get("/view/run/compare?config=a&config=b").text)
-    assert [value for name, value in sent if name == "config"] == ["a", "b"]
+    assert [value for name, value in sent if name == "config"] == ["a", "b", ""]
     assert _sent(client.get(f"/view/run/compare?{urlencode(sent)}").text) == sent
 
 

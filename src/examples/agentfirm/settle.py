@@ -350,6 +350,14 @@ class Decided(BaseModel):
 
     credit: Cents
     cites: tuple[str, ...]
+    reviewed: str | None = Field(default=None, exclude_if=lambda reason: reason is None)
+    """Why the credit is what it is, as the model that reviewed the proposal says; left out where
+    no model reviewed it."""
+
+    def shown(self) -> dict[str, str]:
+        """What the credit's row carries of it for the approver."""
+        said = {} if self.reviewed is None else {"reviewed": self.reviewed}
+        return {"decided": str(self.credit), "cites": ", ".join(self.cites)} | said
 
 
 class Undecided(BaseModel):
@@ -520,11 +528,7 @@ def _admitted(
     if not capped:
         stated = min(claim.claimed, decision.credit)
         claim = claim.model_copy(update={"claimed": stated})
-    evidence = (
-        None
-        if decision is None
-        else {"decided": str(decision.credit), "cites": ", ".join(decision.cites)}
-    )
+    evidence = None if decision is None else decision.shown()
     try:
         admission: (
             chain.Credit | chain.Exhausted | chain.AlreadyGranted | chain.Contended

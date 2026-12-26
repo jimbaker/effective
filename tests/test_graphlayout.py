@@ -15,6 +15,8 @@ the classifier's reasoning.
 """
 
 import json
+from dataclasses import replace
+from itertools import product
 from xml.etree import ElementTree
 
 import pytest
@@ -45,8 +47,10 @@ from effective.graph.layout.model import (
     Rect,
     Size,
 )
+from effective.graph.layout.prepare import labels
 from effective.graph.layout.svg import GRAPH_CSS
-from effective.graph.view import fold_cycles, from_keys
+from effective.graph.selection import Mark
+from effective.graph.view import fold_cycles, from_keys, phased
 from effective.keys import Index, Key
 
 LINEAR = ["extract", "ask", "ledger;r1:request_processed"]
@@ -156,7 +160,142 @@ def test_a_long_key_is_elided_in_the_middle_and_kept_whole_as_the_id():
 
     graph = prepare(from_keys("r1", [key]))
     assert graph.nodes[0].id == key  # identity is never elided
-    assert graph.nodes[0].label == label
+    assert graph.nodes[0].label == "record r1:request_proc…2:00:00Z:msg-abcdef"
+
+
+@pytest.mark.parametrize(
+    ("keys", "labels"),
+    [
+        pytest.param(["d:0;gather:0,1;step;tool:search"], ["tool:search"], id="its own op alone"),
+        pytest.param(
+            ["ledger;due:m1", "ledger-read;due:m1", "event;due:m1"],
+            ["record due:m1", "read due:m1", "await due:m1"],
+            id="a row written, the row read, and the event awaited, each by its verb",
+        ),
+        pytest.param(
+            ["gather:0,0;fetch", "gather:0,1;fetch"],
+            ["fetch · gather:0,0", "fetch · gather:0,1"],
+            id="branches of one op, by branch",
+        ),
+        pytest.param(
+            ["d:0;lead:launch;step;tool:search", "d:0;lead:operator;step;tool:search"],
+            ["tool:search · lead:launch", "tool:search · lead:operator"],
+            id="by the scope that differs, without the one they share",
+        ),
+        pytest.param(
+            ["ledger;due:m1", "collect:m1;ledger;due:m1"],
+            ["record due:m1", "record due:m1 · collect:m1"],
+            id="framed and unframed",
+        ),
+        pytest.param(
+            [
+                "collect:INV-BOB-2026-09;d:0;ledger;due:INV-BOB-2026-09",
+                "collect:INV-BOB-2026-09;d:1;ledger;due:INV-BOB-2026-09",
+                "ledger;due:INV-BOB-2026-09",
+            ],
+            [
+                "record due:INV-BOB-2026-09 · coll…6-09 d:0",
+                "record due:INV-BOB-2026-09 · coll…6-09 d:1",
+                "record due:INV-BOB-2026-09",
+            ],
+            id="too long for its box, by its scope and the pass of its loop",
+        ),
+        pytest.param(
+            [
+                "ledger;settlement-attempt;paid:INV-BOB-2026-09,PAY-BOB-70",
+                "ledger;settlement-attempt-ended;paid:INV-BOB-2026-09,PAY-BOB-70",
+            ],
+            [
+                "record settlement-attempt;paid:INV-…BOB-70",
+                "record settlement-attempt-ended;paid:I…-70",
+            ],
+            id="too long for its box, by its name and the ends of its coordinates",
+        ),
+        pytest.param(
+            [
+                "node;lead:a,sha256-3a5b37c4e1c908ad;step;llm:read",
+                "node;lead:b,sha256-3a5b37c4e1c908ad;step;llm:read",
+            ],
+            ["llm:read · lead:a,3a5b37…", "llm:read · lead:b,3a5b37…"],
+            id="a digest by its first characters",
+        ),
+        pytest.param(
+            ["lead:sha256-3a5b37c4e1c908ad;ask", "lead:sha256-3a5b37ffffffffff;ask"],
+            ["ask · lead:3a5b37… (1)", "ask · lead:3a5b37… (2)"],
+            id="called alike, by its place",
+        ),
+        pytest.param(
+            [
+                "step;tool:send-monthly-report-a-to-the-sales-department-today",
+                "step;tool:send-monthly-report-b-to-the-sales-department-today",
+            ],
+            [
+                "tool:send-monthly…les-department-today (1)",
+                "tool:send-monthly…les-department-today (2)",
+            ],
+            id="names that differ only in what is elided, by its place",
+        ),
+        pytest.param(
+            ["$awaitEvent:gather:0,1;govern:gate,r1;ledger;due:m1"],
+            ["await gather:0,1;govern:…,r1;ledger;due:m1"],
+            id="an engine's record of an await, by the event",
+        ),
+        pytest.param(
+            ["gather:0,0;$awaitEvent:review:m1", "gather:0,1;$awaitEvent:review:m1"],
+            ["await review:m1 · gather:0,0", "await review:m1 · gather:0,1"],
+            id="an engine's record of an await in a branch",
+        ),
+        pytest.param(
+            [
+                "ledger;settlement-attempt;paid:INV-a-2026-09,PAY-BOB-70",
+                "ledger;settlement-attempt;paid:INV-b-2026-09,PAY-BOB-70",
+            ],
+            [
+                "record settlement-attempt;paid:IN…B-70 (1)",
+                "record settlement-attempt;paid:IN…B-70 (2)",
+            ],
+            id="numbered, with its name kept",
+        ),
+        pytest.param(
+            ["step;tool:check-sha256-abcdef123-test"],
+            ["tool:check-sha256-abcdef123-test"],
+            id="a name that holds a digest's word",
+        ),
+        pytest.param(["step;", "bad key;"], ["step;", "bad key;"], id="no op to name, by the key"),
+    ],
+)
+def test_a_label_names_the_op_and_only_what_tells_it_from_its_namesakes(keys, labels):
+    graph = prepare(from_keys("r1", keys))
+    assert [node.id for node in graph.nodes] == keys
+    assert [node.label for node in graph.nodes] == labels
+
+
+TERMS = (
+    *(
+        "step",
+        "ledger",
+        "ledger-read",
+        "event",
+        "$awaitEvent:ask",
+        " a  b",
+        "d:0",
+        "d:1",
+        "gather:0,1",
+        "",
+    ),
+    *("tool:search", "lead:sha256-3a5b37c4e1c908ad", "due:INV-2026-09,PAY-70", "x" * 50, "a#2"),
+)
+
+
+@pytest.mark.property
+@pytest.mark.parametrize("terms", [1, 2, 3])
+def test_a_graph_s_labels_are_distinct_say_something_and_fit(terms):
+    """Over every key of `terms` of `TERMS`, in one graph: most call their op alike."""
+    keys = [";".join(each) for each in product(TERMS, repeat=terms) if any(each)]
+    named = labels(from_keys("r1", keys).nodes)
+    assert set(named) == set(keys)
+    assert len(set(named.values())) == len(keys)
+    assert all(0 < len(label) <= 42 for label in named.values())
 
 
 def test_every_node_gets_a_positive_finite_box():
@@ -386,6 +525,41 @@ def test_svg_carries_the_semantic_node_id_and_the_kind_class():
     assert svg.count("data-node-id=") == 3
 
 
+@pytest.mark.parametrize(
+    ("mark", "drawn"),
+    [
+        (Mark(0, 3), (None, None)),
+        (Mark(2, 3), ("ev-g-mark ev-g-mark--some", "2 of 3")),
+        (Mark(3, 3), ("ev-g-mark", None)),
+    ],
+    ids=["none", "some", "all"],
+)
+def test_a_node_a_person_chose_is_outlined_and_says_how_much_of_it_is_chosen(mark, drawn):
+    graph = prepare(fold_cycles(from_keys("r1", LOOP)))
+    (ask,) = [node.id for node in graph.nodes if node.count == 3]
+    root = ElementTree.fromstring(to_svg(graph, _fake_geometry(graph), marks={ask: mark}))
+    shown = {
+        text: next((each for each in root.iter() if each.get("class", "").startswith(text)), None)
+        for text in ("ev-g-mark", "ev-g-chosen")
+    }
+    outline, count = shown.values()
+    assert (
+        None if outline is None else outline.get("class"),
+        None if count is None else "".join(count.itertext()),
+    ) == drawn
+
+
+def test_a_node_given_a_link_is_one_and_the_link_s_text_stays_data():
+    graph = prepare(from_keys("r1", LINEAR))
+    href = '?pick=["add","unrolled","ask"]&view=<b>'
+    root = ElementTree.fromstring(
+        to_svg(graph, _fake_geometry(graph), links={"ask": {"href": href, "id": "ask"}})
+    )
+    (link,) = [each for each in root.iter() if each.tag.endswith("}a")]
+    assert (link.get("href"), link.get("id")) == (href, "ask")
+    assert "ask" in "".join(link.itertext())
+
+
 def test_a_parked_await_is_drawn_as_a_hexagon():
     """The one visual distinction the interaction surface depends on: the run can stop here."""
     graph = prepare(from_keys("r1", [], pending=Key.parse("event;review:m1")))
@@ -531,3 +705,46 @@ def test_a_twenty_microsecond_step_reads_as_such_in_every_renderer(renderer):
 
     assert "20µs" in drawn
     assert "0ms" not in drawn
+
+
+@pytest.mark.parametrize(
+    ("bends", "drawn"),
+    [
+        ((), "M 0 0 L 100 100"),
+        ((Point(0, 100),), "M 0 0 L 0 80 Q 0 100 20 100 L 100 100"),
+        (
+            (Point(0, 20), Point(100, 20)),
+            "M 0 0 L 0 10 Q 0 20 10 20 L 80 20 Q 100 20 100 40 L 100 100",
+        ),
+        (
+            (Point(0, 90), Point(10, 90), Point(10, 100)),
+            "M 0 0 L 0 85 Q 0 90 5 90 L 5 90 Q 10 90 10 95 L 10 95 Q 10 100 15 100 L 100 100",
+        ),
+        (
+            (Point(0, 2), Point(100, 2)),
+            "M 0 0 L 0 1 Q 0 2 1 2 L 80 2 Q 100 2 100 22 L 100 100",
+        ),
+    ],
+    ids=[
+        "straight",
+        "one corner",
+        "a corner near the start",
+        "corners close together",
+        "a straight piece between corners",
+    ],
+)
+def test_an_edge_turns_each_corner_on_a_curve_that_ends_before_the_next(bends, drawn):
+    graph = prepare(fold_cycles(from_keys("r1", ["a", "b"])))
+    route = EdgeSection(Point(0, 0), bends, Point(100, 100))
+    placed = _fake_geometry(graph)
+    edges = tuple(replace(edge, sections=(route,)) for edge in placed.edges)
+    root = ElementTree.fromstring(to_svg(graph, replace(placed, edges=edges)))
+    ns = "{http://www.w3.org/2000/svg}"
+    (path,) = [one for one in root.iter(f"{ns}path") if "marker-end" in one.attrib]
+    assert path.attrib["d"] == drawn
+
+
+@pytest.mark.parametrize("name", ["apply; review", "step;review"])
+def test_a_phase_is_called_by_the_name_its_system_gave_it(name):
+    graph = phased(from_keys("r1", ["a", "b"]), lambda _key: name)
+    assert labels(graph.nodes) == {name: name}

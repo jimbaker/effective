@@ -26,6 +26,8 @@ from effective.operating import QueueOptions, RunRequestRecord
 from examples.deep_research.answers import (
     Answers,
     Comparison,
+    Ended,
+    Fact,
     Question,
     Standing,
     answers,
@@ -95,6 +97,18 @@ class QuestionRecord(BaseModel):
     standing: Standing
     asked: datetime | None
     older: bool
+    found: int | None
+    """How many of the facts that answer settles."""
+    cost: float | None
+    """The dollars its search spent, of those `allowed`."""
+    allowed: float | None
+    stopped: Ended | None
+    asks: list[str]
+    """What each of the `facts` asks, as they were last asked."""
+    budget: float
+    """The most each asking may spend, in dollars, as it was last asked."""
+    steps: int
+    """The most rounds it may search, as it was last asked."""
 
 
 @question.verb("question list", acts=False, roles=READERS)
@@ -103,17 +117,26 @@ def listed(chosen: QueueOptions) -> list[QuestionRecord]:
 
     A question's answer is older when a later time it was asked is under way or did not
     finish."""
-    return [
-        QuestionRecord(
-            question=one.id,
-            subject=one.subject,
-            facts=list(one.latest.wanted.cells),
-            standing=one.standing,
-            asked=None if one.answered is None else one.answered.at,
-            older=one.older,
-        )
-        for one in answers(chosen.store, chosen.queue).questions
-    ]
+    return [_listed(one) for one in answers(chosen.store, chosen.queue).questions]
+
+
+def _listed(one: Question) -> QuestionRecord:
+    answered, report = one.answered, None if one.answered is None else one.answered.report
+    return QuestionRecord(
+        question=one.id,
+        subject=one.subject,
+        facts=list(one.latest.wanted.cells),
+        standing=one.standing,
+        asked=None if answered is None else answered.at,
+        older=one.older,
+        found=None if answered is None else answered.found,
+        cost=None if report is None else report["cost"],
+        allowed=None if answered is None else answered.wanted.budget,
+        stopped=None if answered is None else answered.ended,
+        asks=list(one.latest.wanted.cells.values()),
+        budget=one.latest.wanted.budget,
+        steps=one.latest.wanted.steps,
+    )
 
 
 class QuestionNamed(QueueOptions):
@@ -123,10 +146,20 @@ class QuestionNamed(QueueOptions):
     """The question, by the name `question list` gives it."""
 
 
+class StatedRecord(BaseModel):
+    """A value a page states for a fact, and the page's own words that state it."""
+
+    model_config = ConfigDict(frozen=True)
+    value: str
+    url: str
+    quote: str
+
+
 class FactRecord(BaseModel):
     """What a question's answer says of one fact: its value once settled, with the pages that
     state it, or why it has none, which is where the research stands while it has no answer;
-    and when that answer was asked, older when a later time it was asked has no answer."""
+    what each page states, the settled value first; and when that answer was asked, older when a
+    later time it was asked has no answer."""
 
     model_config = ConfigDict(frozen=True)
     kind: Literal["fact"] = "fact"
@@ -137,6 +170,7 @@ class FactRecord(BaseModel):
     value: str | None
     sources: list[str]
     unsettled: str | None
+    stated: list[StatedRecord]
     asked: datetime | None
     older: bool
 
@@ -167,11 +201,21 @@ def _facts(one: Question) -> list[FactRecord]:
             value=None if settled is None else settled.said,
             sources=[] if settled is None else [source.url for source in settled.sources],
             unsettled=_unsettled(one, name),
+            stated=[] if answered is None else _stated(one.by_name[name]),
             asked=None if answered is None else answered.at,
             older=one.older,
         )
         for name, asks in one.latest.wanted.cells.items()
         for settled in [None if answered is None else one.by_name[name].settled]
+    ]
+
+
+def _stated(fact: Fact) -> list[StatedRecord]:
+    values = [*([] if fact.settled is None else [fact.settled]), *fact.others]
+    return [
+        StatedRecord(value=value.said, url=source.url, quote=source.quote)
+        for value in values
+        for source in value.sources
     ]
 
 

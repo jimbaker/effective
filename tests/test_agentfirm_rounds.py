@@ -15,6 +15,7 @@ import pytest
 from _conformance import Fault, FaultPosition
 from _odoo import ERPS, another_invoice, books, fresh_round
 from _schedules import Turnstile, branch_of
+from _sweeps import first_of_each
 from _turns import Turns, gather_branches, schedules
 from pydantic import ValidationError
 
@@ -22,6 +23,7 @@ from effective.api import gather
 from effective.combinators import depth_frame
 from effective.handlers.base import step_key
 from effective.keys import Index, Name, compose_key
+from effective.keys.grammar import parse
 from effective.layers import current_placement, op_layer
 from effective.ops import AppendLedgerRow, ReadLedgerRow, WorkflowOp
 from examples.agentfirm.ar import (
@@ -222,6 +224,15 @@ def test_two_settlements_of_one_round_gathered_leave_it_to_one_owner_in_every_sc
     assert owners == {0, 1}
 
 
+def _claims(unarmed: Fault) -> tuple[str, ...]:
+    """The branches that tried to claim the round, in the order they did: one, when the other
+    read the claim first, or both."""
+    reached = [(name, [term.tag for term in parse(name).terms]) for name in unarmed.reached]
+    return tuple(
+        branch_of(name)[-1] for name, tags in reached if tags[-2:] == ["ledger", "settle"]
+    )
+
+
 @pytest.mark.adversarial
 @pytest.mark.parametrize("position", list(FaultPosition))
 @pytest.mark.parametrize("notice", ERP_CALLS)
@@ -230,9 +241,14 @@ def test_two_settlements_of_one_round_gathered_hold_in_every_schedule_a_crash_in
 ):
     """Every schedule within one switch, each crashed once at every op it reaches, the choices
     going on in the claim that resumes it: one owner, one memo, and a rejection unwound."""
+    ran: list[tuple[Turns, Fault]] = []
     for explored in schedules(gather_branches(2), switches=1):
         unarmed = Fault(None, position=position)
         _two_settled(backend, explored, notice, unarmed)
+        ran.append((explored, unarmed))
+    a, b = gather_branches(2)
+    assert {_claims(unarmed) for _, unarmed in ran} == {(a,), (b,), (a, b), (b, a)}
+    for explored, unarmed in first_of_each(backend, ran, lambda one: _claims(one[1])):
         for k in range(1, unarmed.count + 1):
             fault = Fault(k, position=position)
             _two_settled(backend, Turns(explored.names, explored.prefix), notice, fault, k)

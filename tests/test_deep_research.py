@@ -1565,7 +1565,7 @@ def signed_in(store: Path, name: str, monkeypatch) -> TestClient:
     assert command.main(["serve", "--store", str(store)]) == 0
     here = "http://127.0.0.1:8000"
     client = TestClient(served[0], base_url=here)
-    client.post("/signin", data={"name": name}, headers={"origin": here}).raise_for_status()
+    client.post("/login", data={"name": name}, headers={"origin": here}).raise_for_status()
     return client
 
 
@@ -1744,7 +1744,7 @@ def test_a_research_run_is_operated_and_measured_by_the_deployment(deployed, mon
     (app,) = served
     served_at = "http://127.0.0.1:8000"  # the origin `serve` signs in at, by default
     with TestClient(app, base_url=served_at) as auditor:
-        auditor.post("/signin", data={"name": "auditor"}, headers={"origin": served_at})
+        auditor.post("/login", data={"name": "auditor"}, headers={"origin": served_at})
         answered = auditor.get("/run/graph", params={"task": listed["task_id"]})
     assert answered.status_code == 200
     assert set(costs(answered.json()["records"])) == {READ_PRICE}

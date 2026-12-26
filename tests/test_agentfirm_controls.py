@@ -28,7 +28,8 @@ from _cash import (
     settlement,
     world,
 )
-from _conformance import Fault, FaultPosition, at_every_op
+from _conformance import Fault, FaultPosition
+from _sweeps import crash_points
 
 from effective.api import gather
 from effective.domain import OpKind
@@ -92,8 +93,8 @@ def plan(case: Case, cents: int) -> str:
 
 def terms(case: Case, amount: str = "1200000") -> dict[str, str]:
     """What the credit's request shows on Bob's case: the contract's credit, $12,000 by default,
-    the models' decision beside it, the plan that posts it on the day Bob paid, and its
-    proposer."""
+    the models' decision and the reviewer's reason beside it, the plan that posts it on the day
+    Bob paid, and its proposer."""
     return {
         "invoice": case.invoice.id,
         "period": "sep-2026",
@@ -102,6 +103,7 @@ def terms(case: Case, amount: str = "1200000") -> dict[str, str]:
         "revision": "1",
         "decided": "1200000",
         "cites": "MSA-BOB",
+        "reviewed": str(CAPPED["reason"]),
         "dated": case.payment.received,
         "plan": plan(case, int(amount)),
         "proposer": str(PROPOSER),
@@ -235,7 +237,7 @@ def test_an_outsiders_re_park_survives_a_crash_at_every_op(engine, position):
         fault=unarmed,
         approvers=(REVIEWER, CONTROLLER),
     )
-    for k, fault in at_every_op(unarmed):
+    for k, fault in crash_points(engine, unarmed):
         bob = fresh(SLA_CAP)
         scripted = world(engine, [bob])
         program = resolution(bob)

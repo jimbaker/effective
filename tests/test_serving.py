@@ -5,10 +5,12 @@ import json
 import time
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from typing import Any, Literal
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from _html import elements
 from _office import office_store, register_office, spawn_office
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -20,7 +22,7 @@ from effective.config.files import layered
 from effective.graph.layout import elkjs
 from effective.nouns import Noun, verbs
 from effective.operating import QueueOptions
-from effective.operating_api import System
+from effective.operating_api import Page, System
 from effective.serving import (
     OPERATING,
     ROLES,
@@ -60,7 +62,7 @@ def store(request, tmp_path):
 def signed_in_as(client: TestClient, name: str) -> TestClient:
     """`client`, signed in as `name` by choosing them on the sign-in page."""
     chosen = client.post(
-        "/signin",
+        "/login",
         data={"name": name},
         headers={"origin": "http://testserver"},
         follow_redirects=False,
@@ -106,7 +108,7 @@ def test_the_page_that_chooses_who_to_be_wears_the_system_s_theme(tmp_path):
     with TestClient(
         server(store, register_office, people, origin=HERE, system=System(theme=Theme("Desk")))
     ) as c:
-        (header,) = elements(c.get("/signin").text, "header")
+        (header,) = elements(c.get("/login").text, "header")
     assert "Desk" in header.text
 
 
@@ -152,10 +154,10 @@ def test_the_index_names_who_is_signed_in_and_lists_only_what_they_may_do(tmp_pa
         str(tmp_path / "runs.db"), register_office, operators({"people": PEOPLE}), origin=HERE
     )
     with TestClient(app) as client:
-        assert client.get("/view/index").status_code == 401
         page = signed_in_as(client, "auditor").get("/view/index").text
-    assert "Signed in as auditor" in page
-    assert "/view/ledger/show" in page
+    (who,) = [found for found in elements(page, "div") if found.attrs.get("class") == "who"]
+    assert "auditor" in who.text
+    assert "/view/policy/list" in page
     assert "/view/approval/approve" not in page
 
 
@@ -178,7 +180,7 @@ def test_no_one_is_signed_in_but_by_this_server_s_own_choice(tmp_path, cookie, o
             client.cookies.set(SESSION, cookie)
         if name is not None:
             client.post(
-                "/signin", data={"name": name}, headers={"origin": origin}, follow_redirects=False
+                "/login", data={"name": name}, headers={"origin": origin}, follow_redirects=False
             )
         assert client.get("/approval/list").status_code == 401
 
@@ -197,6 +199,117 @@ def test_a_local_session_lasts_while_its_server_runs_and_ends_with_it(tmp_path, 
     with TestClient(server(store, register_office, people, origin=HERE)) as again:
         again.cookies.set(SESSION, session)
         assert again.get("/run/list").status_code == 401
+
+
+def test_a_browser_stays_signed_in_to_each_server_it_opens_on_this_machine(tmp_path):
+    """A browser keeps one set of cookies for a host, whatever the port."""
+    people = operators({"people": PEOPLE})
+    first, second = (f"http://127.0.0.1:{port}" for port in (8100, 8101))
+    held = {}
+    clients = []
+    for origin in (first, second):
+        store = str(tmp_path / f"{len(clients)}.db")
+        client = TestClient(server(store, register_office, people, origin=origin), origin)
+        client.post(
+            "/login", data={"name": "ops"}, headers={"origin": origin}, follow_redirects=False
+        )
+        held |= dict(client.cookies)
+        clients.append(client)
+    for client in clients:
+        client.cookies.clear()
+        client.cookies.update(held)
+        assert client.get("/run/list").status_code != 401  # signed in: the store answers
+
+
+@pytest.mark.journey
+def test_a_person_who_signs_in_from_a_page_is_brought_back_to_it(tmp_path):
+    app = server(
+        str(tmp_path / "runs.db"), register_office, operators({"people": PEOPLE}), origin=HERE
+    )
+    asked = "/view/run/list?workflow=note&state=failed"
+    with TestClient(app) as client:
+        (form, *_others) = elements(client.get(asked).text, "form")
+        chosen = client.post(
+            form.attrs["action"],
+            data={"name": "ops"},
+            headers={"origin": HERE},
+            follow_redirects=False,
+        )
+        assert (chosen.status_code, chosen.headers["location"]) == (303, asked)
+
+
+@pytest.mark.parametrize("mounted", [True, False], ids=["mounted", "behind a proxy"])
+@pytest.mark.parametrize(
+    "asked", ["/view/run/list?state=failed", "/item/a%20b", "/item/caf%C3%A9", "/item/a%23b%3Fc"]
+)
+def test_a_sign_in_under_a_path_leads_back_under_it(tmp_path, mounted, asked):
+    """A server mounted at a path is sent the whole of it, and one behind a proxy only what
+    follows the path the proxy serves it at."""
+    item = Page("/item/{name}", "Item", lambda _visit: t"<p>one</p>", ("run list",))
+    app = server(
+        str(tmp_path / "runs.db"),
+        register_office,
+        operators({"people": PEOPLE}),
+        origin=HERE,
+        system=System(pages=(item,)),
+    )
+    outer = FastAPI()
+    outer.mount("/office", app)
+    client, sent = (
+        (TestClient(outer), "/office" + asked)
+        if mounted
+        else (TestClient(app, root_path="/office"), asked)
+    )
+    led = client.get(sent, follow_redirects=False)
+    to = parse_qs(urlsplit(led.headers["location"]).query)["to"]
+    chosen = client.post(
+        "/office/login" if mounted else "/login",
+        params={"to": to},
+        data={"name": "ops"},
+        headers={"origin": HERE},
+        follow_redirects=False,
+    )
+    assert chosen.headers["location"] == "/office" + asked
+
+
+@pytest.mark.adversarial
+@pytest.mark.parametrize(
+    "to",
+    [
+        "http://elsewhere.example/",
+        "//elsewhere.example/",
+        "/\\elsewhere.example/",
+        "/\t/elsewhere.example/",
+        "javascript:alert(1)",
+        "view/run/list",
+        "",
+    ],
+)
+def test_a_sign_in_leads_only_to_a_page_of_this_server(tmp_path, to):
+    app = server(
+        str(tmp_path / "runs.db"), register_office, operators({"people": PEOPLE}), origin=HERE
+    )
+    with TestClient(app) as client:
+        chosen = client.post(
+            "/login",
+            params={"to": to},
+            data={"name": "ops"},
+            headers={"origin": HERE},
+            follow_redirects=False,
+        )
+    assert (chosen.status_code, chosen.headers["location"]) == (303, "/")
+
+
+def test_a_link_on_another_site_opens_a_page_as_the_person_signed_in(tmp_path):
+    """A browser sends a `Lax` cookie with a link it follows from another site, and not with what
+    that site's page posts, frames, or fetches."""
+    app = server(
+        str(tmp_path / "runs.db"), register_office, operators({"people": PEOPLE}), origin=HERE
+    )
+    with TestClient(app) as client:
+        signed_in_as(client, "ops")
+        (cookie,) = client.cookies.jar
+    assert (cookie.get_nonstandard_attr("SameSite") or "").lower() == "lax"
 
 
 def test_a_session_acts_only_from_this_server_s_pages(tmp_path):
@@ -243,7 +356,7 @@ def test_a_site_that_names_this_machine_as_itself_neither_signs_in_nor_acts(tmp_
     )
     hostile = {"host": "hostile.example", "origin": "http://hostile.example"}
     with TestClient(app, base_url="http://hostile.example") as client:
-        client.post("/signin", data={"name": "ops"}, headers=hostile, follow_redirects=False)
+        client.post("/login", data={"name": "ops"}, headers=hostile, follow_redirects=False)
         assert SESSION not in client.cookies
     with TestClient(app) as client:
         signed_in_as(client, "ops")
@@ -285,7 +398,27 @@ def test_a_session_of_another_shape_signs_no_one_in(tmp_path, shape):
         assert client.get("/run/list").status_code == 401
 
 
-def test_pages_link_a_sign_in_only_where_the_host_has_one(tmp_path):
+def test_a_person_who_logs_out_is_asked_who_to_be_before_they_see_a_page_again(tmp_path):
+    app = server(
+        str(tmp_path / "runs.db"), register_office, operators({"people": PEOPLE}), origin=HERE
+    )
+    with TestClient(app) as client:
+        page = signed_in_as(client, "auditor").get("/view/index").text
+        (out,) = [one for one in elements(page, "form") if one.attrs.get("action") == "/logout"]
+        client.post(out.attrs["action"], headers={"origin": HERE})
+        assert client.get("/view/index").url.path == "/login"
+
+
+def test_a_page_that_reads_itself_again_is_told_no_one_is_logged_in(tmp_path):
+    app = server(
+        str(tmp_path / "runs.db"), register_office, operators({"people": PEOPLE}), origin=HERE
+    )
+    with TestClient(app) as client:
+        again = client.get("/view/index", headers={"hx-request": "true"}, follow_redirects=False)
+    assert again.status_code == 401
+
+
+def test_pages_offer_a_logout_only_where_the_host_has_one(tmp_path):
     from effective.operating_api import SignedIn, api
 
     app = api(
@@ -295,7 +428,7 @@ def test_pages_link_a_sign_in_only_where_the_host_has_one(tmp_path):
         grants=None,
     )
     with TestClient(app) as client:
-        assert "Sign in as someone else" not in client.get("/view/index").text
+        assert not elements(client.get("/view/index").text, "form")
 
 
 @pytest.mark.skipif(not elkjs.available(), reason="no pinned elkjs worker (run `just elk-image`)")
@@ -312,7 +445,7 @@ def test_serve_draws_a_run_s_graph_for_the_person_who_started_it(tmp_path, monke
     assert run_command(program, ["serve", "--store", url]) == 0
     here = "http://127.0.0.1:8000"
     with TestClient(served[0], base_url=here) as client:
-        client.post("/signin", data={"name": "ops"}, headers={"origin": here})
+        client.post("/login", data={"name": "ops"}, headers={"origin": here})
         (run, *_) = operating.runs(url)
         shown = client.get("/view/run/graph", params={"task": str(run.task_id)})
     assert (shown.status_code, "<svg" in shown.text) == (200, True)

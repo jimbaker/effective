@@ -723,8 +723,12 @@ OPERATOR, APPROVER, AUDITOR, MANAGER = "operator", "approver", "auditor", "manag
 """The roles a deployment starts with: who works runs, who decides approvals, who reads the
 record, and who governs, each granted the verbs whose declarations name it."""
 
+ADMIN = "admin"
+"""The role a deployment starts with that holds every verb, whichever roles its declaration
+names."""
+
 READERS = (OPERATOR, APPROVER, AUDITOR, MANAGER)
-"""Every role: those that read runs, as `run list` does."""
+"""The roles a declaration names to grant its verb to all of them, as `run list` does."""
 
 OVERSEERS = (AUDITOR, MANAGER)
 """The roles that read a store's whole record: its ledger, policies, and budget."""
@@ -885,7 +889,9 @@ def runs_started(
             assert_never(unreachable)
     try:
         return operating.start_runs(chosen.store, register, wanted, queue=chosen.queue)
-    except (NotRegistered, ReservedParams) as refused:
+    except NotRegistered as unknown:
+        return unknown.told_to(surface)
+    except ReservedParams as refused:
         return Refusal(t"{refused}")
     except PartlyStarted as partly:
         return Records(partly.started, refused=Refusal(t"{partly}", code=1))
@@ -1197,13 +1203,12 @@ def workflows_listed(chosen: Options, register: Registration) -> tuple[WorkflowR
     roles=(OPERATOR, *OVERSEERS),
 )
 def workflow_shown(
-    chosen: WorkflowShown, register: Registration
+    chosen: WorkflowShown, surface: Surface, register: Registration
 ) -> list[WorkflowRecord] | Refusal:
     """Show one workflow."""
     registered = operating.workflows(register)
     if not (found := [one for one in registered if one.name == chosen.name]):
-        unknown = NotRegistered(chosen.name, [one.name for one in registered])
-        return Refusal(t"{unknown}")
+        return NotRegistered(chosen.name, [one.name for one in registered]).told_to(surface)
     return found
 
 
@@ -1247,11 +1252,11 @@ NOUNS: tuple[Noun, ...] = (
 def default_roles(nouns: Sequence[Noun] = ()) -> dict[str, tuple[str, ...]]:
     """The roles a deployment starts with, each the verbs whose declarations grant it to the role,
     effective's and those of a system's `nouns`, in the order the nouns declare them: effective's
-    roles first, then any other a declaration names, in the order named."""
-    granted: dict[str, list[str]] = {role: [] for role in READERS}
+    roles first, then any other a declaration names, in the order named. `ADMIN` holds them all."""
+    granted: dict[str, list[str]] = {role: [] for role in (*READERS, ADMIN)}
     for noun in (*NOUNS, *nouns):
         for name, roles in noun.roles.items():
-            for role in roles:
+            for role in dict.fromkeys((*roles, ADMIN)):
                 granted.setdefault(role, []).append(name)
     return {role: tuple(names) for role, names in granted.items()}
 

@@ -369,6 +369,25 @@ def _partly(store, register, wanted, *, queue):
     raise operating.PartlyStarted([run.task_id for run in first], first, RuntimeError("down"))
 
 
+@pytest.mark.adversarial
+@pytest.mark.parametrize("asked", ["workflow show", "run start"])
+@pytest.mark.parametrize("listed", [True, False], ids=["granted the list", "not granted it"])
+def test_an_unregistered_name_is_refused_with_the_registered_ones_to_a_person_granted_them(
+    store, asked, listed
+):
+    _, url, queue = store
+    grants = {"clerk": [asked, *(["workflow list"] if listed else [])]}
+    client = TestClient(
+        api(url, queue=queue, register=register_office, authenticate=signed_in, grants=grants),
+        headers={**SIGNED_IN, "x-roles": "clerk"},
+    )
+    (send, named) = (client.get, "name") if asked == "workflow show" else (client.post, "workflow")
+    refused = send("/" + asked.replace(" ", "/"), params={named: "audit"})
+    assert refused.status_code == 409
+    assert "'audit'" in refused.json()["refused"]
+    assert ("write-off" in refused.json()["refused"]) == listed
+
+
 def test_an_act_the_verb_refuses_starts_no_worker(store):
     engine, url, queue = store
     spawn_office(engine)

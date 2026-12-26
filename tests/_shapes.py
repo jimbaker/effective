@@ -28,8 +28,9 @@ ending, since the rows that predict dependence expect runs that differ.
 
 import json
 import sys
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -200,7 +201,11 @@ def sweep(
 
 
 def sweep_pairs(
-    backend, shape: Shape, spelling: str, position: FaultPosition = FaultPosition.AFTER_THUNK
+    backend,
+    shape: Shape,
+    spelling: str,
+    position: FaultPosition = FaultPosition.AFTER_THUNK,
+    choose: Callable[[Iterable[tuple[str, str]]], Iterable[tuple[str, str]]] = iter,
 ) -> int:
     """`sweep` with a crash in each of two attempts: at one checkpoint, then at another the next
     attempt executes again. Returns how many pairs of checkpoints were crashed so.
@@ -209,18 +214,18 @@ def sweep_pairs(
     in the other, so a listing out of commit order loses no pair. A pair crashed in neither order
     has its checkpoints in two branches of one gather or race, which one attempt commits past a
     crash in either; any other pair is a failure. A checkpoint is not paired with itself. The
-    pairs grow as the square of a run's checkpoints, so a row opts in."""
+    pairs grow as the square of a run's checkpoints, so a row opts in, and one with many can
+    `choose` among them."""
     base, answer, names = _base(backend, shape, spelling)
     crashed_twice = 0
-    for i, first in enumerate(names):
-        for second in names[i + 1 :]:
-            if any(
-                _crashes_twice(backend, shape, spelling, base, answer, position, a, b)
-                for a, b in ((first, second), (second, first))
-            ):
-                crashed_twice += 1
-            else:
-                assert _apart(first, second), f"{first!r} and {second!r} never crashed twice"
+    for first, second in choose(combinations(names, 2)):
+        if any(
+            _crashes_twice(backend, shape, spelling, base, answer, position, a, b)
+            for a, b in ((first, second), (second, first))
+        ):
+            crashed_twice += 1
+        else:
+            assert apart(first, second), f"{first!r} and {second!r} never crashed twice"
     return crashed_twice
 
 
@@ -253,7 +258,7 @@ def _crashes_twice(
     return fault.fired == 2
 
 
-def _apart(one: str, other: str) -> bool:
+def apart(one: str, other: str) -> bool:
     """Do two checkpoints run in different branches of one gather or race?"""
     for mine, theirs in zip(branch_frames(one), branch_frames(other), strict=False):
         if mine != theirs:

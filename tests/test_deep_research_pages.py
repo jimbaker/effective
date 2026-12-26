@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 import pytest
+from _html import elements
 from fastapi.testclient import TestClient
 from pydantic import field_validator
 from tdom import html
@@ -25,12 +26,14 @@ from effective.command import Report
 from effective.handlers.durable import DurableHandler
 from effective.interpreters.web import Fetched, Page, Unreached
 from effective.keys import Key
+from effective.markdown import plain
 from effective.nouns import Noun
 from effective.operating import QueueOptions
 from effective.operating_api import SignedIn, System, Worker, api
 from effective.runs import RunState, RunStatus
 from examples.deep_research import __main__ as command
 from examples.deep_research import answers, deployment, kestrel, pages, runner
+from examples.deep_research.runner import Run
 from examples.deep_research.settings import Research
 
 __all__ = ["in_kestrel", "no_keys"]
@@ -69,7 +72,8 @@ def review(client: TestClient, *subjects: str, facts: str = FACTS, **typed: str)
 
 def posted(client: TestClient, shown: str) -> Any:
     """The answer to pressing the button of the page's one form that posts."""
-    (form,) = re.findall(r'<form method="post".*?</form>', shown, flags=re.S)
+    main = shown[shown.index("<main") :]
+    (form,) = re.findall(r'<form method="post".*?</form>', main, flags=re.S)
     (action,) = re.findall(r'action="([^"]+)"', form)
     fields: dict[str, list[str]] = {}
     for name, value in re.findall(r'name="([^"]+)"\s+value="([^"]*)"', form):
@@ -120,10 +124,11 @@ def test_the_operating_pages_say_what_each_run_researches_and_open_its_steps(res
     answered(researcher, KESTREL)
     (started,) = operating.runs(store)
     workflows = researcher.get("/view/workflow/list").text
-    (runs,) = re.findall(r'href="(/view/run/list[^"]*)"', workflows)
+    (workflow,) = re.findall(r'href="(/view/workflow/show[^"]*)"', workflows)
+    (runs,) = re.findall(r'href="(/view/run/list\?[^"]*)"', researcher.get(workflow).text)
     listed = researcher.get(runs).text
     assert f"{KESTREL}: launch, operator" in text(listed)
-    (graph,) = re.findall(r'href="(/view/run/graph[^"]*)"', listed)
+    (graph,) = set(re.findall(r'href="(/view/run/graph[^"]*)"', listed))
     assert str(started.task_id) in graph
     assert "step 1: act" in text(researcher.get(graph).text)
 
@@ -182,7 +187,7 @@ def test_a_question_under_way_asks_for_its_page_again_and_can_be_stopped(researc
     operating.start_runs(store, production, [deployed.requested(wanted)])
     at = f"/questions/{answers.question_id(KESTREL, wanted.cells)}"
     shown = researcher.get(at).text
-    assert re.search(rf'hx-get="{at}" hx-trigger="every \d+s"', shown)
+    assert re.search(rf'data-refresh hx-get="{at}" hx-trigger="every \d+s"', shown)
     assert "waiting for its turn" in text(shown)
     assert 'hx-get="/"' in researcher.get("/").text
     assert posted(researcher, shown).headers["location"] == at
@@ -225,7 +230,7 @@ def test_a_question_that_cannot_be_asked_says_what_to_change_and_offers_no_start
 ):
     shown = researcher.get("/ask", params=typed).raise_for_status().text
     assert said in text(shown)
-    assert 'method="post"' not in shown
+    assert 'method="post"' not in shown[shown.index("<main") :]
 
 
 def test_facts_in_ordinary_words_are_named_by_themselves_and_read_back_as_typed():
@@ -533,18 +538,72 @@ def test_the_ask_page_requests_the_runs_the_comparison_s_script_does(monkeypatch
     assert [r.params for r in on_the_page] == [r.params for r in by_cli]
 
 
-def test_a_page_offers_only_what_the_server_grants(store):
-    """The pages offer an act by the grants the server was given, whatever the deployment's
-    roles say: an operator granted only reading is offered no question to ask."""
+def reading_as(store: str, verbs: tuple[str, ...]) -> TestClient:
+    """The server over `store`, to one signed in with a role granted `verbs` alone."""
     app = api(
         store,
         register=command.production,
         authenticate=lambda _request: SignedIn("reader", frozenset({"operator"})),
-        grants={"operator": ("run list", "run show")},
+        grants={"operator": verbs},
         system=command.DEEP_RESEARCH,
     )
-    shown = TestClient(app).get("/").raise_for_status().text
-    assert "Ask a question" not in shown
+    return TestClient(app)
+
+
+def test_a_page_offers_only_what_the_server_grants(researcher, store):
+    """The pages offer an act, a comparison, and a search's rounds by the grants the server was
+    given, whatever the deployment's roles say."""
+    answered(researcher, KESTREL, MERLIN)
+    compared, kept = pages.COMPARES[-1], (*pages.READS, "run start")
+    offers = ("Ask a question", "/compare/", "Searched for")
+    grants = [kept, pages.ASKS, (*pages.READS, compared), (*pages.READS, "run history")]
+    shown = []
+    for verbs in grants:
+        reader = reading_as(store, verbs)
+        at = reader.get("/question/list").json()["records"][0]["question"]
+        landed = [reader.get("/"), reader.get(f"/questions/{at}")]
+        assert [page.url.path for page in landed] == ["/", f"/questions/{at}"]
+        said = "".join(page.text for page in landed)
+        shown.append([offer for offer in offers if offer in said])
+    assert shown == [[], [offers[0]], [offers[1]], [offers[2]]]
+
+
+def test_a_question_is_refused_a_reader_not_granted_the_question_verbs(researcher, store):
+    answered(researcher, KESTREL)
+    (listed,) = researcher.get("/question/list").json()["records"]
+    at = f"/questions/{listed['question']}"
+    assert reading_as(store, ("run list", "run show")).get(at).status_code == 403
+    assert reading_as(store, pages.READS).get(at).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("stopped", "refused", "ended"),
+    [
+        ("settled", None, "settled"),
+        ("budget", "budget", "budget"),
+        ("budget", "9 of 8 tokens spent (/srv/spend)", "service limit"),
+    ],
+)
+def test_what_ended_a_search_names_no_place_the_server_keeps_its_spending(stopped, refused, ended):
+    run = RunStatus(uuid4(), runner.WORKFLOW, RunState.COMPLETED, "completed")
+    report = {"stopped": stopped, "refused": refused}
+    assert answers.Asked(run, Run.model_construct(), report).ended == ended
+
+
+def test_the_question_verbs_answer_what_a_question_s_page_tells(researcher):
+    said = text(answered(researcher, KESTREL))
+    (listed,) = researcher.get("/question/list").json()["records"]
+    facts = researcher.get("/question/show", params={"question": listed["question"]})
+    stated = [one for fact in facts.json()["records"] for one in fact["stated"]]
+    assert {one["quote"] for one in stated} == quotes(researcher, listed["question"])
+    assert (listed["found"], listed["stopped"]) == (2, "settled")
+    assert plain(t"${listed['cost']:.2f} spent of ${listed['allowed']:.2f}") in said
+
+
+def quotes(client: TestClient, question: str) -> set[str]:
+    shown = client.get(f"/questions/{question}").text
+    facts = shown[shown.index("What it found") : shown.index("How it looked")]
+    return {unescape(one) for one in re.findall(r"<q>(.*?)</q>", facts, flags=re.S)}
 
 
 @pytest.mark.parametrize("path", ["/question/compare", "/view/question/compare"])
@@ -595,6 +654,18 @@ def test_a_validator_s_own_reason_is_not_served(path):
     assert refused.status_code == 422
     assert "hunter2secret" not in refused.text
     assert "store" in refused.text
+
+
+def test_a_question_s_form_offers_each_subject_and_fact_it_was_asked_with_and_one_more(researcher):
+    asked = {"subjects": ["Kestrel"], "fact": ["a=A", "b=B"]}
+    page = researcher.get("/view/question/request", params=asked).text
+    offered = [
+        (one.attrs["name"], one.attrs["value"])
+        for one in elements(page, "input")
+        if one.attrs["type"] == "text"
+    ]
+    assert [value for name, value in offered if name == "subjects"] == ["Kestrel", ""]
+    assert [value for name, value in offered if name == "fact"] == ["a=A", "b=B", ""]
 
 
 @pytest.mark.parametrize("path", ["/question/request", "/view/question/request"])

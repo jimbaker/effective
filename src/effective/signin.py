@@ -20,12 +20,12 @@ operating:
     signin: {kind: directory, at: /run/secrets}
 ```
 
-| kind    | who a person is                                       | where it serves       |
-|---------|-------------------------------------------------------|-----------------------|
-| `local` | anyone who reaches the server, choosing one of the    | this machine only     |
-|         | people the deployment names (`serving.LocalSignIn`)   |                       |
-| `oidc`  | whom an OpenID Connect issuer signs in, by a claim    | any address, at its   |
-|         | mapped onto the deployment's people or roles          | `origin`              |
+| kind    | who a person is                                     | where it serves     |
+|---------|-----------------------------------------------------|---------------------|
+| `local` | anyone who reaches the server, choosing one of the  | this machine only   |
+|         | people the deployment names (`serving.LocalSignIn`) |                     |
+| `oidc`  | whom an OpenID Connect issuer signs in, by a claim  | any address, at its |
+|         | mapped onto the deployment's people or roles        | `origin`            |
 
 **The OIDC sign-in.** The server reads the issuer's discovery document, then its keys, through
 one HTTP client. A token is the issuer's for this deployment when a key the issuer publishes for
@@ -44,13 +44,18 @@ keep naming people; with `roles_by: claim`, they hold the roles of the token's `
 the deployment defines, which the issuer must keep out of what a user can edit. A token that fails
 any of these is refused (`NotSignedIn`), which the API answers 401.
 
-A browser signs in through the authorization-code flow with PKCE: `/signin` keeps the state and
+A browser logs in through the authorization-code flow with PKCE: `/login` keeps the state and
 verifier in a short-lived signed cookie and sends the browser to the issuer; `/signin/callback`
 checks the state, redeems the code with the verifier and the client's credential (its secret, a
 host's own such as a federated assertion, or none), checks the ID token, which must be issued to
-this client, and sets a session cookie for `SESSION_SECONDS`. A program sends an access token as a
-bearer: one whose `scp` or `scope` claim carries `scope`, or, where `app_tokens` admits them, an
-application token (`idtyp: app`, as Entra marks one).
+this client, and sets a session cookie for `SESSION_SECONDS`. `/login` also gives the browser a
+visit, a random value in a cookie of its own, and the session is signed with the visit its login
+began in. A session is valid while its visit matches the one in the browser's visit cookie. Logging
+out deletes that cookie, so a callback the logout overtook sets a session no request can use.
+`/login` leads a browser that holds such a session to the logout page, where its person chooses
+whether to log in: the issuer may still know them, and would log them in again unasked. A program
+sends an access token as a bearer: one whose `scp` or `scope` claim carries `scope`, or, where
+`app_tokens` admits them, an application token (`idtyp: app`, as Entra marks one).
 
 A request is answered only at `origin`, which is https unless it is this machine: its Host must be
 the origin's, and its scheme the origin's, where a proxy whose address or network
@@ -76,6 +81,7 @@ import hashlib
 import hmac
 import math
 import posixpath
+import re
 import secrets
 import threading
 import time
@@ -86,26 +92,37 @@ from typing import Annotated, Any, Literal, assert_never
 import httpx
 import jwt
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from effective import config as cfg
 from effective.config.secrets import Credentials, SecretRef
 from effective.operating_api import NotSignedIn, SignedIn
-from effective.operating_pages import rooted
+from effective.operating_pages import Shell, logout_page, rooted
+from effective.theme import EFFECTIVE, Theme
 
 SESSION = "effective-session"
 """The cookie a signed-in browser carries."""
 
 SIGNING_IN = "effective-signin"
-"""The cookie that carries a sign-in's state and verifier from `/signin` to its callback."""
+"""The cookie that carries a login's state, its verifier, and the page the person asked for, from
+`/login` to the callback."""
 
-HOST_COOKIES = {SESSION: "__Host-effective-session", SIGNING_IN: "__Host-effective-signin"}
+VISIT = "effective-visit"
+"""The cookie that names a browser's visit, from its first `/login` to its logout."""
+
+HOST_COOKIES = {
+    SESSION: "__Host-effective-session",
+    SIGNING_IN: "__Host-effective-signin",
+    VISIT: "__Host-effective-visit",
+}
 """Each cookie's name at an https origin: the `__Host-` prefix makes a browser refuse it from
 any other host, a sibling domain's included, and keep it to the whole origin."""
 
 SESSION_SECONDS = 8 * 60 * 60
 SIGNING_IN_SECONDS = 10 * 60
+VISIT_SECONDS = SIGNING_IN_SECONDS + SESSION_SECONDS
+"""How long a visit lasts after a `/login`: as long as the latest session that login can start."""
 KEYS_SECONDS = 5 * 60
 """How long the issuer's keys are trusted before they are read again."""
 REFRESH_SECONDS = 60
@@ -217,6 +234,19 @@ class Signer:
         return hmac.new(self._key, body.encode(), hashlib.sha256).hexdigest()
 
 
+MOST_HELD = 3800
+"""The most characters of a login's cookie, which with its name and attributes stays within the
+4096 bytes a browser keeps. A login from an address that would pass it lands at home."""
+
+
+def led_to(request: Request) -> str | None:
+    """The page of this server that a login's `to` names, or `None` for any other value. Such a
+    path starts with one slash, and is of printable ASCII, with no space and no backslash."""
+    to = request.query_params.get("to", "")
+    here = to.startswith("/") and not to.startswith("//")
+    return to if here and re.fullmatch(r"[!-\[\]-~]+", to) else None
+
+
 class _Discovered(BaseModel):
     """The parts of an issuer's discovery document a sign-in uses."""
 
@@ -230,7 +260,7 @@ class _Discovered(BaseModel):
 class OidcSignIn:
     """The operating API's `authenticate` for a deployment signed in by an OpenID Connect issuer,
     and the routes a browser signs in by. `people` are the deployment's people, each with their
-    roles; `roles` every role the deployment defines."""
+    roles; `roles` every role the deployment defines; and `theme` the look of its page."""
 
     def __init__(
         self,
@@ -241,14 +271,16 @@ class OidcSignIn:
         *,
         credential: Credential | None = None,
         http: httpx.Client | None = None,
+        theme: Theme = EFFECTIVE,
     ) -> None:
-        self.config, self.people, self.roles = config, people, roles
+        self.config, self.people, self.roles, self.theme = config, people, roles, theme
         self.origin = httpx.URL(config.origin)
         if self.origin.scheme != "https" and not _loopback(self.origin.host):
             raise InsecureOrigin(config.origin)
         secure = self.origin.scheme == "https"
         self.session_cookie = HOST_COOKIES[SESSION] if secure else SESSION
         self.signing_in_cookie = HOST_COOKIES[SIGNING_IN] if secure else SIGNING_IN
+        self.visit_cookie = HOST_COOKIES[VISIT] if secure else VISIT
         self.http = http or httpx.Client(timeout=10)
         self.credential = credential or self._client_secret(credentials)
         key = credentials(config.session).reveal().encode()
@@ -273,14 +305,30 @@ class OidcSignIn:
         scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() == "bearer" and bearer:
             return self.from_access_token(bearer)
-        cookie = request.cookies.get(self.session_cookie)
-        if cookie is None or not self._from_origin(request):
+        if not self._from_origin(request):
             raise NotSignedIn()
-        match self._sessions.read(cookie):
-            case {"name": str(name), "roles": list(roles)}:
+        match self._session(request):
+            case {"name": str(name), "roles": list(roles), "visit": str(visit)} if (
+                visit == self._visit(request)
+            ):
                 return self._admitted(name, frozenset(roles))
             case _:
                 raise NotSignedIn()
+
+    def _session(self, request: Any) -> Mapping[str, str | list[str]] | None:
+        """The fields of the session a request carries, if its signature and its age are valid,
+        whichever visit it was signed for."""
+        return self._sessions.read(request.cookies.get(self.session_cookie, ""))
+
+    def _visit(self, request: Any) -> str | None:
+        """The visit a request carries, if it has the form `/login` gives one."""
+        visit = request.cookies.get(self.visit_cookie, "")
+        return visit if re.fullmatch(r"[\w-]{43}", visit, re.ASCII) else None
+
+    def _overtaken(self, request: Any) -> bool:
+        """Whether a request carries a session of a visit its browser has logged out of."""
+        held = self._session(request)
+        return held is not None and "visit" in held and held["visit"] != self._visit(request)
 
     def from_id_token(self, token: str) -> SignedIn:
         """The person an ID token from a browser's sign-in names, when it was issued to this
@@ -450,16 +498,25 @@ class OidcSignIn:
         return self._origin_text() + rooted(request.scope.get("root_path", ""), "signin/callback")
 
     def router(self) -> APIRouter:
-        """`/signin`, `/signin/callback`, and `/signout`."""
+        """`/login`, which sends a browser to the issuer; `/signin/callback`, where the issuer
+        sends it back to start a session; and `/logout`, whose page (`logout_page`) posts to it to
+        end one."""
         routes = APIRouter()
-        routes.add_api_route("/signin", self._sign_in, methods=["GET"])
+        routes.add_api_route("/login", self._sign_in, methods=["GET"])
         routes.add_api_route("/signin/callback", self._called_back, methods=["GET"])
-        routes.add_api_route("/signout", self._sign_out, methods=["POST"])
+        routes.add_api_route("/logout", self._signed_out, methods=["GET"])
+        routes.add_api_route("/logout", self._sign_out, methods=["POST"])
         return routes
 
     def _sign_in(self, request: Request) -> Response:
         if not self._at_origin(request):
             return Response(status_code=421)
+        if self._overtaken(request):
+            root = request.scope.get("root_path", "")
+            logged_out = RedirectResponse(rooted(root, "logout"), 303)
+            self._forget(logged_out, self.session_cookie)
+            return logged_out
+        visit = self._visit(request) or secrets.token_urlsafe(32)
         state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
         asked = httpx.URL(self.discovered().authorization_endpoint).copy_merge_params(
@@ -474,8 +531,13 @@ class OidcSignIn:
             }
         )
         sent = RedirectResponse(str(asked), status_code=307)
-        held = self._signing_in.signed({"state": state, "verifier": verifier}, SIGNING_IN_SECONDS)
+        asking = {"state": state, "verifier": verifier, "visit": visit}
+        to = led_to(request) or ""
+        held = self._signing_in.signed(asking | {"to": to}, SIGNING_IN_SECONDS)
+        if len(held) > MOST_HELD:
+            held = self._signing_in.signed(asking | {"to": ""}, SIGNING_IN_SECONDS)
         self._cookie(sent, self.signing_in_cookie, held, SIGNING_IN_SECONDS)
+        self._cookie(sent, self.visit_cookie, visit, VISIT_SECONDS)
         return sent
 
     def _called_back(self, request: Request) -> Response:
@@ -483,7 +545,12 @@ class OidcSignIn:
         if not self._at_origin(request):
             return Response(status_code=421)
         match self._signing_in.read(request.cookies.get(self.signing_in_cookie, "")):
-            case {"state": str(state), "verifier": str(verifier)}:
+            case {
+                "state": str(state),
+                "verifier": str(verifier),
+                "to": str(to),
+                "visit": str(visit),
+            }:
                 pass
             case _:
                 return _refused(root)
@@ -510,21 +577,33 @@ class OidcSignIn:
             refused = _refused(root)
             self._forget(refused, self.session_cookie)
             return refused
-        signed_in = RedirectResponse(rooted(root), status_code=303)
+        signed_in = RedirectResponse(to or rooted(root), status_code=303)
         session = self._sessions.signed(
-            {"name": person.name, "roles": sorted(person.roles)}, SESSION_SECONDS
+            {"name": person.name, "roles": sorted(person.roles), "visit": visit}, SESSION_SECONDS
         )
         self._cookie(signed_in, self.session_cookie, session, SESSION_SECONDS)
         self._forget(signed_in, self.signing_in_cookie)
         return signed_in
 
+    def _signed_out(self, request: Request) -> Response:
+        if not self._at_origin(request):
+            return Response(status_code=421)
+        root = request.scope.get("root_path", "")
+        try:
+            shell = Shell(root, self.theme, who=self(request).name, logout="logout")
+        except NotSignedIn:
+            shell = Shell(root, self.theme)
+        return HTMLResponse(logout_page(shell, rooted(root, "login")))
+
     def _sign_out(self, request: Request) -> Response:
         if not self._at_origin(request):
             return Response(status_code=421)
         if request.headers.get("origin") != self._origin_text():
-            return JSONResponse({"refused": "sign out from the server's own pages"}, 403)
-        signed_out = RedirectResponse(rooted(request.scope.get("root_path", "")), 303)
+            return JSONResponse({"refused": "log out from the server's own pages"}, 403)
+        signed_out = RedirectResponse(rooted(request.scope.get("root_path", ""), "logout"), 303)
         self._forget(signed_out, self.session_cookie)
+        self._forget(signed_out, self.signing_in_cookie)  # a login not yet called back
+        self._forget(signed_out, self.visit_cookie)  # and one whose callback is being answered
         return signed_out
 
     def _cookie(self, response: Response, name: str, value: str, seconds: int) -> None:
@@ -554,9 +633,9 @@ def _error(response: httpx.Response) -> str | None:
 
 
 def _refused(root: str) -> Response:
-    """A failed sign-in, which the browser starts again at `/signin`."""
+    """The answer to a login that failed, with the address where a browser starts another."""
     return JSONResponse(
-        {"refused": str(NotSignedIn()), "start": rooted(root, "signin")}, status_code=401
+        {"refused": str(NotSignedIn()), "start": rooted(root, "login")}, status_code=401
     )
 
 

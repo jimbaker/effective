@@ -1,5 +1,5 @@
 """The SLA settlement's phases: a run of `resolve` that credits a missed service level, read as
-the eight stages a person names, from opening the case to replacing the collector and ending the
+the phases a person names, from opening the case to replacing the collector and ending the
 settlement.
 
 A phase opens at the first op whose key starts with its opener, and the phases open in order: an

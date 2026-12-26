@@ -145,6 +145,9 @@ _STATES: dict[RunState, State] = {
     RunState.CANCELLED: "cancelled",
 }
 
+UNFINISHED: frozenset[State] = frozenset(said for state, said in _STATES.items() if state.live)
+"""The states of a run with more to come."""
+
 
 type Axis = Literal["dollars", "depth", "generations", "rounds"]
 """A budget's axis: the measured dollars, or a structural ceiling."""
@@ -268,10 +271,11 @@ type GraphView = Literal["unrolled", "cycles", "projected"]
 declare), or folded by the tape's own coordinates (`projected`)."""
 
 type View = Callable[[RunGraph], RunGraph]
-"""A system's view of a run's graph: a function of the run's unrolled graph, such as the stages a
+"""A system's view of a run's graph: a function of the run's unrolled graph, such as the phases a
 person names, built from `restrict` and `regroup`. A system names its views when it mounts the
 operating verbs (`System(views=)`), and `run graph --view NAME` draws a
-run in one."""
+run in one. A view names a node for what it holds, such as a phase, so that a step the run records
+later joins a node or opens one: a link to a phase names it (`effective.graph.selection`)."""
 
 
 def _unrolled(graph: RunGraph) -> RunGraph:
@@ -286,7 +290,7 @@ VIEWS: Mapping[GraphView, View] = MappingProxyType(
 
 class OutsideView(ValueError):
     """A run a system's view cannot describe, such as a run of another workflow than the one its
-    stages name. The view raises it with the reason, and `run graph` refuses the run with that
+    phases name. The view raises it with the reason, and `run graph` refuses the run with that
     reason in place of drawing it wrongly."""
 
     def __init__(self, why: str) -> None:
@@ -515,29 +519,34 @@ def run_graph(
     """The graph of the runs `task_ids` names, all of one workflow, as a graph record and its
     node and edge records:
     each run's recorded ops and the await it is parked on, in `view`, measured by its own spans,
-    and then, for several runs, one graph whose nodes and edges sum theirs by key. The diagnostics
-    of joining each run with the spans `spans` reads by its task id follow: a file its workers
-    wrote, or a deployment's telemetry. Without `spans` no span is read and every node is
+    and then, for several runs, one graph whose nodes and edges sum theirs by key. The store is
+    read once, so every run is drawn from one snapshot of its rows, less a wait whose deadline
+    passes while they are read. The diagnostics of joining each
+    run with the spans `spans` reads by its task id follow: a file its workers wrote, or a
+    deployment's telemetry. Without `spans` no span is read and every node is
     unmeasured.
 
     Raises `RunsNotHeld` for a task id the store holds no run for, and `MixedWorkflows` for runs
     of more than one workflow."""
     task_ids = tuple(task_ids)
-    held = {found.task_id: found for found in runs(store, queue=queue)}  # one read for them all
-    if missing := tuple(task_id for task_id in task_ids if task_id not in held):
-        raise RunsNotHeld(missing)
-    if len(workflows := {held[task_id].workflow for task_id in task_ids}) > 1:
-        raise MixedWorkflows(tuple(sorted(workflows)))
+    with runread.opened(store, queue=queue) as reads:
+        held = {status.task_id: status.task_name for status in reads.runs(task_ids)}
+        if missing := tuple(task_id for task_id in task_ids if task_id not in held):
+            raise RunsNotHeld(missing)
+        if len(workflows := set(held.values())) > 1:
+            raise MixedWorkflows(tuple(sorted(workflows)))
+        stood = _stood_at(reads, task_ids)
     found = list[DiagnosticRecord]()
     drawing = view if callable(view) else VIEWS[view]
     drawn = [
-        (task_id, _drawn(store, task_id, queue, drawing, spans, found)) for task_id in task_ids
+        (task_id, drawing(_unrolled_of(task_id, *stood[task_id], spans, found)))
+        for task_id in task_ids
     ]
     members: dict[str, list[Member]] = {}
     for task_id, graph in drawn:
         for node in graph.nodes:
             members.setdefault(node.key, []).extend(
-                Member(task_id=task_id, key=key) for key in node.members or (node.key,)
+                Member(task_id=task_id, key=key) for key in node.steps
             )
     shown = {*members, *(member.key for held in members.values() for member in held)}  # drawn
     joined = (
@@ -610,7 +619,7 @@ def phase_counts(
             if node.state == PARKED:
                 waiting[node.key].append(task_id)
         if state == RunState.FAILED:
-            shown = {key: node.key for node in drawn.nodes for key in node.members or (node.key,)}
+            shown = {key: node.key for node in drawn.nodes for key in node.steps}
             last = next((shown[key] for key in reversed(tape) if key in shown), None)
             if last is not None:
                 failed[last].append(task_id)
@@ -664,20 +673,35 @@ def _unread(
     return DiagnosticRecord(task_ids=(task_id,), finding="unread", where=spans.where, why=why)
 
 
-def _drawn(
-    store: Location,
+type Stood = tuple[tuple[Key, ...], Key | None]
+"""A run at one moment: the keys of its tape, and the key of the await it is parked on."""
+
+
+def _stood_at(reads: runread.Reads, task_ids: Iterable[UUID]) -> dict[UUID, Stood]:
+    """Each run `task_ids` names, as `reads` holds it."""
+    asked = set(task_ids)
+    pending = {park.task_id: pending_key(park) for park in reads.parks() if park.task_id in asked}
+    return {
+        task_id: (
+            tuple(checkpoint.key for checkpoint in reads.tape(task_id)),
+            pending.get(task_id),
+        )
+        for task_id in asked
+    }
+
+
+def _unrolled_of(
     task_id: UUID,
-    queue: str,
-    view: View,
+    tape: Sequence[Key],
+    pending: Key | None,
     spans: SpanSource | None,
     found: list[DiagnosticRecord],
 ) -> RunGraph:
-    """One run's graph in `view`, measured by the spans `spans` reads of it; what the join leaves
-    apart is added to `found`. A source that cannot be read, or holds no span file, leaves the run
-    unmeasured and says so; one that read some of its places measures the run by them, and says
-    what it could not read."""
-    tape = runread.tape(store, task_id, queue=queue)
-    shown = {checkpoint.key.stored(): checkpoint.key.display() for checkpoint in tape}
+    """One run's unrolled graph, from its `tape` and the await `pending` names, measured by the
+    spans `spans` reads of it; what the join leaves apart is added to `found`. A source that cannot
+    be read, or holds no span file, leaves the run unmeasured and says so; one that read some of
+    its places measures the run by them, and says what it could not read."""
+    shown = {key.stored(): key.display() for key in tape}
     telemetry = None
     text = None
     if spans is not None:
@@ -710,10 +734,7 @@ def _drawn(
                 for key in measured
                 if key not in shown
             ]
-    unrolled, _parks = runread.graph(
-        store, task_id, queue=queue, checkpoints=tape, telemetry=telemetry
-    )
-    return view(unrolled)
+    return from_keys(str(task_id), [*shown.values()], pending=pending, telemetry=telemetry)
 
 
 class GroupMeasure(BaseModel):
@@ -806,30 +827,36 @@ def compare(
     no run for, `RunsWithoutConfig` for a run named with no config to group it by,
     `NoRunsOfConfig` for a config with no run, and `MixedWorkflows` for runs of more than one
     workflow."""
-    held = {found.task_id: found for found in runs(store, queue=queue)}
-    if task_ids is not None:
-        if missing := tuple(task_id for task_id in task_ids if task_id not in held):
-            raise RunsNotHeld(missing)
-        held = {task_id: held[task_id] for task_id in task_ids}  # a task id named twice is one
-        if not configs and (bare := tuple(i for i, one in held.items() if one.config is None)):
-            raise RunsWithoutConfig(bare)
-    named = tuple(dict.fromkeys(configs or (one.config for one in held.values() if one.config)))
-    if len(named) < 2:
-        raise TooFewGroups(named)
-    grouped = {config: [one for one in held.values() if one.config == config] for config in named}
-    if empty := tuple(config for config, group in grouped.items() if not group):
-        raise NoRunsOfConfig(empty)
-    if len(workflows := {one.workflow for each in grouped.values() for one in each}) > 1:
-        raise MixedWorkflows(tuple(sorted(workflows)))
-    (workflow,) = workflows
+    with runread.opened(store, queue=queue) as reads:
+        held = {status.task_id: _record(status, queue) for status in reads.runs()}
+        if task_ids is not None:
+            if missing := tuple(task_id for task_id in task_ids if task_id not in held):
+                raise RunsNotHeld(missing)
+            held = {task_id: held[task_id] for task_id in task_ids}  # a task id named twice is one
+            if not configs and (bare := tuple(i for i, one in held.items() if one.config is None)):
+                raise RunsWithoutConfig(bare)
+        named = tuple(
+            dict.fromkeys(configs or (one.config for one in held.values() if one.config))
+        )
+        if len(named) < 2:
+            raise TooFewGroups(named)
+        grouped = {
+            config: [one for one in held.values() if one.config == config] for config in named
+        }
+        if empty := tuple(config for config, group in grouped.items() if not group):
+            raise NoRunsOfConfig(empty)
+        if len(workflows := {one.workflow for each in grouped.values() for one in each}) > 1:
+            raise MixedWorkflows(tuple(sorted(workflows)))
+        (workflow,) = workflows
+        stood = _stood_at(reads, [one.task_id for each in grouped.values() for one in each])
     found = list[DiagnosticRecord]()
     nodes: dict[str, dict[str, list[Node]]] = {}
     for config, each in grouped.items():
         for one in each:
-            unrolled = _drawn(store, one.task_id, queue, _unrolled, spans, found)
+            unrolled = _unrolled_of(one.task_id, *stood[one.task_id], spans, found)
             measured = {node.key for node in unrolled.nodes if node.duration_ns is not None}
             for node in fold_cycles(unrolled, drop=(Index, Run)).nodes:
-                whole = all(key in measured for key in node.members or (node.key,))
+                whole = all(key in measured for key in node.steps)
                 counted = node if whole else replace(node, cost=None, duration_ns=None)
                 nodes.setdefault(node.key, {}).setdefault(config, []).append(counted)
     return [
@@ -1533,14 +1560,21 @@ def store_init(store: Location, *, queue: str = "default") -> StoreRecord:
 
 
 class NotRegistered(LookupError):
-    """A workflow the system does not register."""
+    """An unknown workflow name, and the names that are registered."""
 
     def __init__(self, workflow: str, registered: Sequence[str]) -> None:
         super().__init__(workflow, registered)
         self.workflow, self.registered = workflow, tuple(registered)
 
     def __str__(self) -> str:
-        return f"no workflow {self.workflow!r} is registered: one of {', '.join(self.registered)}"
+        unknown = f"no workflow {self.workflow!r} is registered"
+        return f"{unknown}: one of {', '.join(self.registered)}" if self.registered else unknown
+
+    def told_to(self, surface: Surface) -> Refusal:
+        """The refusal a person reads, which includes the registered names when the person may
+        list workflows."""
+        told = self if surface.granted("workflow list") else NotRegistered(self.workflow, ())
+        return Refusal(t"{told}")
 
 
 class ReservedParams(ValueError):
@@ -1969,20 +2003,28 @@ def records_in[R: BaseModel](model: type[R], lines: Iterable[str]) -> list[R] | 
 
 @dataclass(frozen=True)
 class Surface:
-    """What the surface offering a verb, a command line or a server, gives it: `stream` is the
-    text a verb reads its records from when its input is named `-`, standard input or a request's
-    body; `stopping` holds a stop for as long as a verb that runs until stopped runs, so the
-    surface that owns the process decides what stops it, and a verb never takes its signals;
-    `opened` reads a file a verb's input names, which only a surface on the user's own machine
-    offers; `spans` gives the source of a run's spans where the surface's deployment keeps them,
-    for a verb whose input names no span file, read only by a verb that measures a run; `views`
-    are the views `run graph` draws, by name."""
+    """What a command line or a server gives a verb it offers.
+
+    | member     | gives                                                                       |
+    |------------|-----------------------------------------------------------------------------|
+    | `stream`   | the text a verb reads its records from when its input is named `-`: standard |
+    |            | input, or a request's body                                                  |
+    | `stopping` | a stop, held for as long as a verb that runs until stopped runs: the surface |
+    |            | that owns the process decides what stops it, and no verb takes its signals  |
+    | `opened`   | a file a verb's input names, on the user's own machine only                 |
+    | `spans`    | the source of a run's spans where the deployment keeps them, for a verb that |
+    |            | measures a run and whose input names no span file                           |
+    | `views`    | the views `run graph` draws, by name                                        |
+    | `granted`  | whether the person asking may use a verb, so that a refusal tells them      |
+    |            | nothing only that verb shows; no one may, unless the surface says so        |
+    """
 
     stream: Callable[[], str]
     stopping: Callable[[], AbstractContextManager[Stop]] = _unstopped
     opened: Callable[[str], str] = _no_files
     spans: Callable[[], SpanSource | None] = lambda: None
     views: Mapping[str, View] = field(default_factory=lambda: all_views({}))
+    granted: Callable[[str], bool] = lambda _verb: False
 
     def records[R: BaseModel](self, model: type[R]) -> list[R] | Refusal:
         """The records of `model` in the stream, as `records_in` reads them. Lines are split at
@@ -2125,8 +2167,14 @@ def _on_signals() -> Iterator[Stop]:
             signal.signal(sig, handler)
 
 
-_COMMAND_LINE = Surface(lambda: sys.stdin.read(), _on_signals, lambda name: Path(name).read_text())
-"""The command line: a verb reads `-` from standard input, and a signal stops it."""
+_COMMAND_LINE = Surface(
+    lambda: sys.stdin.read(),
+    _on_signals,
+    lambda name: Path(name).read_text(),
+    granted=lambda _verb: True,
+)
+"""The command line: a verb reads `-` from standard input, a signal stops it, and the person may
+use every verb."""
 
 
 def entries(

@@ -6,6 +6,60 @@ agent reads the section it is upgrading across and adapts its code. Runs recorde
 release replay as they were written (the recorded format is additive), unless an entry says
 otherwise.
 
+## 2026-12-26, since `b332fb2`
+
+### Pages and login
+
+- **A browser logs in at `/login` and out at `/logout`**, in place of `/signin` and `/signout`. A
+  host that mounts the login routes of `effective.signin` passes `signin="login", logout="logout"`
+  to `effective.operating_api.api`. The redirect address registered with an identity provider is
+  still `/signin/callback`, and the setting is still `operating.signin`. An application serves its
+  own pages at addresses whose first segment is neither `login` nor `logout`.
+- **People who log in through an identity provider must log in once more after the upgrade.** A
+  session is now valid only in the visit its login began in, so a login that a logout overtakes
+  ends with it.
+- **A deployment's default roles include `admin`, which holds every verb**, a system's own among
+  them. Give it to a person as `roles: [admin]`. Before you upgrade, look for a role `admin` that
+  people already hold: one your system declares, or, under `roles_by: claim`, one that your identity
+  provider sends, which was ignored and now grants everything. Rename it, or list the verbs it may
+  use under `operating.roles.admin`.
+- **The view of `examples/operated_workflow.py` is now `phases`, in place of `stages`.** Ask for
+  `run graph TASK_ID --store STORE --view phases`, and change a saved link from `view=stages` to `view=phases`. A
+  system that copied the example keeps the name it gave its own view.
+- **The refusal of a workflow that is not registered names the registered ones only to a person
+  granted `workflow list`.** The command line still names them.
+- **Each example page asks for the verbs that answer what it tells.** The default roles hold them. To
+  let a role of your own open a page, grant it the verbs in that page's list, and no others:
+
+  | the page | the list of verbs |
+  |---|---|
+  | the firm's invoices, or one invoice | `HOME` in `examples.agentfirm.pages` |
+  | the firm's approvals, which can approve and reject | `DECIDES` in `examples.agentfirm.pages` |
+  | the questions, or one question | `READS` in `examples.deep_research.pages` |
+  | a comparison of answers | `COMPARES` in `examples.deep_research.pages` |
+  | the form that asks a question, and starts its run | `ASKS` in `examples.deep_research.pages` |
+
+  A question's page shows how the search has gone to a role granted `run history`, so
+  `deploy/local.yaml` gives a person who asks questions `auditor` as well as `operator`.
+- **A page of your own can update itself while something it shows is under way**: put
+  `effective.page_parts.read_again` near its top.
+- **`Theme("My application", compact=True)` sets the operating pages closer together and smaller**.
+- **A surface of your own says which verbs the person may use**: pass `granted=` to
+  `effective.operating.Surface`. Without it no verb is granted, and a refusal leaves out what only
+  another verb would show, such as the names of the workflows.
+- **The examples' records hold more.** `question list` gives what a question asks and may spend,
+  and what its answer found, cost, and stopped at. `question show` and `question compare` give what
+  each page `stated`, `invoice show` the reviewing model's reason, and `invoice contract` the
+  contract an invoice is billed under, and any other its later cases hold. A credit's request carries
+  the reviewing model's reason as `reviewed`; one from a run started under an earlier release may
+  lack it.
+
+### Runs
+
+- **A span sent without content keeps the marks of a reused answer**: `effective.reused`, and what the
+  answer cost when it was first asked, in `effective.reused.cost`, `effective.reused.prompt_tokens`, and
+  `effective.reused.completion_tokens`. Do not add these to what the run spent.
+
 ## 2026-12-21, since `1c8d496`
 
 ### Templates

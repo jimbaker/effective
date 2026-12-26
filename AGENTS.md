@@ -187,8 +187,10 @@ parameter instead of explaining it**.
 | recipe | does |
 |---|---|
 | `just install` | `uv sync` |
-| `just check` | the gate: preflight, lint (ruff, the `effective.lint` rules, the f-string and flatten gates, `ty`), `docs-check`, `wiki-lint`, `key-check`, the full suite |
-| `just test` | the full suite, seed-pinned, against the test Postgres; refuses to start without one |
+| `just check` | the gate: preflight, lint (ruff, the `effective.lint` rules, the f-string and flatten gates, `ty`), `docs-check`, `wiki-lint`, `key-check`, and `just test` |
+| `just check-full` | the same gate with `just test-full`: run it before a merge to a shared branch or a release |
+| `just test` | the test suite, seed-pinned, against the test Postgres; refuses to start without one. Its costliest sweeps sample their crashes on Postgres ([ADR-0023](docs/adr/0023-test-roles.md), §4b) |
+| `just test-full` | the test suite with every sweep whole, as CI runs it |
 | `just pytest FILES` | the given tests against the test Postgres, without coverage |
 | `just test-fast` | infra-free tests only, under `EFFECTIVE_SKIP_PG=1`, the override that skips Postgres |
 | `just fmt` | format and autofix |

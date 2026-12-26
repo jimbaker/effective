@@ -15,7 +15,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, nullcontext
 from enum import StrEnum
 from types import MappingProxyType
@@ -68,7 +68,7 @@ from effective.machine.outcomes import (
 from effective.machine.spec import Ctx, Evidence, Report, StateSpec
 from effective.machine.specs import build_specs, fuse
 from effective.machine.trampoline import run_machine, stop_record
-from effective.ops import Addressing, LedgerRow, Writer
+from effective.ops import Addressing, LedgerRow, Writer, step_name_text
 from effective.permission import Governance
 from effective.spawning import Refusal, run_child
 
@@ -1373,6 +1373,8 @@ class Fault:
         self.pending: Fault | None = None
         self.position = position
         self.count = 0
+        self.reached: list[str] = []
+        """The names `count` counts in a run with no crash, in order."""
         # A gather's branches trip the fault from threads of their own. Counting and deciding
         # are one step under this lock: apart, two threads can each count past `k` before either
         # compares, and the fault never fires.
@@ -1394,12 +1396,13 @@ class Fault:
                 self.pending, self.armed = None, True
 
 
-def at_every_op(unarmed: Fault) -> Iterator[tuple[int, Fault]]:
-    """Each op an unarmed run reached, as a fault armed to crash there at the same position.
+def at_every_op(unarmed: Fault, ks: Iterable[int] | None = None) -> Iterator[tuple[int, Fault]]:
+    """Each op an unarmed run reached, or those `ks` numbers, as a fault armed to crash there at
+    the same position.
 
     After the caller's run with the fault, it must have fired: a fault that never fires is a run
     that did not crash, which would pass every assertion a crash test makes."""
-    for k in range(1, unarmed.count + 1):
+    for k in range(1, unarmed.count + 1) if ks is None else ks:
         fault = Fault(k, position=unarmed.position)
         yield k, fault
         assert fault.armed is False, f"k={k}: the fault never fired"
@@ -1421,19 +1424,17 @@ class FaultCtx:
         fault.begin_attempt()
 
     def _trip(self, name: Key | str) -> None:
-        """`Key | str` because this instrument probes EVERY ctx-op touch, and the ctx surface
-        carries both types. `step` takes a `Key` (the checkpoint identity), while `await_event`
-        takes a `str` because `AwaitEvent.name` is one. The synthesized probes (`peek:`, `sleep`,
-        `repark:`) are instrument labels, not identities, and are strs by nature. Typing
-        `AwaitEvent.name` as a `Key` narrows this union."""
+        """`name` is the `Key` of a step or an event, or the label of a probe (`peek:`, `sleep`,
+        `repark:`), which is text."""
         f = self._f
         with f.lock:
             f.count += 1
-            if not f.armed:
-                return
             # A SUBSTRING probe is over the durable spelling — `in` on an opaque `Key` is not a
             # string test, so the identity is unwrapped once, here, rather than at four call sites.
-            text = name if isinstance(name, str) else name.stored()
+            text = step_name_text(name)
+            if not f.armed:
+                f.reached += [] if f.fired else [text]
+                return
             match f.on_name, f.named:
                 case str(part), _:
                     fire = part in text
@@ -1501,7 +1502,7 @@ class FaultCtx:
     def peek_event(self, name):
         # A gather branch's await surfaces as a non-suspending peek (V1); a crash
         # "before the branch's await" is a real death mode, so peeks trip too.
-        self._trip_before(f"peek:{name}")
+        self._trip_before(f"peek:{step_name_text(name)}")
         return self._ctx.peek_event(name)
 
     def sleep_until(self, when, *, name: Key | None = None):

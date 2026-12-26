@@ -56,9 +56,9 @@ def credit_policy(approvers: Mapping[str, Cents]) -> ApprovalPolicy:
     )
 
 
-EVIDENCE = ("decided", "cites", "dated", "plan")
-"""What a credit's row may carry beside the credit for its approver: the models' decision, and
-the date and digest of the plan that posts it."""
+EVIDENCE = ("decided", "cites", "reviewed", "dated", "plan")
+"""What a credit's row may carry beside the credit for its approver: the models' decision, the
+reason the reviewing model gave, and the date and digest of the plan that posts it."""
 
 
 def refund_policy(

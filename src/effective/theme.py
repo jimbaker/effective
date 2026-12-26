@@ -4,7 +4,8 @@
 |--------------------|--------------------------------------------------------|-------------------|
 | Oat (`PIN.txt`)    | how plain HTML elements look, through CSS variables    | `page_assets/oat` |
 | Effective          | neutral colors, the pages' shell, and the shared parts | `pages.css` there |
-| a system's `Theme` | its colors and type, its name and logo, and its footer | `System(theme=)`  |
+| a system's `Theme` | its colors and type, its name and logo, its footer,    | `System(theme=)`  |
+|                    | and whether its operating pages are `compact`          |                   |
 | a page's `style`   | what that page alone needs                             | `Page.style`      |
 
 Each row's CSS comes after the one above it. A theme's and a page's are in no cascade layer, so
@@ -54,12 +55,14 @@ use, and Effective's own."""
 class Theme:
     """A system's look: the `name` its header carries, the CSS that sets its colors and type
     (`style`), its `logo` as SVG, which is drawn in the header's text color, and the line
-    its pages end with (`footer`)."""
+    its pages end with (`footer`). `compact` sets the operating pages closer together and smaller,
+    over a wider window; the system's own pages stay as they are."""
 
     name: str
     style: str = ""
     logo: Markup | None = None
     footer: str = ""
+    compact: bool = False
 
 
 EFFECTIVE = Theme("Effective")
@@ -74,6 +77,12 @@ SCRIPTS = ("htmx/htmx.min.js", "pages.js")
 def stylesheets() -> tuple[str, ...]:
     """The CSS of `SHEETS`, in order."""
     return tuple(map(_read, SHEETS))
+
+
+@cache
+def compact() -> str:
+    """The CSS a `compact` theme's operating pages carry after `stylesheets`."""
+    return _read("compact.css")
 
 
 @cache
@@ -93,4 +102,4 @@ def _read(name: str) -> str:
     return ASSETS.joinpath(name).read_text(encoding="utf-8")
 
 
-__all__ = ["EFFECTIVE", "Theme", "script", "script_version", "stylesheets"]
+__all__ = ["EFFECTIVE", "Theme", "compact", "script", "script_version", "stylesheets"]

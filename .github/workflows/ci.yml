@@ -102,7 +102,7 @@ jobs:
       - name: the whole suite against the pinned Postgres
         env:
           DATABASE_URL: postgresql://effective:effective@localhost:5432/effective
-        run: just test
+        run: just test-full
 
   # The core on free-threaded CPython: installed whole with the GIL off, an import census of every
   # module, and the race suites against the pinned Postgres. psycopg's pure build reads the

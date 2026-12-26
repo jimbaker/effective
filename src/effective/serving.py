@@ -2,7 +2,7 @@
 deployment names, for running and trying a system on one machine.
 
     firm serve --store firm.db
-    # open http://127.0.0.1:8000/signin, and choose who to be
+    # open http://127.0.0.1:8000, and choose who to be
 
 `serving(register, operators)` is the `serve` command a system mounts beside its operating
 commands. It serves the operating API and its pages (`effective.operating_api.api`) over the
@@ -37,12 +37,13 @@ approvers name the same people. `ROLES` gives the roles every deployment starts 
 names. So `serve` listens only on a loopback address, and refuses any other; a request reaches a
 session only when it names the address `serve` listens on as its host, and a request that changes
 something must also come from that address as its origin, so a page another site serves cannot
-sign in or act, even through a name that resolves to this machine. Sessions are signed with a key
-made when the server starts, so restarting it signs everyone out; signing out clears the browser's
+log in or act, even through a name that resolves to this machine. A link on another site opens a
+page here as the person logged in, which that site cannot read. Sessions are signed with a key
+made when the server starts, so restarting it logs everyone out; logging out clears the browser's
 cookie, and a copy of the cookie stays good until the server stops.
 
-A deployment that others reach signs people in through an identity provider instead:
-`operating.signin` with the kind `oidc` (`effective.signin`) maps a person the provider signs in
+A deployment that others reach logs people in through an identity provider instead:
+`operating.signin` with the kind `oidc` (`effective.signin`) maps a person the provider logs in
 onto the same `operating` config's people and roles, and `serve` then listens on any address the
 deployment names.
 """
@@ -51,7 +52,7 @@ from collections.abc import Callable, Mapping, Sequence
 from ipaddress import ip_address
 from secrets import token_bytes
 from typing import Any, Literal, assert_never
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode, urlunsplit
 
 import httpx
 import uvicorn
@@ -66,6 +67,7 @@ from effective.command import Refusal, Said
 from effective.config.secrets import SecretRef
 from effective.config.stores import STORES, SecretStores, Store, provider
 from effective.graph.layout import elkjs
+from effective.markdown import plain
 from effective.operating import QueueOptions, Registration, work
 from effective.operating_api import (
     EFFECTIVE_ONLY,
@@ -76,10 +78,19 @@ from effective.operating_api import (
     Worker,
     api,
 )
-from effective.operating_pages import Layout, at, page, rooted
+from effective.operating_pages import Layout, Shell, at, login_page, rooted
 from effective.postgres import UnreadableDsn, checked
 from effective.runread import UnreadableLocation, located
-from effective.signin import SESSION, SIGNIN, LocalKind, OidcKind, OidcSignIn, Signer, SignInKind
+from effective.signin import (
+    SESSION,
+    SIGNIN,
+    LocalKind,
+    OidcKind,
+    OidcSignIn,
+    Signer,
+    SignInKind,
+    led_to,
+)
 from effective.telemetry import SpanSource
 from effective.theme import EFFECTIVE, Theme
 
@@ -147,26 +158,29 @@ class Operators(BaseModel):
             case OidcKind() as oidc:
                 people = {person.name: frozenset(person.roles) for person in self.people}
                 credentials = provider(SecretStores(stores=self.stores))
-                return OidcSignIn(oidc, people, frozenset(self.roles), credentials)
+                return OidcSignIn(oidc, people, frozenset(self.roles), credentials, theme=theme)
             case unreachable:
                 assert_never(unreachable)
 
 
 class LocalSignIn:
-    """The operating API's `authenticate` for one host, served at `origin`: a browser signs in as
-    any of `people`, by choosing them at `/signin`, and is that person until it signs out or the
-    server stops. Its page is in `theme`."""
+    """The operating API's `authenticate` for one host, served at `origin`: a browser logs in as
+    one of `people` by choosing them at `/login`, and is that person until it chooses another, logs
+    out, or the server stops. Its page is in `theme`. Its cookie is named for its port, since a
+    browser shares a host's cookies among its ports, and one server's would replace another's."""
 
     def __init__(self, people: Sequence[Person], origin: str, theme: Theme = EFFECTIVE) -> None:
         self.people = {person.name: frozenset(person.roles) for person in people}
         self.origin = httpx.URL(origin)
         self.theme = theme
         self._sessions = Signer(token_bytes(32), SESSION, origin, "local")
+        port = self.origin.port
+        self.session_cookie = SESSION if port is None else plain(t"{SESSION}-{port}")
 
     def __call__(self, request: Any) -> SignedIn:
         """Who the request's session names, if it is to this server and it reads or comes from
         this server's pages."""
-        held = request.cookies.get(SESSION)
+        held = request.cookies.get(self.session_cookie)
         if held is None or not self._from_here(request):
             raise NotSignedIn()
         match self._sessions.read(held):
@@ -176,11 +190,11 @@ class LocalSignIn:
                 raise NotSignedIn()
 
     def router(self) -> APIRouter:
-        """`/signin`, to choose who to be, and `/signout`."""
+        """`/login`, where a person chooses who to be, and `/logout`, which ends their session."""
         routes = APIRouter()
-        routes.add_api_route("/signin", self._chooser, methods=["GET"])
-        routes.add_api_route("/signin", self._chosen, methods=["POST"])
-        routes.add_api_route("/signout", self._signed_out, methods=["POST"])
+        routes.add_api_route("/login", self._chooser, methods=["GET"])
+        routes.add_api_route("/login", self._chosen, methods=["POST"])
+        routes.add_api_route("/logout", self._signed_out, methods=["POST"])
         return routes
 
     def _to_here(self, request: Any) -> bool:
@@ -200,16 +214,15 @@ class LocalSignIn:
         if not self._to_here(request):
             return Response(status_code=421)
         root = request.scope.get("root_path", "")
-        people = [
-            t"""<li><form method="post" action={rooted(root, "signin")}>
-            <button name="name" value={name}>{name}</button>
-            {[t"<span>{role}</span> " for role in sorted(roles)]}</form></li>"""
-            for name, roles in self.people.items()
-        ]
-        body = t"""<p>Choose who to be. This server asks no password, so it serves only this
-        machine.</p><ul>{people}</ul>
-        <form method="post" action={rooted(root, "signout")}><button>Sign out</button></form>"""
-        return HTMLResponse(page("Sign in", body, root, theme=self.theme))
+        led = urlencode({"to": to}) if (to := led_to(request)) is not None else ""
+        action = urlunsplit(("", "", rooted(root, "login"), led, ""))
+        people = {name: sorted(roles) for name, roles in self.people.items()}
+        try:
+            who = self(request).name
+        except NotSignedIn:
+            who = None
+        shell = Shell(root, self.theme, who=who, logout="logout")
+        return HTMLResponse(login_page(people, action, shell))
 
     async def _chosen(self, request: Request) -> Response:
         root = request.scope.get("root_path", "")
@@ -217,16 +230,16 @@ class LocalSignIn:
         if not self._from_here(request) or len(names) != 1 or names[0] not in self.people:
             return self._chooser(request)
         (name,) = names
-        chosen = RedirectResponse(rooted(root), status_code=303)
+        chosen = RedirectResponse(led_to(request) or rooted(root), status_code=303)
         session = self._sessions.signed({"name": name}, None)
-        chosen.set_cookie(SESSION, session, path="/", httponly=True, samesite="strict")
+        chosen.set_cookie(self.session_cookie, session, path="/", httponly=True, samesite="lax")
         return chosen
 
     def _signed_out(self, request: Request) -> Response:
         root = request.scope.get("root_path", "")
-        signed_out = RedirectResponse(rooted(root, "signin"), status_code=303)
+        signed_out = RedirectResponse(rooted(root, "login"), status_code=303)
         if self._from_here(request):
-            signed_out.delete_cookie(SESSION, path="/", httponly=True, samesite="strict")
+            signed_out.delete_cookie(self.session_cookie, path="/", httponly=True, samesite="lax")
         return signed_out
 
 
@@ -258,7 +271,8 @@ def server(
         resume=worker,
         grants=operators.grants,
         layout=layout,
-        signin="signin",
+        signin="login",
+        logout="logout",
         spans=spans,
         system=system,
     )

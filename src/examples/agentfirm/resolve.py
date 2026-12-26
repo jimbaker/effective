@@ -62,7 +62,9 @@ def decided(
     match proposal, critique:
         case (Repair(reason=reason), _) | (_, Repair(reason=reason)):
             return Undecided(reason=reason)
-        case (_, Critique(credit=credit, cites=cites)) | (Proposal(credit=credit, cites=cites), _):
+        case _, Critique(credit=credit, cites=cites, reason=reason):
+            return Decided(credit=cents_of(case.name, credit), cites=tuple(cites), reviewed=reason)
+        case Proposal(credit=credit, cites=cites), _:
             return Decided(credit=cents_of(case.name, credit), cites=tuple(cites))
         case unreachable:
             assert_never(unreachable)

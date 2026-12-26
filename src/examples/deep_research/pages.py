@@ -18,7 +18,7 @@ from string.templatelib import Template
 
 from effective.markdown import plain
 from effective.operating_api import NotFound, Page, Visit
-from effective.page_parts import Passed, Tile, phase_path, tiles
+from effective.page_parts import Passed, Tile, phase_path, read_again, tiles
 from effective.runs import RunState, RunStatus
 from examples.deep_research import kestrel
 from examples.deep_research.answers import (
@@ -45,10 +45,13 @@ from examples.deep_research.deployment import Deployment, deployment
 from examples.deep_research.settings import BUDGET, CELL, Research
 
 ASK, QUESTIONS, COMPARE = "/ask", "/questions", "/compare"
-READS = ("run list", "run show")
-"""The verbs a person's roles must grant to read the answers."""
-ASKS = (*READS, "run start")
-"""The verbs the form needs: its button starts a run."""
+READS = ("question list", "question show", "run list", "run show")
+"""The verbs a person's roles must grant to read the answers. A search's rounds are shown to one
+granted `run history` too."""
+COMPARES = (*READS, "question compare")
+"""The verbs the comparison needs: it lays out every answer to the same facts."""
+ASKS = (*READS, "question request", "run start")
+"""The verbs the form needs: it writes the requests, and its button starts them."""
 
 LOOKS = {3: "a quick look", 6: "the usual", 12: "a long look"}
 """How far a question may be taken, by the rounds of searching and reading it is given."""
@@ -82,12 +85,13 @@ def home(visit: Visit) -> Template:
     ]
     running = [t"<li>{_link(visit, one)}: {_progress(visit, now)}</li>" for one, now in under_way]
     halted = [t"<li>{_link(visit, one)}</li>" for one in held.questions if _only_stopped(one)]
-    return t"""{asks if visit.may("run start") else ""}{tiles(figures)}
+    return t"""{asks if visit.may(*ASKS) else ""}{tiles(figures)}
     {_listed("Needs a look", attention, at="attention") if attention else ""}
     {_listed("Being researched", running) if running else ""}
     <section><h2>Answered</h2>{_answered(visit, answered)}</section>
     {_listed("Stopped before an answer", halted) if halted else ""}
-    {_comparisons(visit, held)}{_again_soon(visit.to("/")) if under_way else ""}"""
+    {_comparisons(visit, held) if visit.may(*COMPARES) else ""}
+    {read_again(visit.to("/")) if under_way else ""}"""
 
 
 def _only_stopped(question: Question) -> bool:
@@ -271,11 +275,11 @@ def _review(visit: Visit, deployed: Deployment, questions: Sequence[Research]) -
     requests each name a key, so pressing it twice starts each question once."""
     first, count = questions[0], len(questions)
     most = _dollars(sum(one.budget for one in questions))
-    back = (
-        visit.to(plain(t"{QUESTIONS}/{question_id(first.question, first.cells)}"))
-        if count == 1
-        else visit.to(plain(t"{COMPARE}/{facts_id(first.cells)}"))
-    )
+    if count == 1:
+        back = visit.to(plain(t"{QUESTIONS}/{question_id(first.question, first.cells)}"))
+    else:
+        compared = plain(t"{COMPARE}/{facts_id(first.cells)}")
+        back = visit.to(compared if visit.may(*COMPARES) else "/")
     records = [
         t"""<input type="hidden" name="record"
         value={deployed.requested(one).model_dump_json()}>"""
@@ -314,17 +318,17 @@ def question(visit: Visit) -> Template:
     compared = (
         t"""<p><a href={visit.to(plain(t"{COMPARE}/{found.wants}"))}>Compare it with the others
         asked for the same facts</a></p>"""
-        if len(held.compared[found.wants]) > 1
+        if len(held.compared[found.wants]) > 1 and visit.may(*COMPARES)
         else ""
     )
     runs = [t"<li><a href={_operated(visit, one.run)}>{_run(one)}</a></li>" for one in found.asked]
     return t"""<p class="subject">{found.subject}</p>
     {_standing(visit, under_way or latest)}{earlier}{told}
-    {_ask_again(visit, found) if under_way is None and visit.may("run start") else ""}
+    {_ask_again(visit, found) if under_way is None and visit.may(*ASKS) else ""}
     {compared}
     <section><h2>For an operator</h2><ul>{runs}</ul></section>
     <p><a href={visit.to("/")}>Every question</a></p>
-    {_again_soon(_here(visit)) if under_way is not None else ""}"""
+    {read_again(_here(visit)) if under_way is not None else ""}"""
 
 
 def _standing(visit: Visit, latest: Asked) -> Template:
@@ -351,9 +355,11 @@ def _standing(visit: Visit, latest: Asked) -> Template:
 
 
 def _progress(visit: Visit, one: Asked) -> str:
-    """How far a run under way has got."""
+    """How far a run under way has got, by its rounds for a reader who may see them."""
     if one.run.state is RunState.READY:
         return "waiting for its turn to start."
+    if not visit.may("run history"):
+        return "under way."
     done = rounds(visit.store, visit.queue, one.run.task_id)
     read = len({url for each in done for url in each.read})
     pages = "page" if read == 1 else "pages"
@@ -362,11 +368,16 @@ def _progress(visit: Visit, one: Asked) -> str:
 
 
 def _told(visit: Visit, one: Asked) -> Template:
-    """What a finished run found, why it stopped, what it spent, and what it read."""
+    """What a finished run found, why it stopped, and what it spent; and, for a person granted
+    `run history`, what it searched for and read."""
     if one.report is None:
         return t""
-    looked = rounds(visit.store, visit.queue, one.run.task_id)
-    found = [_passed(n, each) for n, each in enumerate(looked, 1)]
+    read = t""
+    if visit.may("run history"):
+        looked = rounds(visit.store, visit.queue, one.run.task_id)
+        found = [_passed(n, each) for n, each in enumerate(looked, 1)]
+        read = t"""<details><summary>What it read, round by
+        round</summary>{phase_path(found)}</details>"""
     figures = [
         Tile(plain(t"{one.found} of {len(one.facts)}"), "facts found"),
         Tile(_dollars(one.report["cost"]), plain(t"spent of {_dollars(one.wanted.budget)}")),
@@ -374,22 +385,19 @@ def _told(visit: Visit, one: Asked) -> Template:
     return t"""{tiles(figures)}
     <section><h2>What it found</h2><div class="facts">{[_fact(fact) for fact in one.facts]}</div>
     </section>
-    <section><h2>How it looked</h2><p>{_stopped(one)}</p>
-    <details><summary>What it read, round by
-    round</summary>{phase_path(found)}</details></section>"""
+    <section><h2>How it looked</h2><p>{_stopped(one)}</p>{read}</section>"""
 
 
 def _stopped(one: Asked) -> str:
     """Why a finished run stopped."""
-    report = one.report or {}
-    match report.get("stopped"), report.get("refused"):
-        case "settled", _:
+    match one.ended:
+        case "settled":
             return "It stopped because two sites agree on every fact."
-        case "steps", _:
-            return plain(t"It stopped after the {one.wanted.steps} rounds it was given.")
-        case "leads", _:
+        case "steps":
+            return "It stopped after the last round it was given."
+        case "leads":
             return "It stopped because it ran out of places to look."
-        case _, "budget":
+        case "budget":
             return "It stopped because it had spent what it was allowed."
         case _:
             return (
@@ -477,7 +485,7 @@ def compare(visit: Visit) -> Template:
         for one in compared.questions
     ]
     here = visit.to(plain(t"{COMPARE}/{visit.named['facts']}"))
-    again = _again_soon(here) if any(one.under_way for one in held) else ""
+    again = read_again(here) if any(one.under_way for one in held) else ""
     heads = [t"<th>{head}</th>" for head in compared.heads]
     return t"""<div class="rows"><table><thead><tr><th>Subject</th>{heads}</tr>
     </thead><tbody>{rows}</tbody></table></div>
@@ -510,8 +518,8 @@ def _link(visit: Visit, one: Question) -> Template:
     return t"<a href={visit.to(plain(t'{QUESTIONS}/{one.id}'))}>{one.subject}</a>"
 
 
-def _operated(visit: Visit, run: RunStatus) -> str:
-    return visit.to("view/run/show", task=str(run.task_id))
+def _operated(visit: Visit, run: RunStatus) -> str | None:
+    return visit.to_run(str(run.task_id))
 
 
 def _here(visit: Visit) -> str:
@@ -521,12 +529,6 @@ def _here(visit: Visit) -> str:
 
 def _listed(heading: str, lines: Sequence[Template], at: str | None = None) -> Template:
     return t"<section id={at}><h2>{heading}</h2><ul>{lines}</ul></section>"
-
-
-def _again_soon(here: str) -> Template:
-    """What asks for the page at `here` again every few seconds and shows it in place, while
-    something it shows is under way. The page it gets once nothing is holds none."""
-    return t'<div hx-get={here} hx-trigger="every 4s"></div>'
 
 
 def _dollars(amount: float) -> str:
@@ -567,7 +569,7 @@ PAGES = (
     Page("/", "Questions", home, needs=READS, style=STYLE),
     Page(ASK, "Ask a question", ask, needs=ASKS, style=STYLE),
     Page(plain(t"{QUESTIONS}/{{question}}"), "One question", question, needs=READS, style=STYLE),
-    Page(plain(t"{COMPARE}/{{facts}}"), "Compared", compare, needs=READS, style=STYLE),
+    Page(plain(t"{COMPARE}/{{facts}}"), "Compared", compare, needs=COMPARES, style=STYLE),
 )
 """The pages `deep-research serve` serves beside the operating pages."""
 

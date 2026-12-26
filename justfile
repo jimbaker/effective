@@ -23,12 +23,20 @@ default:
 install:
     uv sync
 
-# Full test suite, seed-pinned, against the test Postgres on `PGTEST_PORT` (5432 by default). The
+# Whether `test` samples the costliest crash sweeps on Postgres (`tests/_sweeps.py`): 1 or 0
+sample_sweeps := "1"
+
+# The test suite, seed-pinned, against the test Postgres on `PGTEST_PORT` (5432 by default). The
 # session refuses to start when Postgres is down: run `just pgt-up`. Each xdist worker gets its own copy of a template
 # database. Tests spread one at a time, except a file marked with an `xdist_group`, which shares
 # state across its tests and runs on one worker.
+[doc("The test suite, sampling the costliest crash sweeps on Postgres")]
 test: key-registry
-    DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily and not claude"
+    EFFECTIVE_SAMPLE_SWEEPS={{sample_sweeps}} DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily and not claude"
+
+[doc("The test suite with every sweep whole: run it before a merge or a release")]
+test-full:
+    just sample_sweeps=0 test
 
 # Pytest on the given files or node ids, against the test Postgres, without coverage:
 # `just pytest tests/test_root_scope.py`. The run a reviewer or a single-file check uses.
@@ -112,8 +120,14 @@ eval-jsonl FILE:
 preflight *ARGS:
     uv run python scripts/preflight.py "$@"
 
-# The gate: preflight, lint, docs, wiki, keys, full suite
-check: preflight lint docs-check wiki-lint key-check test
+# Every gate but the tests
+gates: preflight lint docs-check wiki-lint key-check
+
+# The gate: `gates` and the test suite
+check: gates test
+
+# The gate with every sweep whole: run it before a merge or a release
+check-full: gates test-full
 
 # Coverage gate: full suite against the test Postgres, enforcing 90%. The durable paths need a
 # real backend to execute, so the number is only meaningful with Postgres up.
@@ -128,7 +142,7 @@ cov:
     just pgt-up
     if [ "$ours" = 1 ]; then trap 'just pgt-down' EXIT; fi
     DATABASE_URL="{{PG_URL}}" \
-        uv run pytest -q -n auto --dist loadgroup --cov-fail-under=90 --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily and not claude"
+        uv run pytest -q -n auto --cov-fail-under=90 --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily and not claude"
 
 # Per-test coverage contexts, for asking which test covers a line
 cov-contexts *ARGS:
@@ -143,7 +157,7 @@ cov-contexts *ARGS:
     if [ "$ours" = 1 ]; then trap 'just pgt-down' EXIT; fi
     COVERAGE_FILE=.coverage-contexts COVERAGE_CORE=pytrace \
     DATABASE_URL="{{PG_URL}}" \
-        uv run pytest -q --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily and not claude" \
+        uv run pytest -q --dist no --randomly-seed={{GATE_SEED}} -m "not odoo and not tavily and not claude" \
             --cov=effective --cov=agent --cov-context=test --cov-report= "$@"
     echo "wrote .coverage-contexts; query it with scripts/cov_contexts.py"
 
@@ -335,7 +349,7 @@ odoo-down:
 # Every test marked `odoo`, with the live Odoo required, against a running `odoo-up` and `pgt-up`:
 # run it when the ERP adapter, the scripted Odoo or Odoo's version changes
 odoo-test:
-    EFFECTIVE_REQUIRE_ODOO=1 DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --dist loadgroup --no-cov -m odoo
+    EFFECTIVE_REQUIRE_ODOO=1 DATABASE_URL="{{PG_URL}}" uv run pytest -q -n auto --no-cov -m odoo
 
 # The one test marked `tavily`, which sends a single basic search (one credit) to Tavily with
 # `TAVILY_API_KEY` from the environment: run it when the Tavily adapter or Tavily's API changes
@@ -376,7 +390,7 @@ evidence:
 # server's 200 connections, which twenty free-threaded workers can exceed.
 test-free-threaded: key-registry
     UV_PROJECT_ENVIRONMENT=build/venv-ftt uv sync --quiet --frozen --python "cpython-$(cut -d+ -f1 .python-version)+freethreaded" --no-default-groups --group free-threaded
-    EFFECTIVE_PYTHON_BUILD=freethreaded EFFECTIVE_GIL_FREE=1 PYTHON_GIL=0 PSYCOPG_IMPL=python DATABASE_URL="{{PG_URL}}" build/venv-ftt/bin/python scripts/gil_free_pytest.py -q -n 12 --dist loadgroup --no-cov -p no:cacheprovider -m "not odoo and not tavily and not claude"
+    EFFECTIVE_PYTHON_BUILD=freethreaded EFFECTIVE_GIL_FREE=1 PYTHON_GIL=0 PSYCOPG_IMPL=python DATABASE_URL="{{PG_URL}}" build/venv-ftt/bin/python scripts/gil_free_pytest.py -q -n 12 --no-cov -p no:cacheprovider -m "not odoo and not tavily and not claude"
 
 # The race suites on a free-threaded CPython, failing if the GIL comes back on. The venv holds the
 # core, the `judge` extra and the `race` group, whole, so the import census runs against what a

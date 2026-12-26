@@ -437,9 +437,8 @@ _PROVISIONED: list[str] = []
 def _distributing(config) -> bool:
     """Whether xdist will actually fan out — xdist's own predicate (`xdist/plugin.py:299`).
 
-    `bool(tx)` alone is not it: `--tx popen --tx popen` with no `-n` leaves `dist == "no"`, so
-    pytest runs serially while `tx` is non-empty, and provisioning off `tx` created worker
-    databases nobody would ever use."""
+    `bool(tx)` alone is not it: `--dist no --tx popen --tx popen` runs serially while `tx` is
+    non-empty, and provisioning off `tx` created worker databases nobody would ever use."""
     return config.getoption("dist") != "no" and bool(config.getoption("tx"))
 
 
@@ -494,27 +493,34 @@ NEEDS = ("coding",)
 
 START_FIRST = (
     "tests/test_agentfirm_controls.py::test_an_outsiders_re_park_survives_a_crash_at_every_op",
-    "tests/test_shape_conformance.py::test_two_crashes_in_a_tree_search_converge",
-    "tests/test_watched_descent.py::test_two_crashes_converge",
-    "tests/test_agentfirm_fixpoint.py::test_a_firm_run_equals_one_whatever_a_crash_interrupts",
-    "tests/test_agentfirm_rounds.py::test_two_settlements_of_one_round_gathered_hold_in_every_schedule_a_crash_interrupts",
-    "tests/test_agentfirm_factors.py::test_a_crash_after_a_steps_effect_loses_only_a_model_calls_record",
     "tests/test_agentfirm_fixpoint.py::test_two_firm_runs_of_one_case_equal_one_in_every_schedule",
-    "tests/test_agentfirm_erp_port.py::test_two_keys_recovering_one_stale_claim_land_the_document_once_in_every_schedule",
-    "tests/test_agentfirm_controls.py::test_the_firms_effects_do_not_read_the_notes_and_tickets",
-    "tests/test_shape_conformance.py::test_a_crash_at_every_step_and_join_of_every_task_converges",
     "tests/test_react_over_descend.py::test_run_agent_past_the_recursion_limit_on_the_recorder_and_replay",
-    "tests/test_agentfirm_erp_port.py::test_two_attempts_land_once_in_every_schedule_of_their_calls",
-    "tests/test_shape_conformance.py::test_a_crash_after_every_step_converges",
-    "tests/test_pruned_search.py::test_two_crashes_converge",
+    "tests/test_agentfirm_erp_port.py::test_two_keys_recovering_one_stale_claim_land_the_document_once_in_every_schedule",
+    "tests/test_agentfirm_fixpoint.py::test_a_firm_run_equals_one_whatever_a_crash_interrupts",
+    "tests/test_agentfirm_controls.py::test_the_firms_effects_do_not_read_the_notes_and_tickets",
+    "tests/test_agentfirm_rounds.py::test_two_settlements_of_one_round_gathered_hold_in_every_schedule_a_crash_interrupts",
+    "tests/test_futile_sweep.py::test_each_class_lands_in_the_same_class_on_absurd",
     "tests/test_revocation.py::test_each_run_of_the_revocation_model_checks_as_the_model_on_both_engines",
+    "tests/test_agentfirm_factors.py::test_a_crash_after_a_steps_effect_loses_only_a_model_calls_record",
+    "tests/test_futile_sweep.py::test_the_classes_reach_a_fixpoint_within_the_round_budget",
+    "tests/test_agentfirm_erp_port.py::test_two_attempts_land_once_in_every_schedule_of_their_calls",
+    "tests/test_dead_exports.py::test_the_two_paths_agree_on_who_consumes_a_name",
+    "tests/test_watched_descent.py::test_two_crashes_converge",
+    "tests/test_shape_conformance.py::test_two_crashes_in_a_tree_search_converge",
+    "tests/test_guard.py::test_a_judged_conversation_survives_a_crash_at_every_op",
+    "tests/test_dead_exports.py::test_the_documented_command_uses_the_documented_roots",
+    "tests/test_agentfirm_operate.py::test_the_walkthrough_s_script_posts_the_credit_and_leaves_the_write_off_waiting",
+    "tests/test_shape_conformance.py::test_a_crash_at_every_step_and_join_of_every_task_converges",
+    "tests/test_deep_research_grouping.py::test_a_crash_after_every_step_converges",
+    "tests/test_deep_research_install.py::test_the_installed_command_researches_kestrel_offline",
+    "tests/test_shape_conformance.py::test_a_crash_after_every_step_converges",
     *(configured("start_first", "test") or ()),
 )
 """The tests whose longest case runs 10s or more under the gate, slowest first, named without
 their parameters, then those a tree declares in `[tool.effective.test].start_first`. A worker that
 takes one of them last holds the suite open after the rest finish, so they start first, the
-slowest before the others. `pytest -n auto --dist loadgroup --no-cov --durations=40` recomputes
-the list."""
+slowest before the others. `EFFECTIVE_SAMPLE_SWEEPS=1 just pytest -n auto --durations=60`
+recomputes the list, a test by its longest case."""
 
 
 @pytest.hookimpl(wrapper=True)

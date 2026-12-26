@@ -2,6 +2,7 @@
 server answers carries the system's theme."""
 
 import re
+from dataclasses import replace
 from hashlib import sha256
 
 import pytest
@@ -10,7 +11,7 @@ from fastapi.testclient import TestClient
 from tdom import Markup
 
 from effective.operating_api import NotFound, NotSignedIn, Page, SignedIn, System, api
-from effective.operating_pages import page
+from effective.operating_pages import Shell, page
 from effective.theme import ASSETS, EFFECTIVE, Theme, stylesheets
 
 THEME = Theme(
@@ -43,7 +44,7 @@ def test_every_variable_a_page_s_style_reads_is_one_the_stylesheet_sets():
 
 
 def test_a_page_s_styles_are_every_copied_sheet_then_effective_s_the_theme_s_and_its_own():
-    shown = page("T", t"<p>b</p>", "", style=".own { color: red; }", theme=THEME)
+    shown = page("T", t"<p>b</p>", Shell(theme=THEME), style=".own { color: red; }")
     first, *sheets, theme, own = [found.text for found in elements(shown, "style")]
     assert first.startswith("@layer theme, base, components, animations, pages;")
     copied = {
@@ -52,6 +53,35 @@ def test_a_page_s_styles_are_every_copied_sheet_then_effective_s_the_theme_s_and
     assert set(sheets[:-1]) == copied
     assert sheets[-1] == ASSETS.joinpath("pages.css").read_text("utf-8")
     assert (theme, own) == (THEME.style, ".own { color: red; }")
+
+
+def test_a_compact_theme_sets_the_operating_pages_close_and_leaves_the_system_s_own_as_they_are():
+    dense = replace(THEME, compact=True)
+    sheet = ASSETS.joinpath("compact.css").read_text("utf-8")
+
+    def sheets(theme: Theme, **shown) -> list[str]:
+        said = page("T", t"<p>b</p>", Shell(theme=theme), **shown)
+        return [found.text for found in elements(said, "style")]
+
+    assert sheets(dense) == [*sheets(THEME)[:-1], sheet, THEME.style]
+    assert sheets(dense, current="/desk") == sheets(THEME, current="/desk")
+
+
+def test_every_size_of_a_compact_page_s_text_has_a_least_of_eleven_pixels():
+    def sizes(name: str) -> dict[str, str]:
+        sheet = ASSETS.joinpath(name).read_text("utf-8")
+        return dict(re.findall(r"(--text-\d+)\s*:\s*([^;]+);", sheet))
+
+    set_here = sizes("compact.css")
+    assert set_here.keys() == sizes("oat/01-theme.css").keys()
+    low = {name for name, size in set_here.items() if not size.startswith("max(11px,")}
+    assert not low
+
+
+def test_the_run_page_s_facts_are_styled_on_that_page_alone():
+    """A system's own page may use the word for a class of its own."""
+    ours = ASSETS.joinpath("pages.css").read_text("utf-8")
+    assert re.findall(r"^\s*\.facts\b", ours, re.M) == []
 
 
 def _app(**given) -> TestClient:
@@ -130,7 +160,7 @@ def test_a_system_that_names_no_theme_has_effective_s_and_no_footer():
         ("/receipts", {"/receipts": "page"}),
         ("/receipts/7", {"/receipts": "true"}),
         ("/receipts/new", {"/receipts/new": "page"}),
-        ("/view/run/list", {}),
+        ("/view/run/list", {"/view/run/list": "true"}),
     ],
 )
 def test_the_header_marks_the_page_shown_or_the_one_it_is_listed_on(path, marked):

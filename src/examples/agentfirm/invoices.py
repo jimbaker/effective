@@ -1,12 +1,13 @@
 """The firm's invoices, as every surface that mounts the firm offers them: the `invoice` noun and
 its verbs (`effective.nouns`), read through `accounts.reading`, as the firm's pages read them.
 
-| verb              | what it does                                                    | roles   |
-|-------------------|-----------------------------------------------------------------|---------|
-| `invoice list`    | lists each invoice's figures and where it stands                | readers |
-| `invoice show`    | shows what has happened to one invoice, oldest first            | readers |
-| `invoice overdue` | lists open invoices with a balance outstanding, longest overdue | readers |
-|                   | first                                                           |         |
+| verb               | what it does                                                    | roles   |
+|--------------------|-----------------------------------------------------------------|---------|
+| `invoice list`     | lists each invoice's figures and where it stands                | readers |
+| `invoice show`     | shows what has happened to one invoice, oldest first            | readers |
+| `invoice contract` | shows the contract an invoice is billed under                   | readers |
+| `invoice overdue`  | lists open invoices with a balance outstanding, longest overdue | readers |
+|                    | first                                                           |         |
 """
 
 from datetime import UTC, date, datetime
@@ -23,7 +24,9 @@ from effective.operating import QueueOptions
 from .accounts import Account, reading
 from .sla.contract import amount
 
-invoice = Noun("invoice", "list the firm's invoices, show one, and find those past due")
+invoice = Noun(
+    "invoice", "list the firm's invoices, show one or its contract, and find those past due"
+)
 
 
 class InvoiceRecord(BaseModel):
@@ -84,6 +87,29 @@ def shown(chosen: InvoiceNamed) -> list[StepRecord] | Refusal:
                 invoice=account.invoice, at=step.at, stage=step.stage, said=plain(step.said)
             )
             for step in account.steps
+        ]
+
+
+class ContractRecord(BaseModel):
+    """A contract a case about the invoice holds, by its id, with its text."""
+
+    model_config = ConfigDict(frozen=True)
+    kind: Literal["contract"] = "contract"
+    invoice: str
+    id: str
+    text: str
+
+
+@invoice.verb("invoice contract", acts=False, positional=("invoice",), roles=READERS)
+def contract(chosen: InvoiceNamed) -> list[ContractRecord] | Refusal:
+    """Show the contract an invoice is billed under, and any other its later cases hold."""
+    with reading(chosen.store, chosen.queue) as read:
+        account = read.held.get(chosen.invoice)
+        if account is None:
+            return Refusal(t"the firm holds no invoice {chosen.invoice}")
+        return [
+            ContractRecord(invoice=account.invoice, id=one.id, text=one.text)
+            for one in account.contracts
         ]
 
 

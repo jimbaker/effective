@@ -210,7 +210,7 @@ show both outputs.
 Beside its own verbs, a system gets Effective's: start, work, list, and cancel runs; decide and
 revoke approvals; grant budget and set policies; read the ledger, a run's history, and its graph
 measured by telemetry; compare runs across configs. Its pages in its own words sit beside the
-operating pages, as Django's admin sits beside a site. A person signed in to the firm lands on its
+operating pages, as Django's admin sits beside a site. A person logged in to the firm lands on its
 invoices:
 
 <picture>

@@ -8,7 +8,7 @@ policy requires one, and a record that survives a crash.
 
 ```
 bash src/examples/agentfirm/resolve.sh                      # offline, with no keys
-firm serve --store firm.db                                  # the operating pages, signed in
+firm serve --store firm.db                                  # the operating pages, logged in
 uv run python -m examples.agentfirm.gaps                    # three runs, and their scores
 ```
 
@@ -102,11 +102,11 @@ firm approval list --store firm.db
 
 `case request` writes the case as a run request, and effective's operating commands start it, work
 it, decide its requests, and read it, each in a process using the same deployment and resolving its
-paths to the same files. `firm serve --store firm.db` serves them as pages, signed in as one of the
+paths to the same files. `firm serve --store firm.db` serves them as pages, to a person logged in as one of the
 people [`deploy/local.yaml`](deploy/local.yaml) names. The
 [operating guide](../../../docs/operating.md#operate-an-agent-firm-case) walks through each step,
 and [`deployment.py`](deployment.py) is the deployment those commands read. A host serves the firm
-to others with `uvicorn --factory examples.agentfirm.operate:hosted`, signed in through an
+to others with `uvicorn --factory examples.agentfirm.operate:hosted`, logged in through an
 identity provider ([Host a deployment](../../../docs/operating.md#host-a-deployment)).
 
 ### The firm's own verbs
@@ -117,7 +117,9 @@ firm answers them. An invoice past due is one function of its options, from
 
 <!-- source: src/examples/agentfirm/invoices.py -->
 ```python
-invoice = Noun("invoice", "list the firm's invoices, show one, and find those past due")
+invoice = Noun(
+    "invoice", "list the firm's invoices, show one or its contract, and find those past due"
+)
 ...
 class Overdue(QueueOptions):
     """The invoices past due sought."""
@@ -186,7 +188,7 @@ different reader:
 
 The firm's own pages ([`pages.py`](pages.py)) are in the words of the people who collect its invoices.
 Each gathers the runs about one invoice, the settlement's and its collectors', into that invoice's
-account ([`accounts.py`](accounts.py)). A person signed in lands on the invoices. After `resolve.sh`:
+account ([`accounts.py`](accounts.py)). A person logged in lands on the invoices. After `resolve.sh`:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../../docs/images/operating/firm-home-dark.png">
@@ -262,8 +264,8 @@ ordered. From `uv run python examples/configured_firm.py`, which runs offline an
 ```text
 NO_CRITIC = cfg.over(DEPLOYMENT, cfg.given("critic", False), layer="no-critic")
 cfg.history(NO_CRITIC, 'critic') -> ('no-critic',)
-cfg.digest(DEPLOYMENT) -> ea12eb5ac4058ae9
-cfg.digest(NO_CRITIC)  -> acd757f698642735
+cfg.digest(DEPLOYMENT) -> ff276b255605ed34
+cfg.digest(NO_CRITIC)  -> a5f2defcb03992a5
 cfg.union(DEPLOYMENT, cfg.given("critic", False)) -> Conflict: critic is True in one part and False in another
 ```
 <!-- /output -->
@@ -344,7 +346,7 @@ where:
 | approvers and limits | `approvers` in the deployment's YAML, each with a limit in dollars, which `Deployment.policies` turns into `Policies` in cents; the proposer is never an approver | [`deploy/local.yaml`](deploy/local.yaml) |
 | how a case is settled | a `Settlement`: the run that settles and who proposes, the retry limits, how many of the invoice's remittances have been read, and the collector's `Supervision`, its offices, grace days, and watches | `settled_as` and `SUPERVISION` in [`deployment.py`](deployment.py) |
 | the engine | `operations(engine)`, merged into the `World`'s `operations`, gives the tasks the engine's spawn and task state; then `register(engine, ledger, world, policies)` puts them on either engine, SQLite or Postgres, and the run is spawned as the task `resolve` with its manifest | `registration` in [`deployment.py`](deployment.py), and `requested` in [`operate.py`](operate.py) |
-| the approval | the run parks on the controller's approval, which a person gives with `firm approval approve --by` or on the pages `firm serve` serves, signed in as one of the deployment's `operating.people` | [`deploy/local.yaml`](deploy/local.yaml) |
+| the approval | the run parks on the controller's approval, which a person gives with `firm approval approve --by` or on the pages `firm serve` serves, logged in as one of the deployment's `operating.people` | [`deploy/local.yaml`](deploy/local.yaml) |
 
 To work a whole book rather than one case, `firm` in [`firm.py`](firm.py) takes the cases and
 reworks the open ones until two passes agree.

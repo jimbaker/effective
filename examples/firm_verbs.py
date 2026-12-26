@@ -70,7 +70,7 @@ def main_() -> None:
         section("http")
         app = server(STORE, production, deployment(LOCAL).operating, origin=HERE, system=FIRM)
         with TestClient(app) as client:
-            client.post("/signin", data={"name": "auditor"}, headers={"origin": HERE})
+            client.post("/login", data={"name": "auditor"}, headers={"origin": HERE})
             answered = client.get("/invoice/overdue", params={"days": 30})
         print(json.dumps(answered.json(), indent=2))
 

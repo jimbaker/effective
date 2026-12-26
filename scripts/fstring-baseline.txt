@@ -255,7 +255,6 @@ src/effective/graph/layout/elkjs.py :: 'elkjs worker broke protocol: ' :: raise 
 src/effective/graph/layout/elkjs.py :: 'elkjs worker exited: ' :: raise -> structured exception
 src/effective/graph/layout/prepare.py :: 'e-' :: key -> compose_key
 src/effective/graph/layout/prepare.py :: '…' :: text
-src/effective/graph/layout/svg.py :: '  ' :: text
 src/effective/graph/layout/svg.py :: ',' :: key -> compose_key :: 2
 src/effective/graph/layout/svg.py :: 'ev-g-node ev-g-node-- ev-g-node--' :: text
 src/effective/graph/layout/validate.py :: 'duplicate edge id ' :: raise -> structured exception

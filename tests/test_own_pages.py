@@ -21,7 +21,12 @@ from effective.operating_api import (
     api,
 )
 
-GRANTS = {"reader": ["run list", "run show"], "clerk": ["queue show"]}
+GRANTS = {
+    "reader": ["run list", "run show"],
+    "clerk": ["queue show"],
+    "canceler": ["run cancel"],
+}
+ABSENT = "01a275c9-82b8-73f9-ab01-40189a3787de"
 
 
 def _signed_in(request) -> SignedIn:
@@ -44,17 +49,22 @@ def _one(visit: Visit):
 
 
 HOME = Page("/", "The office", _home, needs=("run list",), style=".office {}")
+DESK = Page("/desk/{desk}", "A desk", lambda _visit: t"", needs=())
+PRIVATE = Page("/desk/private", "The reader's desk", lambda _visit: t"", needs=("run list",))
 ONE = Page("/runs/{task_id}", "One run", _one, needs=("run show",))
 
 
-def _client(url: str = "unused.db", queue: str = "default", *pages: Page, root: str = ""):
+def _client(
+    url: str = "unused.db", queue: str = "default", *pages: Page, root: str = "", resume=None
+):
     app = api(
         url,
         queue=queue,
         register=register_office,
         authenticate=_signed_in,
         grants=GRANTS,
-        signin="signin",
+        signin="login",
+        resume=resume,
         system=System(pages=tuple(pages)),
     )
     return TestClient(app, headers={"x-role": "reader"}, root_path=root)
@@ -87,14 +97,14 @@ def test_a_page_s_own_answers_to_a_request_it_cannot_show(store):
     client = _client(url, queue, HOME, ONE)
     assert client.get("/runs/absent").status_code == 404
     assert "absent is no run here" in client.get("/runs/absent").text
-    refused = client.get("/", headers={"x-role": "clerk"})
+    refused = client.get(f"/runs/{ABSENT}", headers={"x-role": "clerk"})
     assert refused.status_code == 403
-    assert "run list" in refused.text
-    assert "pat sees" not in refused.text
+    assert "run show" in refused.text
+    landed = client.get("/", headers={"x-role": "clerk"})
+    assert (landed.status_code, landed.url.path) == (200, "/view/index")
     del client.headers["x-role"]
-    unsigned = client.get("/")
-    assert unsigned.status_code == 401
-    assert 'href="/signin"' in unsigned.text
+    unsigned = client.get("/", follow_redirects=False)
+    assert (unsigned.status_code, unsigned.headers["location"]) == (303, "/login?to=%2F")
 
 
 def test_the_pages_a_person_may_open_are_linked_by_title_and_no_other():
@@ -116,6 +126,33 @@ def test_a_path_with_no_parameter_is_reached_ahead_of_one_whose_parameter_it_fil
     assert "case 7" in client.get("/cases/7").text
     with pytest.raises(RouteTaken):
         _client("unused.db", "default", every, Page("/cases/{id}", "Again", _home, needs=()))
+
+
+@pytest.mark.parametrize("back", ["/", "/desk/private"])
+def test_an_act_from_a_page_its_person_may_not_open_shows_what_it_did(tmp_path, back):
+    with office_store("sqlite", tmp_path) as (engine, url, queue):
+        spawn_office(engine)
+        waiting = next(one for one in operating.runs(url, queue=queue) if one.state == "waiting")
+        client = _client(url, queue, HOME, DESK, PRIVATE, resume=lambda *_args: None)
+        done = client.post(
+            "/view/run/cancel",
+            data={"task": str(waiting.task_id), "back": back},
+            headers={"x-role": "canceler"},
+            follow_redirects=False,
+        )
+    assert done.status_code == 200
+    assert "cancelled" in done.text
+
+
+@pytest.mark.parametrize(
+    "roles", [("run graph",), ("run show",), ("run history",), ("run list",)], ids="".join
+)
+def test_a_page_links_a_run_to_the_first_of_its_pages_the_person_may_open(roles):
+    visit = Visit(
+        SignedIn("pat", frozenset()), "s", "q", "/office", {}, {}, granting=lambda v: v in roles
+    )
+    page = {"run graph": "graph", "run show": "show", "run history": "history"}.get(*roles)
+    assert visit.to_run("t") == (page and f"/office/view/run/{page}?task=t")
 
 
 @pytest.mark.parametrize(
@@ -154,7 +191,7 @@ def test_a_host_that_builds_on_the_api_keeps_its_own_root():
 
 
 @pytest.mark.parametrize(
-    "path", ["/signin", "/signout", "/run/board", "/view/mine", "/hooks/mail", "/docs"]
+    "path", ["/signin", "/login", "/logout", "/run/board", "/view/mine", "/hooks/mail", "/docs"]
 )
 def test_a_page_under_a_path_the_server_answers_itself_is_refused(path):
     with pytest.raises(RouteTaken, match=path):

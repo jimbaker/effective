@@ -207,7 +207,7 @@ RESEARCH_CONFIG=src/examples/deep_research/deploy/kestrel.yaml \
     uv run deep-research serve --store .kestrel/runs.db
 ```
 
-Everyone else signs in with a browser. [`pages.py`](pages.py) is written for a person who wants an
+Everyone else logs in with a browser. [`pages.py`](pages.py) is written for a person who wants an
 answer and knows nothing of how the search works:
 
 | page       | what a person does there                                                                      |
@@ -239,17 +239,16 @@ Asking again opens the form as it was filled in, with twice the limit when the l
 search, and the next longer look, when there is one, if the rounds ran out. What was read is kept, so asking for the same
 facts costs little; other facts may mean reading the pages again. What each person may do is their
 [role's](../../../docs/operating.md#exercise-authority), in the deployment: the `researcher` is an
-operator, who asks and stops questions, and the `auditor` reads every answer and is offered no
-question to ask. No run waits for an approval or a larger budget, so there is no approver or
-manager.
+operator and an auditor, who asks and stops questions and reads the answers with each round behind
+them, the `auditor` reads the same and is offered no question to ask, and the `admin` may do
+everything. No run waits for an approval or a larger budget, so there is no approver or manager.
 
 [`answers.py`](answers.py) reads the questions from the run store: the runs asked for the same facts
 of the same subject are one question, the latest first. The form starts and stops runs through
 `run start` and `run cancel`, as the commands below do.
 
-The link `Operating` opens the operating pages, which show the same work by its runs. Under
-`workflow list`, `research` opens its runs, each described by its subject and the facts asked of
-it, and a run's id opens its graph: the steps it took, with what each cost and how long it took.
+The link `Runs`, on every page, shows the same work by its runs, each described by its subject and
+the facts asked of it. A run opens on its graph: the steps it took, with what each cost and how long it took.
 
 ## Asking about several subjects
 

@@ -8,7 +8,7 @@ import json
 import time
 from collections.abc import Callable, Iterator
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 import jwt
@@ -117,7 +117,7 @@ def served(tmp_path, issuer) -> Iterator[Callable[..., TestClient]]:
 
 def signed_in(client: TestClient, issuer: Issuer, **claims: Any) -> int:
     """The callback's status once `client` has signed in as the issuer names `claims`."""
-    sent = client.get("/signin", follow_redirects=False)
+    sent = client.get("/login", follow_redirects=False)
     assert sent.status_code == 307
     asked = parse_qs(urlsplit(sent.headers["location"]).query)
     code = issuer.code_for(**claims)
@@ -132,7 +132,7 @@ def signed_in(client: TestClient, issuer: Issuer, **claims: Any) -> int:
 def test_a_browser_signs_in_through_the_issuer_as_one_of_the_deployment_s_people(served, issuer):
     client = served()
     assert client.get("/run/list").status_code == 401
-    sent = client.get("/signin", follow_redirects=False)
+    sent = client.get("/login", follow_redirects=False)
     asked = parse_qs(urlsplit(sent.headers["location"]).query)
     assert asked["redirect_uri"] == [ORIGIN + "/signin/callback"]
 
@@ -174,9 +174,121 @@ def test_a_signed_in_identity_is_admitted_only_with_a_role_the_deployment_gives(
         assert HOST_SESSION not in client.cookies
 
 
+def called_back(client: TestClient, issuer: Issuer, asked: str) -> str:
+    """Where `client` lands once it has logged in from the page `asked`."""
+    led = client.get(asked, follow_redirects=False)
+    sent = client.get(led.headers["location"], follow_redirects=False)
+    state = parse_qs(urlsplit(sent.headers["location"]).query)["state"][0]
+    code = issuer.code_for(email="controller@firm.example")
+    landed = client.get(
+        "/signin/callback", params={"code": code, "state": state}, follow_redirects=False
+    )
+    return landed.headers["location"]
+
+
+def test_a_person_the_issuer_logs_in_is_brought_back_to_the_page_they_asked_for(served, issuer):
+    asked = "/view/run/list?state=failed"
+    assert called_back(served(), issuer, asked) == asked
+
+
+@pytest.mark.adversarial
+@pytest.mark.parametrize("to", ["//elsewhere.example/", "https://elsewhere.example/", "/\\a"])
+def test_a_login_through_the_issuer_leads_only_to_a_page_of_this_server(served, issuer, to):
+    led = "/login?" + urlencode({"to": to})
+    client = served()
+    sent = client.get(led, follow_redirects=False)
+    state = parse_qs(urlsplit(sent.headers["location"]).query)["state"][0]
+    code = issuer.code_for(email="controller@firm.example")
+    landed = client.get(
+        "/signin/callback", params={"code": code, "state": state}, follow_redirects=False
+    )
+    assert landed.headers["location"] == "/"
+
+
+def test_a_person_who_logs_out_stays_out_until_they_choose_to_log_in(served, issuer):
+    """The issuer still knows them, so a page left open in another tab waits for their choice."""
+    client = served()
+    signed_in(client, issuer, email="controller@firm.example")
+    assert "<button>Logout</button>" in client.get("/logout").text
+    out = client.post("/logout", headers={"origin": ORIGIN})
+    assert (out.status_code, out.url.path) == (200, "/logout")
+    assert 'href="/login"' in out.text
+    left_open = {"hx-request": "true", "hx-current-url": f"{ORIGIN}/view/run/list?state=waiting"}
+    read_again = client.get("/view/run/list", headers=left_open, follow_redirects=False)
+    assert read_again.status_code == 401
+    assert 'href="/login?to=%2Fview%2Frun%2Flist%3Fstate%3Dwaiting"' in read_again.text
+
+
+@pytest.mark.adversarial
+def test_a_login_under_way_at_a_logout_starts_no_session(served, issuer):
+    client = served()
+    sent = client.get("/login", follow_redirects=False)
+    state = parse_qs(urlsplit(sent.headers["location"]).query)["state"][0]
+    client.post("/logout", headers={"origin": ORIGIN})
+    code = issuer.code_for(email="controller@firm.example")
+    called_back = client.get("/signin/callback", params={"code": code, "state": state})
+    assert called_back.status_code == 401
+    assert issuer.redeemed == []
+
+
+@pytest.mark.adversarial
+def test_a_callback_that_a_logout_overtakes_leaves_no_one_logged_in(served, issuer, monkeypatch):
+    """The browser's next page waits for its person to choose the login: the issuer still knows
+    them, and would log them in again unasked."""
+    client = served()
+    redeem = issuer.token
+
+    def logged_out_meanwhile(*args: Any, **claims: Any) -> str:
+        client.post("/logout", headers={"origin": ORIGIN}, follow_redirects=False)
+        return redeem(*args, **claims)
+
+    monkeypatch.setattr(issuer, "token", logged_out_meanwhile)
+    assert signed_in(client, issuer, email="controller@firm.example") == 303
+    assert HOST_SESSION in client.cookies
+    assert client.get("/run/list").status_code == 401
+
+    landed = client.get("/view/run/list")
+    assert (landed.status_code, landed.url.path) == (200, "/logout")
+    assert 'href="/login"' in landed.text
+
+    monkeypatch.setattr(issuer, "token", redeem)
+    assert signed_in(client, issuer, email="controller@firm.example") == 303
+    assert client.get("/run/list").status_code == 200
+
+
+def test_a_login_begun_in_one_tab_leaves_the_session_of_another(served, issuer):
+    client = served()
+    signed_in(client, issuer, email="controller@firm.example")
+    client.get("/login", follow_redirects=False)
+    assert client.get("/run/list").status_code == 200
+
+
+@pytest.mark.parametrize("to", ["/view/run/graph?" + "pick=a&" * 1000, "/" + '"' * 900])
+def test_a_page_whose_address_a_cookie_cannot_carry_leaves_the_login_to_land_at_home(
+    served, issuer, to
+):
+    client = served()
+    sent = client.get("/login", params={"to": to}, follow_redirects=False)
+    assert len(sent.headers["set-cookie"]) < 4096
+    state = parse_qs(urlsplit(sent.headers["location"]).query)["state"][0]
+    code = issuer.code_for(email="controller@firm.example")
+    landed = client.get(
+        "/signin/callback", params={"code": code, "state": state}, follow_redirects=False
+    )
+    assert landed.headers["location"] == "/"
+
+
+@pytest.mark.adversarial
+def test_an_open_page_s_unreadable_address_leads_back_to_the_page_it_read(served):
+    left_open = {"hx-request": "true", "hx-current-url": "https://["}
+    refused = served().get("/view/run/list", headers=left_open, follow_redirects=False)
+    assert refused.status_code == 401
+    assert 'href="/login?to=%2Fview%2Frun%2Flist"' in refused.text
+
+
 def test_a_callback_whose_state_is_not_the_one_sent_is_refused(served, issuer):
     client = served()
-    client.get("/signin", follow_redirects=False)
+    client.get("/login", follow_redirects=False)
     code = issuer.code_for(email="controller@firm.example")
     called_back = client.get("/signin/callback", params={"code": code, "state": "another"})
     assert called_back.status_code == 401
@@ -185,11 +297,11 @@ def test_a_callback_whose_state_is_not_the_one_sent_is_refused(served, issuer):
 
 def test_a_code_the_issuer_no_longer_redeems_is_a_sign_in_to_start_again(served, issuer):
     client = served()
-    sent = client.get("/signin", follow_redirects=False)
+    sent = client.get("/login", follow_redirects=False)
     state = parse_qs(urlsplit(sent.headers["location"]).query)["state"][0]
     called_back = client.get("/signin/callback", params={"code": "spent", "state": state})
     assert called_back.status_code == 401
-    assert called_back.json()["start"] == "/signin"
+    assert called_back.json()["start"] == "/login"
 
 
 @pytest.mark.parametrize(
@@ -270,14 +382,20 @@ def test_a_session_the_server_did_not_sign_is_refused(served, issuer, tampered):
     assert client.get("/run/list").status_code == 401
 
 
+def carried(client: TestClient, to: TestClient) -> TestClient:
+    """`to`, holding every cookie `client` holds."""
+    for name, value in client.cookies.items():
+        to.cookies.set(name, value)
+    return to
+
+
 @pytest.mark.adversarial
 def test_a_session_signed_under_another_key_is_refused(served, issuer, monkeypatch):
     client = served()
     signed_in(client, issuer, email="controller@firm.example")
-    session = client.cookies[HOST_SESSION]
+    assert carried(client, served()).get("/run/list").status_code == 200
     monkeypatch.setitem(HELD, SESSION_KEY, "another key")
-    fresh = served()
-    fresh.cookies.set(HOST_SESSION, session)
+    fresh = carried(client, served())
     assert fresh.get("/run/list").status_code == 401
 
 
@@ -310,7 +428,7 @@ def test_a_request_is_answered_only_at_the_deployment_s_origin(
     client = served(oidc(trusted_proxies=proxies), base=base)
     answer = client.get("/run/list", headers={"authorization": f"Bearer {token}", **headers})
     assert answer.status_code == (200 if admitted else 401)
-    assert (client.get("/signin", headers=headers, follow_redirects=False).status_code == 307) == (
+    assert (client.get("/login", headers=headers, follow_redirects=False).status_code == 307) == (
         admitted
     )
 
@@ -319,10 +437,10 @@ def test_a_request_is_answered_only_at_the_deployment_s_origin(
 def test_a_session_acts_and_signs_out_only_from_the_deployment_s_own_pages(served, issuer):
     client = served()
     signed_in(client, issuer, email="controller@firm.example")
-    refused = client.post("/signout", headers={"origin": "https://elsewhere.example"})
+    refused = client.post("/logout", headers={"origin": "https://elsewhere.example"})
     assert refused.status_code == 403
     assert client.get("/run/list").status_code == 200
-    client.post("/signout", headers={"origin": ORIGIN}, follow_redirects=False)
+    client.post("/logout", headers={"origin": ORIGIN}, follow_redirects=False)
     assert client.get("/run/list").status_code == 401
 
 
@@ -340,7 +458,7 @@ class _Later:
 @pytest.mark.adversarial
 def test_a_sign_in_in_progress_expires(served, issuer, monkeypatch):
     client = served()
-    sent = client.get("/signin", follow_redirects=False)
+    sent = client.get("/login", follow_redirects=False)
     state = parse_qs(urlsplit(sent.headers["location"]).query)["state"][0]
     monkeypatch.setattr("effective.signin.time", _Later(SIGNING_IN_SECONDS + 1))
     code = issuer.code_for(email="controller@firm.example")
@@ -468,9 +586,8 @@ def test_an_id_token_must_be_issued_to_this_client_about_a_subject(served, issue
 def test_the_session_is_a_cookie_only_the_origin_s_host_may_set(served, issuer):
     client = served()
     signed_in(client, issuer, email="controller@firm.example")
-    session = client.cookies[HOST_SESSION]
-    fresh = served()
-    fresh.cookies.set(SESSION, session)
+    fresh = carried(client, served())
+    fresh.cookies.set(SESSION, fresh.cookies.pop(HOST_SESSION))
     assert fresh.get("/run/list").status_code == 401
     (cookie,) = [c for c in client.cookies.jar if c.name == HOST_SESSION]
     assert (cookie.secure, cookie.path, cookie.domain_specified) == (True, "/", False)
@@ -480,9 +597,8 @@ def test_the_session_is_a_cookie_only_the_origin_s_host_may_set(served, issuer):
 def test_a_session_from_another_deployment_with_the_same_key_is_refused(served, issuer):
     client = served()
     signed_in(client, issuer, email="controller@firm.example")
-    session = client.cookies[HOST_SESSION]
     other = served(oidc(origin="https://other.example"), base="https://other.example")
-    other.cookies.set(HOST_SESSION, session)
+    carried(client, other)
     assert other.get("/run/list").status_code == 401
 
 

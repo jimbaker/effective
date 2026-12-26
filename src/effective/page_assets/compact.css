@@ -1,0 +1,15 @@
+/* The operating pages of a system whose theme is `compact`: more of a run in one window, for a person
+   who works in them all day. No text is under 11px. */
+@layer pages {
+  :root {
+    --space-1: .125rem; --space-2: .3rem; --space-3: .45rem; --space-4: .65rem; --space-5: .8rem;
+    --space-6: .9rem; --space-8: 1.1rem; --space-10: 1.4rem; --space-12: 1.75rem;
+    --text-1: max(11px, 1.25rem); --text-2: max(11px, 1.125rem); --text-3: max(11px, 1rem);
+    --text-4: max(11px, .9375rem); --text-5: max(11px, .875rem);
+    --text-6: max(11px, .8125rem); --text-7: max(11px, .75rem); --text-8: max(11px, .6875rem);
+    --leading-normal: 1.35;
+  }
+  body { font-size: var(--text-6); }
+  main, body > footer { max-width: 100rem; }
+  .run { --above: 15rem; }
+}

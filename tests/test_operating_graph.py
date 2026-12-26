@@ -4,6 +4,7 @@ of one span file when the operator names it, and the steps and spans that join l
 import io
 import json
 import re
+from contextlib import contextmanager
 from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
@@ -13,8 +14,8 @@ import pytest
 from _office import office_store, work
 from fastapi.testclient import TestClient
 
-from effective import nouns, operating
-from effective.api import call_tool
+from effective import nouns, operating, runread
+from effective.api import await_event, call_tool
 from effective.cli import group
 from effective.command import Records
 from effective.command import run as run_command
@@ -25,6 +26,7 @@ from effective.handlers.durable import DurableHandler
 from effective.keys import Key
 from effective.operating_api import SignedIn, System, api
 from effective.operating_pages import graph_of
+from effective.ops import CONFIG_PARAM
 from effective.telemetry import Span, SpanSource, SpansUnread, otlp_jsonl_sink, traced
 
 pytestmark = pytest.mark.spine
@@ -333,6 +335,102 @@ def test_a_defect_in_measuring_a_run_is_raised_and_not_reported_as_unread_spans(
 
     with pytest.raises(ValueError, match="a fold invariant broke"):
         operating.run_graph(url, [UUID(task)], queue=queue, spans=source)
+
+
+def _asks():
+    """A run that reads a file, waits for an event, and reads another."""
+    yield from call_tool("read", {"path": "a"}, str)
+    yield from await_event("go", dict)
+    yield from call_tool("read", {"path": "b"}, str)
+    return "read"
+
+
+@pytest.fixture
+def moving(store):
+    """Two runs of `_asks`, of two configs, each parked on its event; a function that delivers it
+    and lets them finish; and the store's URL and queue."""
+    engine, url, queue = store
+
+    @engine.register_task("asks")
+    def asks(params, ctx):
+        interpreter = MeteredInterpreter(llm=lambda _op: ({}, Usage()), tools=lambda _op: "ran")
+        return DurableHandler(ctx, interpreter).run(_asks)
+
+    tasks = [engine.spawn("asks", {CONFIG_PARAM: {"digest": digest * 16}}) for digest in "ab"]
+    work(engine)
+
+    def move_on() -> None:
+        engine.emit_event("go", {})
+        work(engine)
+
+    return tasks, move_on, url, queue
+
+
+def _drawn_as(records) -> list[str]:
+    """The keys of the nodes a graph or a comparison holds."""
+    return [
+        r.node.key if isinstance(r, operating.NodeRecord) else r.key
+        for r in records
+        if isinstance(r, operating.NodeRecord | operating.ComparedRecord)
+    ]
+
+
+def _drawn_by(
+    verb: str, url: str, queue: str, tasks: list[UUID], spans: SpanSource | None = None
+) -> list[str]:
+    if verb == "compare":
+        return _drawn_as(operating.compare(url, [], queue=queue, spans=spans, task_ids=tasks))
+    return _drawn_as(operating.run_graph(url, tasks, queue=queue, spans=spans))
+
+
+@pytest.mark.parametrize("verb", ["graph", "compare"])
+def test_a_run_that_moves_on_while_its_spans_are_read_is_drawn_as_it_stood(moving, verb):
+    tasks, move_on, url, queue = moving
+
+    def drawn(spans: SpanSource | None = None) -> list[str]:
+        if verb == "compare":
+            return _drawn_as(operating.compare(url, [], queue=queue, spans=spans, task_ids=tasks))
+        return _drawn_as(operating.run_graph(url, tasks, queue=queue, spans=spans))
+
+    def moves_on(_task_id: str) -> str:
+        move_on()
+        return ""
+
+    stood = drawn()
+    assert "event;go" in stood
+    assert drawn(SpanSource(where="spans.jsonl", read=moves_on)) == stood
+    assert drawn() != stood
+
+
+@pytest.mark.parametrize("verb", ["graph", "compare"])
+def test_a_run_that_moves_on_between_two_reads_of_the_store_is_drawn_as_it_stood(
+    moving, monkeypatch, verb
+):
+    tasks, move_on, url, queue = moving
+    stood = _drawn_by(verb, url, queue, tasks)
+    opened = runread.opened
+
+    @contextmanager
+    def moves_on_after(*args, **kwargs):
+        with opened(*args, **kwargs) as reads:
+            yield reads
+        move_on()
+
+    monkeypatch.setattr(runread, "opened", moves_on_after)
+    assert _drawn_by(verb, url, queue, tasks) == stood
+
+
+def test_a_wait_of_another_run_that_names_no_event_leaves_a_run_s_graph_readable(store, tmp_path):
+    engine, url, queue = store
+    task = _ran(store, tmp_path / "spans.jsonl", kept=2)
+
+    @engine.register_task("strays")
+    def strays(params, ctx):
+        ctx.await_event(Key.parse("step;tool:read"))
+
+    engine.spawn("strays", {})
+    work(engine)
+    assert _drawn_as(operating.run_graph(url, [UUID(task)], queue=queue))
 
 
 def _served(url: str, queue: str, spans: SpanSource | None, views=None) -> TestClient:

@@ -124,26 +124,26 @@ def described(asked: ApprovalRecord | RunStatus) -> str | None:
             assert_never(unreachable)
 
 
-STAGES: Mapping[str, str] = {"tool:quote": "price it", "tool:place": "place the order"}
+PHASES: Mapping[str, str] = {"tool:quote": "price it", "tool:place": "place the order"}
 
 
-def stage(key: str) -> str:
-    """The stage a recorded step belongs to, by the step's key."""
+def phase(key: str) -> str:
+    """The phase a recorded step belongs to, by the step's key."""
     if key == GOVERNED.display() or "ledger;requested:" in key:
         return "price it"
     if "ledger;supply:" in key:
         return "get it allowed"
-    for step, named in STAGES.items():
+    for step, named in PHASES.items():
         if key.endswith(step):
             return named
     raise OutsideView("these are not an order's steps")
 
 
-def stages(graph: RunGraph) -> RunGraph:
-    return view.phased(graph, stage)
+def phases(graph: RunGraph) -> RunGraph:
+    return view.phased(graph, phase)
 
 
-VIEWS = {"stages": stages}
+VIEWS = {"phases": phases}
 
 SUPPLIES = System(describe=described, views=VIEWS)
 """The supplies system, as its command line and its pages mount it."""

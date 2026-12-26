@@ -42,6 +42,7 @@ Following `effective.cards.render_html`: the fragment carries semantic classes a
 owns the CSS (`GRAPH_CSS` is a default a host page may replace).
 """
 
+from collections.abc import Mapping
 from itertools import pairwise
 from math import hypot
 from string.templatelib import Template
@@ -49,8 +50,17 @@ from string.templatelib import Template
 from tdom import Markup
 from tdom import svg as render_svg
 
-from effective.graph.layout.model import EdgeSection, Geometry, LayoutGraph, LayoutNode, Rect
-from effective.graph.view import format_cost, format_duration
+from effective.graph.layout.model import (
+    EdgeSection,
+    Geometry,
+    LayoutGraph,
+    LayoutNode,
+    Point,
+    Rect,
+)
+from effective.graph.selection import Mark
+from effective.graph.view import COMMITTED, PARKED, format_cost, format_duration
+from effective.markdown import plain
 
 GRAPH_CSS = """
 .ev-g {
@@ -63,6 +73,7 @@ GRAPH_CSS = """
   --ev-green: #5f8a44;
   --ev-parked: #c07408;
   --ev-failed: #96261c;
+  --ev-chosen: #2f62b5;
   font-family: ui-sans-serif, system-ui, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -76,6 +87,7 @@ GRAPH_CSS = """
     --ev-green: #94b56e;
     --ev-parked: #bf8a22;
     --ev-failed: #d95a6e;
+    --ev-chosen: #6f9be8;
   }
 }
 .ev-g-node rect, .ev-g-node polygon, .ev-g-node path, .ev-g-node ellipse {
@@ -96,7 +108,15 @@ GRAPH_CSS = """
 .ev-g-edge path { fill: none; stroke: var(--ev-line); stroke-width: 1.5; }
 .ev-g-edge--feedback path { stroke: var(--ev-ink-muted); stroke-dasharray: 6 4; }
 .ev-g-edge--commit-order path { stroke-dasharray: 2 4; }
-.ev-g-edge text { fill: var(--ev-ink-muted); font-size: 10px; }
+.ev-g-edge text { fill: var(--ev-ink-muted); font-size: 11px; }
+.ev-g-node .ev-g-mark {
+  fill: color-mix(in srgb, var(--ev-chosen), transparent 82%); stroke: var(--ev-chosen);
+  stroke-width: 2.5; stroke-dasharray: none; opacity: 1;
+}
+.ev-g-node .ev-g-mark--some { fill: none; stroke-dasharray: 7 4; }
+.ev-g-node .ev-g-chosen { fill: var(--ev-ink); font-size: 11px; font-weight: 600; }
+.ev-g a { cursor: pointer; text-decoration: none; }
+.ev-g a:focus-visible { outline: 3px solid var(--ev-chosen); outline-offset: 6px; }
 .ev-g-arrowhead { fill: var(--ev-line); stroke: none; }
 .ev-g-arrowhead--feedback { fill: var(--ev-ink-muted); }
 """.strip()
@@ -128,10 +148,15 @@ The kind's stroke is `--ev-line`, and `--ev-ink-muted` for a `ledger`:
 |----------------|---------------|---------------|---------------|-------------------------|
 | `committed`    | the kind's    | 1.5           | the kind's    | the cost or duration,   |
 |                |               |               |               | whichever is measured   |
-| `parked`       | `--ev-parked` | 3             | solid         | `parked`                |
+| `parked`       | `--ev-parked` | 3             | solid         | `waiting`               |
 | `failed`       | `--ev-failed` | 3             | solid         | `failed`                |
 | `refused`      | `--ev-failed` | 3             | `4 3`         | `refused`               |
 | `hypothetical` | the kind's    | 1.5           | `5 4`, 0.75   | `hypothetical`          |
+
+**A person's selection is drawn around a node**, so the node keeps its kind and its state. Its blue
+(`#2f62b5`, and `#6f9be8` on dark) passes the same validator beside parked and failed, and its line
+says what the hue does: solid and filled around a node chosen whole, dashed around one chosen in
+part, with how many of its steps are.
 
 Dark mode overrides **values, and keeps the rules**: the custom properties are redeclared on
 `.ev-g` and every selector below is written once. A host page can rebrand the same rendered SVG by
@@ -153,10 +178,15 @@ property (`fill="var(--ev-line)"` is invalid SVG), and a literal fill here would
 a host page could not restyle."""
 
 
+def state_said(state: str) -> str:
+    """A node's state in the word an operator reads of a run: one that is `parked` is waiting."""
+    return "waiting" if state == PARKED else state
+
+
 def _detail(node: LayoutNode) -> str:
     """The node's second line: the state when it is other than `committed`, then cost and
     duration."""
-    parts = [node.state] if node.state != "committed" else []
+    parts = [state_said(node.state)] if node.state != COMMITTED else []
     # `is not None`: a measured-and-free `0.0` renders as `$0.0000`; an unmeasured `None`
     # renders nothing. `to_mermaid` carries the argument and draws the same way.
     if node.cost is not None:
@@ -185,16 +215,37 @@ def _hexagon(box: Rect) -> str:
     return " ".join(f"{x:g},{y:g}" for x, y in points)
 
 
+TURN = 20.0
+"""The most pixels a corner's curve takes of each segment beside it."""
+
+
 def _path(section: EdgeSection) -> str:
-    """An SVG path `d`: a number list too, so an f-string formats it (see `_hexagon`)."""
-    return " ".join(
-        f"{'M' if index == 0 else 'L'} {point.x:g} {point.y:g}"
-        for index, point in enumerate(section.points)
-    )
+    """An SVG path `d` along the route, each corner rounded by a curve. The curve takes the same
+    length of both segments beside the corner: `TURN`, or half the shorter one if that is less. So
+    curves never overlap, and the last segment ends straight, at its arrowhead."""
+    first, *corners, last = section.points
+    turns = []
+    for before, corner, after in zip(section.points, corners, section.points[2:], strict=False):
+        reach = min(TURN, _between(before, corner) / 2, _between(corner, after) / 2)
+        leaves, joins = _toward(corner, before, reach), _toward(corner, after, reach)
+        turns.append(
+            t" L {leaves.x:g} {leaves.y:g} Q {corner.x:g} {corner.y:g} {joins.x:g} {joins.y:g}"
+        )
+    return plain(t"M {first.x:g} {first.y:g}{turns} L {last.x:g} {last.y:g}")
+
+
+def _between(start: Point, end: Point) -> float:
+    return hypot(end.x - start.x, end.y - start.y)
+
+
+def _toward(start: Point, end: Point, reach: float) -> Point:
+    """The point `reach` from `start` toward `end`, or `start` where the two are one point."""
+    ratio = reach / span if (span := _between(start, end)) else 0.0
+    return Point(start.x + (end.x - start.x) * ratio, start.y + (end.y - start.y) * ratio)
 
 
 def _midpoint(section: EdgeSection) -> tuple[float, float]:
-    """Halfway ALONG the polyline, measured by length.
+    """Halfway along the route, measured by length before its corners are curved.
 
     An orthogonal route's vertices are unevenly spaced, so the middle vertex `points[len // 2]`
     can land on the arrowhead, where the traversal count would cover it."""
@@ -280,7 +331,33 @@ def _badge(node: LayoutNode, box: Rect) -> Template | str:
     )
 
 
-def _node(node: LayoutNode, box: Rect) -> Template:
+MARK_GAP = 5.0
+"""How far outside a node's box the mark of a selection is drawn."""
+
+
+def _marked(mark: Mark | None, box: Rect) -> Template | str:
+    if mark is None or not mark.chosen:
+        return ""
+    some = " ev-g-mark--some" if mark.partial else ""
+    count = (
+        t'<text class="ev-g-chosen" text-anchor="end" x="{box.x + box.width:g}" '
+        t'y="{box.y + box.height + MARK_GAP + 12:g}">{str(mark)}</text>'
+        if mark.partial
+        else ""
+    )
+    return (
+        t'<rect class="ev-g-mark{some}" x="{box.x - MARK_GAP:g}" y="{box.y - MARK_GAP:g}" '
+        t'width="{box.width + 2 * MARK_GAP:g}" height="{box.height + 2 * MARK_GAP:g}" rx="10">'
+        t"</rect>{count}"
+    )
+
+
+def _node(
+    node: LayoutNode,
+    box: Rect,
+    mark: Mark | None = None,
+    link: Mapping[str, str] | None = None,
+) -> Template:
     """One box, as a `Template`.
 
     A `str` interpolated into a `Template` is escaped as text (the splice rule), so a `_node`
@@ -288,12 +365,13 @@ def _node(node: LayoutNode, box: Rect) -> Template:
     document only by concatenation, outside the processor."""
     classes = f"ev-g-node ev-g-node--{node.kind} ev-g-node--{node.state}"
     label_y = box.y + box.height / 2 + (-2 if _detail(node) else 5)
-    return t"""<g class="{classes}" data-node-id="{node.id}">
-      {t"<title>{node.id}</title>"}
-      {_shape(node, box)}
+    drawn = t"""{_marked(mark, box)}{_shape(node, box)}
       <text x="{box.x + 14:g}" y="{label_y:g}">{node.label}</text>
       {_detail_line(node, box)}
-      {_badge(node, box)}
+      {_badge(node, box)}"""
+    return t"""<g class="{classes}" data-node-id="{node.id}">
+      {t"<title>{node.id}</title>"}
+      {drawn if link is None else t"<a {link}>{drawn}</a>"}
     </g>"""
 
 
@@ -332,8 +410,11 @@ def to_svg(
     *,
     inline_css: bool = False,
     title: str | None = None,
+    marks: Mapping[str, Mark] | None = None,
+    links: Mapping[str, Mapping[str, str]] | None = None,
 ) -> str:
-    """Render a laid-out graph.
+    """Render a laid-out graph. `marks` says how much of each node, by id, a person has chosen, and
+    `links` makes a node a link of the attributes it gives.
 
     `inline_css=True` produces a standalone file (a report, a snapshot); the default emits a bare
     fragment for a page that already carries `GRAPH_CSS`.
@@ -352,7 +433,11 @@ def to_svg(
         for edge in graph.edges
         if edge.id in routes
     ]
-    nodes = [_node(node, placed[node.id]) for node in graph.nodes if node.id in placed]
+    nodes = [
+        _node(node, placed[node.id], (marks or {}).get(node.id), (links or {}).get(node.id))
+        for node in graph.nodes
+        if node.id in placed
+    ]
 
     return render_svg(t"""<svg class="ev-g" xmlns="http://www.w3.org/2000/svg"
       viewBox="{frame.x:g} {frame.y:g} {width:g} {height:g}"
@@ -365,4 +450,4 @@ def to_svg(
     </svg>""")
 
 
-__all__ = ["ARROWS", "GRAPH_CSS", "HEXAGONAL", "to_svg"]
+__all__ = ["ARROWS", "GRAPH_CSS", "HEXAGONAL", "state_said", "to_svg"]

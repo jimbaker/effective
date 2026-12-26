@@ -354,7 +354,7 @@ class Requesting(QueueOptions):
     roles=(OPERATOR,),
 )
 def request(chosen: Requesting, firm: Requests) -> list[RunRequestRecord] | Refusal:
-    """Write a case as a request `run start -` reads.
+    """Write a case as a run request.
 
     Opens the case in the deployment's books, and pins the request to the firm's knowledge as
     the store now keeps it. The request names its key, so a request sent twice starts one run."""

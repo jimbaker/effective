@@ -574,6 +574,14 @@ def test_a_verb_s_roles_grant_it_in_a_deployment_s_default_roles(monkeypatch):
     assert granted[nouns.MANAGER] == ()
 
 
+@pytest.mark.parametrize("named", [(), (nouns.ADMIN,)], ids=["no role", "admin"])
+def test_an_admin_is_granted_each_verb_once_whichever_roles_it_names(named):
+    noted = Noun("noted", "notes a system keeps")
+    noted.verb("noted show", calls=kept, acts=False, roles=named)(first)
+    every = [verb.name for verb in nouns.verbs(lambda _engine: None, nouns=(noted,))]
+    assert sorted(nouns.default_roles((noted,))[nouns.ADMIN]) == sorted(every)
+
+
 class Shelf:
     """What a system provides its verbs: here, a count of the times it was asked for."""
 

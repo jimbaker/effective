@@ -148,6 +148,11 @@ def _value(counted: str, claims: Sequence[Mapping[str, Any]]) -> Value:
     return Value(next(spelled, counted), tuple(sources[url] for url in sorted(sources)))
 
 
+type Ended = Literal["settled", "steps", "leads", "budget", "service limit"]
+"""What ends a search: two sites agree on every fact, its rounds or its leads run out, or its own
+budget or a limit all questions share refuses more."""
+
+
 @dataclass(frozen=True)
 class Asked:
     """One time a question was asked: the run, what it was asked, and its report once it
@@ -172,6 +177,19 @@ class Asked:
         if self.report is None:
             return ()
         return facts(self.wanted.cells, self.report, judged=self.wanted.reconcile is not None)
+
+    @property
+    def ended(self) -> Ended | None:
+        """What ended its search, once it completed."""
+        if self.report is None:
+            return None
+        match self.report["stopped"], self.report.get("refused"):
+            case "settled" | "steps" | "leads" as how, _:
+                return how
+            case _, "budget":
+                return "budget"
+            case _:
+                return "service limit"
 
     @property
     def found(self) -> int:

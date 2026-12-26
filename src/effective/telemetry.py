@@ -323,13 +323,16 @@ _MEASURED = (
     "effective.cost.usd",
     "effective.cache_hit_ratio",
     "effective.latency_s",
+)
+"""The usage attributes a measurement reads, of `Usage.as_attributes()`."""
+_REUSED = (
     "effective.reused",
     "effective.reused.cost",
     "effective.reused.prompt_tokens",
     "effective.reused.completion_tokens",
 )
-"""The usage attributes a measurement reads: `Usage.as_attributes()`'s, and a reused answer's."""
-_TYPED = frozenset((*_MEASURED, "effective.iteration"))
+"""The fields a measurement reads: whether an answer was reused, and what it took when asked."""
+_TYPED = frozenset((*_MEASURED, *_REUSED, "effective.iteration"))
 """The attributes a span's writer gives as a number or a boolean."""
 
 
@@ -338,11 +341,11 @@ def measured_only(sink: Sink, *, key: bytes | None = None) -> Sink:
 
     A span keeps what a measurement reads and what the program, not the data, names: its kind,
     placed key, run, turn, execution, and attempt; its status, severity, duration, and parent;
-    the tool or agent it ran and the source line it ran at; the type of an error; and the usage
-    attributes `_MEASURED` names, numbers and booleans only. Its messages, fields, and error text
-    are dropped, and its name is rebuilt (`_program_name`), since an event's name is its rendered
-    message. An operation's name is rebuilt as it was built (`tool.read.0`, `LM.0`), so its span
-    id is unchanged.
+    the tool or agent it ran and the source line it ran at; the type of an error; and, where
+    they are numbers or booleans, the usage `_MEASURED` names and the fields `_REUSED` names. Its
+    messages, other fields, and error text are dropped, and its name is rebuilt
+    (`_program_name`), since an event's name is its rendered message. An operation's name is
+    rebuilt as it was built (`tool.read.0`, `LM.0`), so its span id is unchanged.
 
     Any other span is named by a digest keyed with a secret, `key` or one this wrapper draws
     once, so its deliveries share one id while no reader can test a guessed message against it.
@@ -350,11 +353,12 @@ def measured_only(sink: Sink, *, key: bytes | None = None) -> Sink:
     key = token_bytes(32) if key is None else key
 
     def emit(span: Span) -> None:
-        usage = {
-            name: value
-            for name, value in span.usage_attributes.items()
-            if name in _MEASURED and isinstance(value, int | float | bool)
-        }
+        read = [(name, span.usage_attributes.get(name)) for name in _MEASURED]
+        # A span that came through this wrapper already holds its reuse among its usage.
+        read += [
+            (name, span.fields.get(name, span.usage_attributes.get(name))) for name in _REUSED
+        ]
+        usage = {name: value for name, value in read if isinstance(value, int | float | bool)}
         sink(
             Span(
                 name=_program_name(span, key),

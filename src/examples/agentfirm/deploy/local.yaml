@@ -1,5 +1,6 @@
-# The firm on one machine: its books and spans in the working directory, and four people who
-# operate it. `ops` reads what the auditor does, the approvals waiting among it.
+# The firm on one machine: its books and spans in the working directory, and the people who
+# operate it. `ops` reads what the auditor does, the approvals waiting among it, and `admin` holds
+# every verb.
 books: {kind: scripted, at: books.json}
 critic: true
 budget: null
@@ -13,3 +14,4 @@ operating:
     - {name: ops, roles: [operator, auditor]}
     - {name: auditor, roles: [auditor]}
     - {name: cfo, roles: [manager]}
+    - {name: admin, roles: [admin]}

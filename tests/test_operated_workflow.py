@@ -53,15 +53,15 @@ def test_an_order_is_priced_allowed_and_placed_and_every_page_says_what_it_is(
         row["row"]["kind"]
         for row in map(json.loads, ran("ledger", "show", listed["run_id"]).splitlines())
     }
-    drawn = ran("run", "graph", listed["task_id"], "--view", "stages").splitlines()
-    stages = [one["node"]["key"] for one in map(json.loads, drawn) if one["kind"] == "node"]
-    assert stages == ["price it", "get it allowed", "place the order"]
+    drawn = ran("run", "graph", listed["task_id"], "--view", "phases").splitlines()
+    phases = [one["node"]["key"] for one in map(json.loads, drawn) if one["kind"] == "node"]
+    assert phases == ["price it", "get it allowed", "place the order"]
 
     served = []
     monkeypatch.setattr("effective.serving.uvicorn.run", lambda app, **_: served.append(app))
     assert run_command(system["program"](), ["serve", "--store", url, "--queue", queue]) == 0
     with TestClient(served[0], base_url=HERE) as client:
-        client.post("/signin", data={"name": "ops"}, headers={"origin": HERE})
+        client.post("/login", data={"name": "ops"}, headers={"origin": HERE})
         assert "order 12 of filter" in client.get("/view/run/list").text
         graph = client.get("/view/run/graph", params={"task": listed["task_id"]}).text
     assert "get it allowed" in graph
@@ -97,9 +97,9 @@ def test_a_run_asked_with_a_param_only_the_substrate_writes_is_refused(store, ma
     assert operating.runs(url, queue=queue) == []
 
 
-def test_a_run_the_system_did_not_write_has_no_words_and_no_stages():
+def test_a_run_the_system_did_not_write_has_no_words_and_no_phases():
     for name, params in (("order", {}), ("order", None), ("other", {"item": "a", "count": 1})):
         run = RunStatus(uuid4(), name, RunState.READY, "pending", params=params)
         assert system["described"](run) is None
     with pytest.raises(operating.OutsideView):
-        system["stage"]("step;tool:other")
+        system["phase"]("step;tool:other")

@@ -12,7 +12,7 @@ The tree is complete and binary, `DEPTH` levels below the root, and a node is it
 indices. A leaf answers its path and a join concatenates, so a halving answers its leaves in order.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -22,6 +22,7 @@ import pytest
 from _authority import approving, escalating
 from _conformance import Fault, FaultPosition, private
 from _shapes import Program, Shape, agree, ledger_ids, placed, run, sweep, sweep_pairs
+from _sweeps import crash_class, first_of_each, some_pairs
 from pydantic import TypeAdapter
 
 from effective.api import Effect, append_ledger, call_tool, gather, scoped
@@ -427,7 +428,7 @@ def test_two_crashes_in_a_tree_search_converge(backend):
     """A row whose rollouts run in gathered branches, beside the watched descent's single
     thread."""
     first, *_ = SEARCH.spellings
-    assert sweep_pairs(backend, SEARCH, first) > 0
+    assert sweep_pairs(backend, SEARCH, first, choose=some_pairs(backend)) > 0
 
 
 # --- each round of a search keeps its approvals and spawns apart --------------------------------
@@ -773,7 +774,14 @@ def test_a_crash_at_every_step_and_join_of_every_task_converges(backend):
     assert len(cells) == len(set(cells))
     assert sum(label.startswith("join") for _path, label in cells) == 2 * (2**budget - 1)
 
-    for path, label in cells:
+    def kind(cell: tuple[str, str]) -> Hashable:
+        """The root's task joins, a leaf's answers its parent, and one between does both."""
+        path, label = cell
+        joins = any(at == path and named.startswith("join") for at, named in cells)
+        what, _, step = label.replace("{", "").replace("}", "").rpartition(" ")
+        return (path == ROOT, joins, what, crash_class(step))
+
+    for path, label in first_of_each(backend, cells, kind):
         run_id = str(uuid4())
         match label.split():
             case ["join", spawn]:

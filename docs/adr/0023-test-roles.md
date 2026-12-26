@@ -119,6 +119,30 @@ cases as scripted ones, and that ratio is what says the sampling does work.
 had two rules that were wrong in ways no run of it could show, so each case there records the
 mutation that reddens it.
 
+### 4b. Sampling crash sweeps on Postgres
+
+A workflow of `n` ops has `n` points to crash at and `n(n - 1)/2` pairs of them, and a sweep runs the
+workflow again for each. On Postgres a few of these take minutes of a worker's
+time. Under `just test` and `just check` those few sample their crashes there, by the rules in
+[`tests/_sweeps.py`](../../tests/_sweeps.py):
+
+| a sweep over | the sample takes |
+|---|---|
+| ops | the first of each class: an op's name without the record it is about |
+| a wait's checks | the first of each class, and the first made again under one name, which can find an answer that came since |
+| pairs of checkpoints | the first pair of each two classes, in sequence and in two branches apart |
+| the tasks of a tree | the first of each class in the root, in a task between, and in a leaf |
+| schedules of two branches | the first for each order in which the branches claim what they compete for |
+
+Every sweep is whole on SQLite, and under `just test-full`, which CI runs, `just check-full`,
+`just pytest`, and `just cov`. A test named for every op or schedule means those of a whole sweep.
+
+Two ops of one class can still reach different states of the store, so a sample can miss a fault the
+whole sweep finds. The proof that a recorded answer replays
+([`replay`](../../formal/sketches/replay.md)) covers single ops of the model. Branches, and a call cut off
+before its answer is recorded, rest on these sweeps. Before a sweep opts in, plant faults in the
+engine and compare what the sample and the whole catch.
+
 ## 5. The second Lean-to-tests edge: the model as a row generator
 
 [ADR-0016](0016-formalization-and-operational-semantics.md) partitions assurance into three tiers, tests the third. Where a proof tier stops, it hands

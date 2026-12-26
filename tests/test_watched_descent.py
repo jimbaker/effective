@@ -55,6 +55,7 @@ from _shapes import (
     sweep,
     sweep_pairs,
 )
+from _sweeps import some_pairs
 
 from effective.api import Effect, append_ledger, call_tool, quorum, scoped
 from effective.choice import Chosen, Impossible, TimedOut
@@ -268,7 +269,8 @@ def test_two_crashes_converge(backend, held):
     twice still leaves the clock where the next level to run needs it. One placement of the bound
     suffices, since the two cut the same level by the same stamps."""
     bound = BOUNDS["the stamp passes it"]
-    pairs = sweep_pairs(backend, watched_row(backend, held, bound), "unfold")
+    row = watched_row(backend, held, bound)
+    pairs = sweep_pairs(backend, row, "unfold", choose=some_pairs(backend))
     assert pairs > 0
 
 
