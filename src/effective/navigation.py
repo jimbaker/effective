@@ -42,6 +42,16 @@ class Place:
 
 
 @dataclass(frozen=True)
+class App:
+    """A system that shares a server with others: the `path` it is served under, as `firm`, the
+    `name` a person reads, and what it is `about`."""
+
+    path: str
+    name: str
+    about: str = ""
+
+
+@dataclass(frozen=True)
 class Section:
     """What Admin shows for one `noun`: its `name`, what its first place holds, and its places, the
     list first, then what else can be read, then the acts."""
@@ -300,6 +310,29 @@ def heading(granted: Sequence[Verb[Any]], verb: Verb[Any], record: Record | None
     return Heading(_place(granted, verb).name, above, places, verb.noun, verb.name)
 
 
+def trail(over: Heading) -> tuple[str, ...]:
+    """The names that tell a page from every other, the page's own first, for the title a browser's
+    tab, its history, and a screen reader give it:
+
+    | the page                    | its names                                                |
+    |-----------------------------|----------------------------------------------------------|
+    | one of several about a      | its name among them, then the thing's: `Ledger`, then    |
+    | thing                       | `settle INV-1 with ann`                                  |
+    | about a thing still to be   | its verb's, then its section's: `Run history`, then      |
+    | named                       | `Runs`                                                   |
+    | any other                   | its own, its section's, and that of the place above it:  |
+    |                             | `Compare`, then `Runs`                                   |
+    """
+    here = next((one.name for one in over.beside if one.verb == over.verb), over.title)
+    if here != over.title:
+        return here, over.title
+    section = plural(over.noun) if over.noun else over.title
+    above = section if over.above is None else over.above.name
+    unnamed = over.title == over.noun.capitalize()
+    own = over.verb.capitalize() if unnamed else over.title
+    return tuple(dict.fromkeys((own, section, above)))
+
+
 def _of_one(granted: Sequence[Verb[Any]], verb: Verb[Any], record: Record | None) -> Heading:
     noun = "run" if verb.noun in ABOUT_RUNS else verb.noun
     lists = [_place(granted, one) for one in granted if one.noun == noun and one.verb == "list"]
@@ -315,6 +348,7 @@ def _of_one(granted: Sequence[Verb[Any]], verb: Verb[Any], record: Record | None
 __all__ = [
     "INDEX",
     "OF_A_RUN",
+    "App",
     "Heading",
     "Opens",
     "Place",
@@ -331,4 +365,5 @@ __all__ = [
     "rows_of",
     "sections",
     "sentence",
+    "trail",
 ]

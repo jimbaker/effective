@@ -48,14 +48,15 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
+from hashlib import sha256
 from pathlib import PurePosixPath
 from string.templatelib import Template
 from threading import Lock, Thread
 from types import MappingProxyType
-from typing import Any, TextIO, assert_never, get_args
-from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
+from typing import Any, NamedTuple, TextIO, assert_never, get_args
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
 from fastapi import FastAPI, Request
@@ -79,13 +80,16 @@ from effective.config.combinator import (
     over_bindings,
     path,
 )
+from effective.display import CHOICES, KEPT_SECONDS, Display, chosen_in, cookies_of, display_of
 from effective.markdown import markdown, plain
 from effective.navigation import (
     OF_A_RUN,
+    App,
     Heading,
     Opens,
     Record,
     heading,
+    label,
     opened,
     rows_of,
 )
@@ -95,6 +99,7 @@ from effective.operating import (
     Describe,
     EventRecord,
     FileName,
+    Granting,
     Measured,
     Registration,
     RunRequestRecord,
@@ -108,13 +113,19 @@ from effective.operating import (
     workflows,
 )
 from effective.operating_pages import (
+    CHOOSING,
+    CONFIRMED,
+    DISPLAY,
     GRAPHED,
     PAGES,
     SCRIPT,
     Layout,
+    Shared,
     Shell,
     at,
     back_to,
+    confirm_page,
+    display_page,
     form_page,
     index_page,
     list_page,
@@ -169,11 +180,54 @@ class GrantUnserved(ValueError):
         return f"role {self.role} is granted {self.verb}, which the API does not offer"
 
 
+class NotConfirmable(ValueError):
+    """An act a page is told to ask about, or not to, that the API does not offer or that only
+    reads."""
+
+    def __init__(self, verb: str) -> None:
+        self.verb = verb
+
+    def __str__(self) -> str:
+        return f"{self.verb} cannot be asked about first: it is no act the API offers"
+
+
 class NotSignedIn(PermissionError):
     """A request to a verb that carries no identity the host's sign-in accepts."""
 
     def __str__(self) -> str:
         return "log in to use this server"
+
+
+class NotAdmitted(PermissionError):
+    """A request from a person who is logged in and has no role in the system it is to."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.name = name
+
+    def __str__(self) -> str:
+        return f"{self.name} has no role here"
+
+
+@dataclass(frozen=True)
+class Sharing:
+    """How a system shares a server with others, whose login they all use: the `path` the system
+    is served under, or an empty one for the server's own pages, the server's `theme`, the apps a
+    person may open, by their name (`opens`), and what the system's own app is called (`name`)."""
+
+    path: str
+    theme: Theme
+    opens: Callable[[str], Sequence[App]]
+    name: str = ""
+
+    def root(self, root: str) -> str:
+        """The root of the shared server, from the `root` the system is served under."""
+        return PurePosixPath("/", root.lstrip("/")).parent.as_posix() if self.path else root
+
+    def seen(self, root: str, who: str | None) -> Shared:
+        """The server as the person named `who` sees it, from the system's `root`."""
+        apps = () if who is None else self.opens(who)
+        return Shared(self.root(root), self.theme, apps, self.path, self.name)
 
 
 type Resume = Callable[[], object]
@@ -280,6 +334,23 @@ class BodyUnread(ValueError):
 
     def __str__(self) -> str:
         return f"{self.verb} cannot take this body: {self.why}"
+
+
+class NothingSent(ValueError):
+    """A page's form sent with none of the records its verb acts on: no row chosen, where the form
+    offers rows (`choosing`), or else no field filled in."""
+
+    def __init__(self, verb: Verb[Any], *, choosing: bool) -> None:
+        super().__init__(verb.name, choosing)
+        self.verb, self.choosing = verb, choosing
+
+    def __str__(self) -> str:
+        if self.choosing:
+            return "Nothing was chosen. Go back and choose at least one row."
+        first = self.verb.positional[0]
+        pasted = "paste at least one record"
+        takes = plain(t"name a {first}, or {pasted}") if first in offered(self.verb) else pasted
+        return plain(t"The form was empty. Go back and {takes}.")
 
 
 class NotVerified(PermissionError):
@@ -405,16 +476,25 @@ PAGE_PATH = re.compile(r"/|(/[a-z][a-z0-9-]*)+(/\{[a-z_]+\})?")
 
 
 @dataclass(frozen=True)
+class Titled:
+    """A page's `body` under a `title` of its own, for a page of one thing among many: the title is
+    its heading, and what a browser's tab and history call it."""
+
+    title: str
+    body: Template
+
+
+@dataclass(frozen=True)
 class Page:
     """A page of the system's own, served beside the operating pages to a signed-in person whose
     roles grant every verb `needs` names. `show` gives its body, which the pages' shell, styles,
-    and navigation surround; it is called in a worker thread, so it may read the store. `style`
-    is the CSS it adds. The page at `/` is where a person lands, and it leads one whose roles
-    lack what it needs to Admin."""
+    and navigation surround, or a `Titled` body, whose title replaces the page's own; it is called
+    in a worker thread, so it may read the store. `style` is the CSS it adds. The page at `/` is
+    where a person lands, and it leads one whose roles lack what it needs to Admin."""
 
     path: str
     title: str
-    show: Callable[[Visit], Template]
+    show: Callable[[Visit], Template | Titled]
     needs: tuple[str, ...]
     style: str = ""
 
@@ -517,12 +597,14 @@ def api(
     register: Registration | None = None,
     resume: Resume | None = None,
     grants: Grants | None,
+    confirm: Mapping[str, bool] = MappingProxyType({}),
     webhooks: Sequence[Webhook] = (),
     layout: Layout | None = None,
     signin: str | None = None,
     logout: str | None = None,
     spans: SpanSource | None = None,
     system: System = EFFECTIVE_ONLY,
+    sharing: Sharing | None = None,
 ) -> FastAPI:
     """The operating verbs over `store`'s `queue` at HTTP routes and on pages: effective's and the
     `system`'s own, with the system's `register` as the command line takes it. `authenticate` says
@@ -533,6 +615,8 @@ def api(
     |--------------------|----------------------------------------------------------------------|
     | `grants`           | the verbs each role grants; `None` grants every verb to everyone who |
     |                    | is logged in, and an empty mapping grants none                       |
+    | `confirm`          | whether a page asks a person before each act it names, in place of   |
+    |                    | what the act's declaration says (`confirms`)                         |
     | `resume`           | what runs after an act that succeeds and leaves a run for a worker   |
     |                    | (`resumes`)                                                          |
     | `webhooks`         | the system's webhooks                                                |
@@ -544,6 +628,9 @@ def api(
     | `spans`            | where the deployment keeps its runs' spans, which measure a graph;   |
     |                    | with `None`, its nodes have no measures                              |
     | `system`           | its verbs, its pages, its views beside effective's, and its theme    |
+    | `sharing`          | the server it shares with other systems, which then serves the login |
+    |                    | and logout; `authenticate` raises `NotAdmitted` for a person with no |
+    |                    | role in this one, who is answered 403, but may open the settings     |
 
     An act posted from one of the system's own pages returns there once it takes effect
     (`took_effect`).
@@ -567,11 +654,18 @@ def api(
         pages=system.pages,
         theme=system.theme,
         choices=_choices(register, all_views(views)),
+        sharing=sharing,
+        confirm=confirm,
     )
+    app.state.served = served
+    app.add_exception_handler(NotAdmitted, _kept_out(served))
     taken: set[str] = set()
     for role, granted in (grants or {}).items():
         if unserved := [name for name in granted if name not in declared]:
             raise GrantUnserved(role, unserved[0])
+    for name in confirm:
+        if name not in declared or not declared[name].acts:
+            raise NotConfirmable(name)
 
     def routed(at: PurePosixPath) -> str:
         if (path := at.as_posix()) in taken:
@@ -686,8 +780,8 @@ async def _resume(resume: Resume | None) -> tuple[bool, str | None]:
 class Served:
     """What every verb is served over: the store and its queue, the host's sign-in, the grants
     by role, the host's worker, where the deployment keeps its runs' spans, the system's views of
-    a run's graph, its pages, and its theme, and the values of each option that has a known few,
-    which a page offers as a menu."""
+    a run's graph, its pages, and its theme, the values of each option that has a known few,
+    which a page offers as a menu, and whether a page asks before an act (`confirm`)."""
 
     where: Mapping[str, str]
     authenticate: Authenticate
@@ -702,9 +796,26 @@ class Served:
     choices: Mapping[str, Sequence[str]] = field(default_factory=dict)
     logout: str | None = None
     verbs: Mapping[str, Verb[Any]] = field(default_factory=dict)
+    sharing: Sharing | None = None
+    confirm: Mapping[str, bool] = field(default_factory=dict)
+
+    def asks_before(self, verb: Verb[Any]) -> bool:
+        """Whether a page asks a person to confirm `verb` before it acts."""
+        return self.confirm.get(verb.name, verb.confirms)
+
+    def signin_root(self, root: str) -> str:
+        """The root of the server that logs people in, from the system's own `root`."""
+        return root if self.sharing is None else self.sharing.root(root)
 
 
-UNREAD = (CompositionRefused, ValidationError, ServerSets, GivenTwice, BodyUnread)
+UNREAD = (
+    CompositionRefused,
+    ValidationError,
+    ServerSets,
+    GivenTwice,
+    BodyUnread,
+    NothingSent,
+)
 """What a request the verb cannot read raises, which is 422."""
 
 type Given = dict[str, list[str]]
@@ -712,6 +823,14 @@ type Given = dict[str, list[str]]
 
 type Read = Callable[[], Awaitable[tuple[Given, bytes]]]
 """A request's options and its input, read once the request is admitted to the verb."""
+
+
+class PageAnswer(HTMLResponse):
+    """A page drawn for one person in one browser: a shared cache does not keep it, and the browser
+    asks for it again before it shows a copy."""
+
+    def __init__(self, content: str, status_code: int = 200) -> None:
+        super().__init__(content, status_code, {"Cache-Control": "private, no-cache"})
 
 
 async def signed_in(served: Served, request: Request) -> SignedIn:
@@ -738,16 +857,24 @@ async def answered(
 
 
 async def answered_to(
-    served: Served, verb: Verb[Any], who: SignedIn, read: Read
+    served: Served,
+    verb: Verb[Any],
+    who: SignedIn,
+    read: Read,
+    confirmed: Callable[[BaseModel], bool] = lambda _chosen: True,
 ) -> tuple[int, dict[str, Any]]:
     """The status and answer of `verb` to `who`, whose options and input `read` reads once a role
-    of theirs grants the verb: what every surface over HTTP renders, as JSON or as a page."""
+    of theirs grants the verb: what every surface over HTTP renders, as JSON or as a page. A
+    request that can be read and is not yet `confirmed` does nothing, and is answered with a
+    202."""
     if not granted(served, who, verb.name):
         return 403, _said([], str(NotPermitted(who, verb.name)))
     try:
         chosen, body = _options(served, verb, who, *await read())
     except UNREAD as refused:
         return 422, _said([], _unread(refused))
+    if not confirmed(chosen):
+        return 202, _said([], None)
     if verb.name == RESUMED_BY_THE_HOST:
         resumed, failed = await _resume(served.resume)
         return 200 if resumed else 409, _said([], failed, resumed)
@@ -834,25 +961,54 @@ def _serve_pages(
     index = routed(PurePosixPath("/", PAGES, "index"))
 
     async def listed(request: Request) -> Response:
-        root = request.scope.get("root_path", "")
         try:
             who = await signed_in(served, request)
         except NotSignedIn as refused:
             return _unsigned(served, request, refused)
-        return HTMLResponse(index_page(_shell(served, root, who)))
+        return PageAnswer(index_page(_shell(served, request, who)))
 
     app.add_api_route(index, listed, methods=["GET"], name="pages", include_in_schema=False)
+    _serve_for_anyone(app, served, routed)
+    for verb in served.verbs.values():
+        where = routed(PurePosixPath("/", PAGES, verb.noun, verb.verb))
+        methods = ["GET", "POST"] if verb.acts else ["GET"]
+        shown = _paged(verb, served)
+        app.add_api_route(where, shown, methods=methods, include_in_schema=False)
+
+
+def _serve_for_anyone(
+    app: FastAPI, served: Served, routed: Callable[[PurePosixPath], str]
+) -> None:
+    """What the pages need whoever opens them: their display settings, and their script."""
+    app.add_api_route(
+        routed(PurePosixPath("/", PAGES, DISPLAY)),
+        _displayed(served),
+        methods=["GET", "POST"],
+        include_in_schema=False,
+    )
     app.add_api_route(
         routed(PurePosixPath("/", PAGES, SCRIPT)),
         _scripted,
         methods=["GET"],
         include_in_schema=False,
     )
-    for verb in served.verbs.values():
-        where = routed(PurePosixPath("/", PAGES, verb.noun, verb.verb))
-        methods = ["GET", "POST"] if verb.acts else ["GET"]
-        shown = _paged(verb, served)
-        app.add_api_route(where, shown, methods=methods, include_in_schema=False)
+
+
+def _kept_out(served: Served) -> Callable[[Request, Any], Response]:
+    """The answer to a person with no role in the system: a page of the shared server's, with the
+    apps they may open, or a verb's answer as JSON."""
+
+    def answer(request: Request, refused: Any) -> Response:
+        said = _said([], str(refused))
+        if getattr(request.scope.get("route"), "name", None) in served.verbs:
+            return JSONResponse(said, 403)
+        shell = _shell(served, request, SignedIn(refused.name))
+        if (shared := shell.shared) is not None:
+            shell = replace(shell, root=shared.root, theme=shared.theme)
+        outside = replace(shell, links=(), granted=())
+        return PageAnswer(refused_page(403, said, outside), 403)
+
+    return answer
 
 
 def _scripted() -> Response:
@@ -862,10 +1018,64 @@ def _scripted() -> Response:
     return Response(script(), media_type="text/javascript", headers=kept)
 
 
-def _shell(served: Served, root: str, who: SignedIn | None = None) -> Shell:
-    """The shell of a page `who` is answered with, under `root`: a link to each page of the
-    system's at a fixed path whose needs they are granted, and the verbs they are granted. With
-    `who` as `None`, it has neither."""
+def _displayed(served: Served) -> Callable[[Request], Any]:
+    """The page of a browser's display settings, which anyone may open and save: it names no one's
+    data, and a page another site serves may not save them."""
+
+    async def shown(request: Request) -> Response:
+        root = request.scope.get("root_path", "")
+        if request.method == "POST":
+            if not _from_a_page_here(request):
+                return Response("save the settings from this server's own page", 403)
+            sent = parse_qs((await request.body()).decode(errors="replace"))
+            saved = urlunsplit(("", "", at(root, DISPLAY), "saved=1", ""))
+            answer = RedirectResponse(saved, 303)
+            _keep(answer, chosen_in({name: sent.get(name, [""])[-1] for name in CHOICES}))
+            return answer
+        try:
+            who = await signed_in(served, request)
+        except NotSignedIn, NotAdmitted:
+            who = None
+        kept = "saved" in request.query_params
+        return PageAnswer(display_page(_shell(served, request, who), kept=kept))
+
+    return shown
+
+
+def _from_a_page_here(request: Request) -> bool:
+    """Whether a form was sent from a page of this server: the browser says that it was
+    (`Sec-Fetch-Site`), or, over plain HTTP to another machine, where a browser leaves that out,
+    the page's origin names the host the request does."""
+    site = request.headers.get("sec-fetch-site")
+    if site is not None:
+        return site == "same-origin"
+    origin = request.headers.get("origin", "")
+    return urlsplit(origin).netloc == request.headers.get("host", "")
+
+
+def _keep(answer: Response, display: Display) -> None:
+    """Have the browser keep `display`, in cookies the pages' script may read and write."""
+    for name, value in cookies_of(display).items():
+        if value is None:
+            answer.delete_cookie(name, path="/", samesite="lax")
+        else:
+            answer.set_cookie(name, value, max_age=KEPT_SECONDS, path="/", samesite="lax")
+
+
+def _shell(served: Served, request: Request, who: SignedIn | None = None) -> Shell:
+    """The shell of the page `request` is answered with (`_shell_at`)."""
+    return _shell_at(served, request.scope.get("root_path", ""), request, who)
+
+
+def shell_of(app: FastAPI, root: str, request: Request, who: SignedIn) -> Shell:
+    """The shell `who` would see on the pages of `app`, a system `api` serves, under `root`."""
+    return _shell_at(app.state.served, root, request, who)
+
+
+def _shell_at(served: Served, root: str, request: Request, who: SignedIn | None) -> Shell:
+    """The shell of a page of the system's, served under `root`: a link to each page at a fixed
+    path whose needs `who` is granted, the verbs they are granted, and how the browser of `request`
+    has pages drawn. With `who` as `None`, it has neither links nor verbs."""
     links = [
         (one.path, one.title)
         for one in served.pages
@@ -874,9 +1084,53 @@ def _shell(served: Served, root: str, who: SignedIn | None = None) -> Shell:
         and all(granted(served, who, verb) for verb in one.needs)
     ]
     offers = [one for one in served.verbs.values() if who and granted(served, who, one.name)]
+    name = None if who is None else who.name
     return Shell(
-        root, served.theme, links, None if who is None else who.name, served.logout, offers
+        root,
+        served.theme,
+        links,
+        name,
+        served.logout,
+        offers,
+        display_of(request.cookies),
+        None if served.sharing is None else served.sharing.seen(root, name),
     )
+
+
+def front(
+    sharing: Sharing,
+    authenticate: Authenticate,
+    first: Callable[[Request, SignedIn, Shell], Response],
+) -> FastAPI:
+    """The pages of a server that several systems share, outside any one of them: `first` answers
+    its first page for a person who is logged in."""
+    app = FastAPI(title=sharing.theme.name, summary="several systems behind one login")
+    served = Served(
+        {},
+        authenticate,
+        {},
+        None,
+        signin="login",
+        logout="logout",
+        sharing=sharing,
+        theme=sharing.theme,
+    )
+
+    async def opened(request: Request) -> Response:
+        try:
+            who = await signed_in(served, request)
+        except NotSignedIn as refused:
+            return _unsigned(served, request, refused)
+        return first(request, who, _shell(served, request, who))
+
+    def to_first(request: Request) -> Response:
+        return RedirectResponse(rooted(request.scope.get("root_path", "")), 303)
+
+    app.add_api_route("/", opened, methods=["GET"], include_in_schema=False)
+    index = PurePosixPath("/", PAGES, "index").as_posix()
+    app.add_api_route(index, to_first, methods=["GET"], include_in_schema=False)
+    _serve_for_anyone(app, served, PurePosixPath.as_posix)
+    return app
 
 
 def _serve_own_pages(
@@ -900,6 +1154,21 @@ def _serve_own_pages(
         app.add_api_route(one.path, _own(one, served), methods=["GET"], include_in_schema=False)
 
 
+def _address(request: Request) -> str:
+    """The path and query a browser asked for, with the root that a proxy may have taken off."""
+    path, root = request.scope["path"], rooted(request.scope.get("root_path", ""))
+    if not PurePosixPath(path).is_relative_to(root):
+        path = root.removesuffix("/") + path
+    return urlunsplit(("", "", quote(path), request.url.query, ""))
+
+
+def _place(address: str) -> str:
+    """A digest of the page and the query `address` names, the same however either is escaped."""
+    named = urlsplit(address)
+    asked = sorted(parse_qs(named.query, keep_blank_values=True).items())
+    return sha256(json.dumps([unquote(named.path), asked]).encode()).hexdigest()
+
+
 def _unsigned(served: Served, request: Request, refused: NotSignedIn) -> Response:
     """The answer to a request that arrives with no one logged in:
 
@@ -912,24 +1181,21 @@ def _unsigned(served: Served, request: Request, refused: NotSignedIn) -> Respons
 
     A page open in another tab waits at that link for the person to choose it, since the identity
     provider may still know them and would log them in again unasked."""
-    root = request.scope.get("root_path", "")
-    under = PurePosixPath("/", request.scope["path"])
-    served_at = PurePosixPath("/", root.lstrip("/"))
-    if not under.is_relative_to(served_at):  # a proxy took the root off
-        under = served_at / under.relative_to("/")
-    asked = urlunsplit(("", "", quote(under.as_posix()), request.url.query, ""))
+    root, asked = request.scope.get("root_path", ""), _address(request)
     with suppress(ValueError):  # an address that cannot be read is passed over
         if (open_page := request.headers.get("hx-current-url")) is not None:
             asked = urlunsplit(urlsplit(open_page)._replace(scheme="", netloc="", fragment=""))
     signin = (
         None
         if served.signin is None
-        else urlunsplit(("", "", rooted(root, served.signin), urlencode({"to": asked}), ""))
+        else urlunsplit(
+            ("", "", rooted(served.signin_root(root), served.signin), urlencode({"to": asked}), "")
+        )
     )
     if signin is not None and request.method == "GET" and "hx-request" not in request.headers:
         return RedirectResponse(signin, 303)
     said = _said([], str(refused))
-    return HTMLResponse(refused_page(401, said, _shell(served, root), signin), 401)
+    return PageAnswer(refused_page(401, said, _shell(served, request), signin), 401)
 
 
 def _in_order(pages: Iterable[Page]) -> list[Page]:
@@ -949,12 +1215,12 @@ def _own(one: Page, served: Served) -> Callable[[Request], Any]:
             who = await signed_in(served, request)
         except NotSignedIn as refused:
             return _unsigned(served, request, refused)
-        shell = _shell(served, root, who)
+        shell = _shell(served, request, who)
         if (lacking := _lacking(one, served, who)) and one.path == "/":
             return RedirectResponse(at(root, "index"), 303)
         if lacking:
             refused = _said([], str(NotPermitted(who, lacking[0])))
-            return HTMLResponse(refused_page(403, refused, shell), 403)
+            return PageAnswer(refused_page(403, refused, shell), 403)
         visit = Visit(
             who,
             served.where["store"],
@@ -965,20 +1231,26 @@ def _own(one: Page, served: Served) -> Callable[[Request], Any]:
             granting=partial(granted, served, who),
         )
         try:
-            body = await run_in_threadpool(one.show, visit)
+            told = await run_in_threadpool(one.show, visit)
         except NotFound as missing:
-            return HTMLResponse(
+            return PageAnswer(
                 refused_page(404, _said([], str(missing)), shell),
                 404,
             )
+        told = told if isinstance(told, Titled) else Titled(one.title, told)
+        became = _told(request, who) if _is_shown(request) else None
         shown = page(
-            one.title,
-            body,
+            told.title,
+            told.body,
             shell,
             style=one.style,
             current=one.path,
+            told=became,
         )
-        return HTMLResponse(shown)
+        answer = PageAnswer(shown)
+        if became is not None:
+            answer.delete_cookie(TOLD, httponly=True, samesite="lax")
+        return answer
 
     return shown
 
@@ -993,7 +1265,7 @@ def _reading(given: Mapping[str, list[str]]) -> Read:
 
 
 def _run_shown(
-    served: Served, who: SignedIn, asked: Asked, root: str
+    served: Served, who: SignedIn, asked: Asked, shell: Shell
 ) -> tuple[int, dict[str, Any], str | None, Sequence[Record] | None]:
     """The status, answer, and page of the run `asked` names, as `who` may read it, and what
     `run show` answered, for a person granted it. When `run graph` answers with a graph, the page
@@ -1015,7 +1287,6 @@ def _run_shown(
     seen = shown(run_screen(asked, served.views), answers)
     if isinstance(seen, Seen):
         return status, _said(list(seen.records), seen.refused), None, read
-    shell = _shell(served, root, who)
     (way, *_) = [one for one in OF_A_RUN if one.verb == GRAPHED]
     about = _run_named(way, asked.task, served, who, read)
     over = heading(shell.granted, served.verbs[GRAPHED], about)
@@ -1032,10 +1303,10 @@ def _paged(verb: Verb[Any], served: Served) -> Callable[[Request], Any]:
             return _unsigned(served, request, refused)
         if request.method == "POST":
             return await _acted_on_page(verb, served, who, request, root)
-        shell = _shell(served, root, who)
+        shell = _shell(served, request, who)
         if not granted(served, who, verb.name):
             refused = _said([], str(NotPermitted(who, verb.name)))
-            return HTMLResponse(refused_page(403, refused, shell), 403)
+            return PageAnswer(refused_page(403, refused, shell), 403)
         given = _given(
             (name, value) for name, value in request.query_params.multi_items() if value
         )
@@ -1043,10 +1314,10 @@ def _paged(verb: Verb[Any], served: Served) -> Callable[[Request], Any]:
             return await run_in_threadpool(_to_act, verb, served, who, given, shell)
         if verb.name == GRAPHED and (asked := asked_of(given)) is not None:
             status, said, drawn_page, read = await run_in_threadpool(
-                _run_shown, served, who, asked, root
+                _run_shown, served, who, asked, shell
             )
             if drawn_page is not None:
-                return HTMLResponse(drawn_page, status)
+                return PageAnswer(drawn_page, status)
         else:
             status, said = await _listed(served, verb, who, given)
             read = said["records"] if verb.name == "run show" else None
@@ -1058,12 +1329,10 @@ def _paged(verb: Verb[Any], served: Served) -> Callable[[Request], Any]:
             _acting_on(verb, shell),
             back_to(str(request.url.replace(scheme="", netloc="")), root),
             shell,
-            heading=await run_in_threadpool(
-                _heading, verb, served, who, given, shell, read
-            ),
+            heading=await run_in_threadpool(_heading, verb, served, who, given, shell, read),
             choices=_choices_for(served, who),
         )
-        return HTMLResponse(shown, status)
+        return PageAnswer(shown, status)
 
     return shown
 
@@ -1077,7 +1346,7 @@ def _to_act(
     if (rows := rows_of(shell.granted, verb)) is not None:
         return RedirectResponse(at(shell.root, rows.noun, rows.verb), 303)
     ids = {one.option for one in opened(shell.granted, verb.noun) if one.verb == verb.name}
-    return HTMLResponse(
+    return PageAnswer(
         form_page(
             verb,
             offered(verb),
@@ -1233,13 +1502,113 @@ def _waiting(
     return []
 
 
+class Decision(NamedTuple):
+    """A decision in a person's words: the act, what it is made on, and what it is once made."""
+
+    act: str
+    on: str
+    made: str
+
+
+DECISIONS = {
+    "approval approve": Decision("Approve", "request", "approval"),
+    "approval reject": Decision("Reject", "request", "rejection"),
+    "approval revoke": Decision("Revoke", "approval", "revocation"),
+    "budget grant": Decision("Grant", "budget request", "grant"),
+}
+"""The acts that are a person's decision on what a run asked."""
+
+STOPS = Decision("Refuse", "budget request", "refusal")
+"""What a `budget grant` is when it says to stop, which gives the run nothing more."""
+
+
+def _decision(verb: Verb[Any], chosen: BaseModel) -> Decision | None:
+    """The decision that `verb` makes with the options `chosen`, or `None` for any other act."""
+    if isinstance(chosen, Granting) and chosen.stop:
+        return STOPS
+    return DECISIONS.get(verb.name)
+
+
+TOLD = "effective-told"
+"""The cookie that carries what became of a decision to the page the person returns to."""
+
+TOLD_SECONDS = 60
+"""How long a browser keeps `TOLD` if it never opens the page."""
+
+MOST_TOLD = 3500
+"""The most bytes `TOLD` holds, since a browser drops a cookie past 4 kilobytes, its name and what
+it is set with included."""
+
+
+def _recorded(
+    verb: Verb[Any], decision: Decision | None, requests: Sequence[str]
+) -> tuple[str, str]:
+    """That a decision is on record, with the request where there is one, and in short. Whether the
+    run then goes on is the page's to show, since its policy can ask again after a decision by
+    someone it does not accept. Any other act is said to be done."""
+    if decision is None:
+        done = plain(t"Done: {label(verb)}")
+        return done, done
+    if len(requests) != 1:
+        short = plain(t"Your {decision.made}s are recorded")
+        return short, short
+    short = plain(t"Your {decision.made} is recorded")
+    return plain(t"{short}: {requests[0]}"), short
+
+
+def _tell(
+    answer: RedirectResponse,
+    served: Served,
+    verb: Verb[Any],
+    decision: Decision | None,
+    sent: Sequence[Sent],
+    who: SignedIn,
+) -> None:
+    """Have the browser carry what became of a decision, or of an act that was confirmed, to the
+    page `answer` leads to, in short where the request would not fit. Any other act's page shows
+    for itself what became of it."""
+    if decision is None and not served.asks_before(verb):
+        return
+    became = _recorded(verb, decision, [_asked_by(one) for one in sent])
+    at = _place(answer.headers["location"])
+    whole, short = (urlencode({"at": at, "said": said, "by": who.name}) for said in became)
+    answer.set_cookie(
+        TOLD,
+        whole if len(whole) <= MOST_TOLD else short,
+        max_age=TOLD_SECONDS,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def _told(request: Request, who: SignedIn) -> str | None:
+    """What `who`'s decision became, when the browser carries it to where it was made from."""
+    held = parse_qs(request.cookies.get(TOLD, ""))
+    match held.get("at"), held.get("said"), held.get("by"):
+        case [at], [said], [by] if (at, by) == (_place(_address(request)), who.name):
+            return said
+        case _:
+            return None
+
+
+def _is_shown(request: Request) -> bool:
+    """Whether the person sees the answer to `request`: the browser asked for it, or the script of
+    a page open at the same address. The script of any other page only learns from it where the
+    browser is to go."""
+    open_page = request.headers.get("hx-current-url")
+    return open_page is None or _place(open_page) == _place(_address(request))
+
+
 async def _acted_on_page(
     verb: Verb[Any], served: Served, who: SignedIn, request: Request, root: str
 ) -> Response:
     """A page's selected or pasted records and its named options, as an act's input; an act that
     takes effect from a page of the system's own returns there, and shows its result where the
-    person may not open that page."""
+    person may not open that page. A decision is first shown back to the person, to confirm."""
     sent: dict[str, list[str]] = {}
+    lines: list[str] = []
+    asking: list[Sent] = []
+    decision: Decision | None = None
 
     async def read() -> tuple[Given, bytes]:
         try:
@@ -1247,31 +1616,62 @@ async def _acted_on_page(
         except UnicodeDecodeError:
             raise BodyUnread(verb.name, "it is not UTF-8 text") from None
         sent_texts = [*sent.get("record", []), *sent.get("records", [])]
-        lines = [line for text in sent_texts for line in text.split("\n") if line.strip()]
-        if verb.reads is not None and isinstance(
-            refused := records_in(verb.reads, lines), Refusal
-        ):
-            raise BodyUnread(verb.name, _text(refused))
+        lines.extend(line for text in sent_texts for line in text.split("\n") if line.strip())
+        if verb.reads is not None:
+            if isinstance(held := records_in(verb.reads, lines), Refusal):
+                raise BodyUnread(verb.name, _text(held))
+            asking.extend(Sent(one, line) for one, line in zip(held, lines, strict=True))
+        if not lines and _reads_the_body(verb, sent):
+            raise NothingSent(verb, choosing=CHOOSING in sent)
         named = _given(
             (name, one) for name, values in sent.items() if name in offered(verb) for one in values
         )
         return named, b"".join(line.encode() + b"\n" for line in lines) if verb.reads else b""
 
-    status, said = await answered_to(served, verb, who, read)
-    shell = _shell(served, root, who)
+    def confirmed(chosen: BaseModel) -> bool:
+        nonlocal decision
+        decision = _decision(verb, chosen)
+        return not served.asks_before(verb) or sent.get(CONFIRMED) == [who.name]
+
+    status, said = await answered_to(served, verb, who, read, confirmed)
+    shell = _shell(served, request, who)
     if status == 403:
-        return HTMLResponse(refused_page(status, said, shell), status)
+        return PageAnswer(refused_page(status, said, shell), status)
     asked = next(iter(sent.get("back", [])), None)
     at_back = (one for one in _in_order(served.pages) if asked and _is_at(one, asked, root))
     from_page = next(at_back, None)
-    if asked is None or from_page is None or _lacking(from_page, served, who):
-        back = back_to(asked, root)
-    elif status == 200 and took_effect(said):
-        return RedirectResponse(asked, 303)
-    else:
-        back = asked
+    returns = asked is not None and from_page is not None and not _lacking(from_page, served, who)
+    back = asked if asked is not None and returns else back_to(asked, root)
+    if status == 202:
+        options = {name: values for name, values in sent.items() if name in offered(verb)}
+        act, on, _ = decision or Decision(verb.verb.capitalize(), verb.noun, "")
+        requests = [_asked_by(one) for one in asking]
+        return PageAnswer(confirm_page(verb, act, on, requests, options, sent, back, shell))
+    if returns and status == 200 and took_effect(said):
+        answer = RedirectResponse(back, 303)
+        _tell(answer, served, verb, decision, asking, who)
+        return answer
     acting = _acting_on(verb, shell)
-    return HTMLResponse(result_page(verb, status, said, back, shell, acting=acting), status)
+    return PageAnswer(result_page(verb, status, said, back, shell, acting=acting), status)
+
+
+class Sent(NamedTuple):
+    """A record a page sends to an act, and the line it was read from."""
+
+    record: BaseModel
+    line: str
+
+
+def _asked_by(sent: Sent) -> str:
+    """What a record asks: its `summary` where that says something, or else what it `asks`, and
+    otherwise the line it was sent as, whole."""
+    for name in ("summary", "asks"):
+        match getattr(sent.record, name, None):
+            case str(said) if said.strip():
+                return said
+            case _:
+                pass
+    return sent.line
 
 
 def _is_at(one: Page, address: str, root: str) -> bool:
@@ -1366,6 +1766,16 @@ def _opens(verb: Verb[Any], name: str) -> bool:
 def _selector(verb: Verb[Any]) -> str | None:
     """The option that names the input of a verb that reads records, which a body may give."""
     return verb.positional[0] if verb.reads is not None and verb.positional else None
+
+
+def _reads_the_body(verb: Verb[Any], given: Given) -> bool:
+    """Whether `verb` can only read its records from the request: `given` or its default names its
+    input `-`, or neither names one."""
+    if (selector := _selector(verb)) is None:
+        return False
+    option = verb.model.model_fields[selector]
+    default = "-" if option.is_required() else option.default or "-"
+    return given.get(selector, [default]) == ["-"]
 
 
 def _queried(schema: dict[str, Any]) -> dict[str, Any]:

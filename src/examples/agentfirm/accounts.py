@@ -17,6 +17,7 @@ figure is a record of its own:
 
 """
 
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -117,6 +118,16 @@ def _weighed(asks: Wanted, models: Mapping[str, Any]) -> Wanted:
     return replace(asks, proposed=int(models["decided"]), **said)
 
 
+def _billing(case: Case) -> str:
+    """The customer of a case's invoice and the month it bills, as a person reads them."""
+    customer, period = case.invoice.customer.title(), case.invoice.period
+    try:
+        billed = date.fromisoformat(plain(t"{period}-01"))
+    except ValueError:
+        return plain(t"{customer}, {period}")
+    return plain(t"{customer}, {billed:%B %Y}")
+
+
 @dataclass(frozen=True)
 class Account:
     """One invoice: the case that opened it, its runs, newest first, its obligation's revisions
@@ -130,6 +141,8 @@ class Account:
     credits: Mapping[str, Cents]
     """Each credit admitted for the invoice, by its digest."""
     asked: tuple[tuple[ApprovalRecord, Wanted], ...]
+    alike: bool = False
+    """Whether another invoice goes by the same customer and month."""
 
     @property
     def invoice(self) -> str:
@@ -141,13 +154,10 @@ class Account:
 
     @property
     def name(self) -> str:
-        """The invoice as a person asks for it: the customer's, and the month it bills."""
-        period = self.case.invoice.period
-        try:
-            billed = date.fromisoformat(plain(t"{period}-01"))
-        except ValueError:
-            return plain(t"{self.customer}, {period}")
-        return plain(t"{self.customer}, {billed:%B %Y}")
+        """The invoice as a person asks for it, with its number where another goes by the same
+        customer and month."""
+        named = _billing(self.case)
+        return plain(t"{named} ({self.invoice})") if self.alike else named
 
     @property
     def contracts(self) -> tuple[Document, ...]:
@@ -607,6 +617,7 @@ def accounts(
             rows.setdefault(invoice, []).append(row)
     revisions = chains(row.row for row in held)
     waiting = [(one, asks) for one in asked if (asks := wanted(one.detail)) is not None]
+    billed = Counter(map(_billing, cases.values()))
     return {
         invoice: Account(
             case,
@@ -615,6 +626,7 @@ def accounts(
             tuple(revisions.get(invoice, ())),
             {d: row["amount"] for d, row in credits.items() if row["invoice"] == invoice},
             tuple((one, asks) for one, asks in waiting if asks.invoice == invoice),
+            alike=billed[_billing(case)] > 1,
         )
         for invoice, case in cases.items()
     }

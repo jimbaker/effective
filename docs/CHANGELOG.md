@@ -42,11 +42,52 @@ otherwise.
   A question's page shows how the search has gone to a role granted `run history`, so
   `deploy/local.yaml` gives a person who asks questions `auditor` as well as `operator`.
 - **A page of your own can update itself while something it shows is under way**: put
-  `effective.page_parts.read_again` near its top.
-- **`Theme("My application", compact=True)` sets the operating pages closer together and smaller**.
+  `effective.page_parts.read_again` near its top. It also gives the page a button that pauses it.
+- **`Theme("My application", compact=True)` sets the operating pages closer together and smaller**, with no text under
+  11 pixels unless the theme's own `style` sets it.
 - **A surface of your own says which verbs the person may use**: pass `granted=` to
   `effective.operating.Surface`. Without it no verb is granted, and a refusal leaves out what only
   another verb would show, such as the names of the workflows.
+- **Every page has a Display link, to settings kept in the browser**: the drawing of a run's graph or
+  its table first, automatic updates or updates when asked, spacing, and light or dark. A page's shell
+  takes them as `Shell(display=)`, from `effective.display.display_of(request.cookies)`. A person
+  who chose light or dark overrides a theme's `color-scheme`; a color the theme gives without
+  `light-dark()` stays as it is.
+- **Each page is sent with `Cache-Control: private, no-cache`**, so that a shared cache keeps no one's
+  page.
+- **Several systems can share a server and a login** (`effective.together`), each under a path of its
+  own with its own store. Give each deployment the same `operating.signin`, with its secrets in the
+  same stores, and list each person and their roles there in `operating.people`. An identity
+  provider's login needs `roles_by: people`. `src/examples/together` serves the agent firm and deep
+  research. A system served alone is as it was.
+- **The `controller` and the `cfo` may now ask questions** in deep research's `deploy/local.yaml` and
+  `deploy/kestrel.yaml`.
+- **A system's own page may give its title**: `show` returns `Titled(title, body)` for a page that shows
+  one of many, so that a browser's tabs tell them apart.
+- **A page asks a person to confirm before it approves, rejects, or revokes, or grants budget.** The
+  first `POST` to `/view/approval/approve`, `/view/approval/reject`, `/view/approval/revoke`, or
+  `/view/budget/grant` answers with what will be decided, and records nothing. The form in that answer
+  decides. A script that posts to these pages uses the JSON routes instead, such as
+  `/approval/approve`, which act at once as before. They take options in the query, and records in the
+  body as JSON, one to a line. An application's page that a decision was made from then says, above
+  its body, that it is recorded. To turn the question off, or on for another act, name the act in the
+  deployment: `operating.confirm: {ask: [run cancel], skip: [approval reject]}`. A host that builds on
+  `api` passes `confirm={"run cancel": True, "approval reject": False}`.
+- **A page's title in the browser says where the page is**: the operating page of approvals is
+  `Approvals, Admin, Agent firm`. It ends with the app's name, or the theme's for a system served
+  alone. The heading on the page is as it was. A test or a script that reads `<title>` finds the
+  longer one.
+- **`operating.people` refuses a name listed twice**, where the last entry's roles used to replace the
+  others'. List each person once, with every role they have.
+- **A run's graph follows the page's `color-scheme`, light or dark.** `GRAPH_CSS` gives each color as
+  `light-dark()`, in place of a `prefers-color-scheme` query. A page that carries it and should turn
+  dark sets `color-scheme: light dark`; an SVG file still follows the reader's browser.
+- **A graph drawn for a page is sized in `rem`**, so it grows with the page's text. It is
+  never smaller than its size in pixels. `to_svg` with
+  `inline_css=True` still gives a file sized in pixels. Code that reads the `width` of a drawing made
+  for a page reads `rem`.
+- **`effective.graph.connections.connected` gives a run graph's lines as data**, with loops and the
+  branches that only ran side by side told apart.
 - **The examples' records hold more.** `question list` gives what a question asks and may spend,
   and what its answer found, cost, and stopped at. `question show` and `question compare` give what
   each page `stated`, `invoice show` the reviewing model's reason, and `invoice contract` the

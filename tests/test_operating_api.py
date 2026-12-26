@@ -12,12 +12,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+import httpx2
 import pytest
+from _html import elements
 from _office import office_store, register_office, spawn_office
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 from pydantic_core import PydanticCustomError
 
 from effective import config as cfg
@@ -28,12 +30,14 @@ from effective.operating import Options
 from effective.operating_api import (
     SET_BY_THE_SERVER,
     GrantUnserved,
+    NotConfirmable,
     NotSignedIn,
     SignedIn,
     System,
     Worker,
     api,
 )
+from effective.operating_pages import CHOOSING
 from effective.ops import GOVERNANCE_PARAM
 from effective.permission import Governance
 
@@ -521,6 +525,12 @@ def test_a_verb_answers_only_a_person_whose_role_grants_it(roles, method, route,
     assert client.request(method, route).status_code == status
 
 
+@pytest.mark.parametrize("named", ["payroll run", "run list"], ids=["not offered", "it reads"])
+def test_a_page_is_not_told_to_confirm_what_is_no_act_of_the_api(named):
+    with pytest.raises(NotConfirmable, match=named):
+        api("sqlite:///unused.db", authenticate=signed_in, grants=None, confirm={named: False})
+
+
 def test_a_grant_of_a_verb_the_api_does_not_offer_is_refused_at_mount():
     with pytest.raises(GrantUnserved, match="payroll run"):
         api(
@@ -874,6 +884,121 @@ def test_an_act_that_starts_no_run_resumes_no_worker(tmp_path):
     )
     answered = TestClient(app, headers=SIGNED_IN).post("/filed/write", content="")
     assert (answered.status_code, answered.json()["resumed"], started) == (200, None, [])
+
+
+moved = Noun("moved", "notes moved from a place kept here, or from records")
+
+
+class Moving(operating.QueueOptions):
+    """The notes moved."""
+
+    source: str = "local"
+    """Where the notes are, or `-` for records."""
+    choosing: str = "all"
+    """Which of them to move."""
+
+
+@moved.verb("moved write", acts=True, writes=(), accepts=Governance, positional=("source",))
+def _moved(chosen: Moving) -> Report:
+    """Move notes."""
+    return Report(t"moved {chosen.choosing} from {chosen.source}")
+
+
+@pytest.mark.parametrize(
+    ("sent", "status", "said"),
+    [
+        ({"choosing": "last"}, 200, "moved last from local"),
+        ({CHOOSING: "1"}, 200, "moved all from local"),
+        ({"source": "-"}, 422, "The form was empty."),
+    ],
+    ids=["an option alone", "a table's form", "an empty stream"],
+)
+def test_a_form_with_no_records_acts_when_its_verb_has_another_source(
+    tmp_path, sent, status, said
+):
+    """A verb that reads records only as an alternative acts on its own default, and its options
+    are never taken from what the form says of itself."""
+    store = str(tmp_path / "runs.db")
+    operating.store_init(store)
+    app = api(store, authenticate=signed_in, grants=None, system=System(nouns=(moved,)))
+    answered = TestClient(app, headers=SIGNED_IN | {"sec-fetch-site": "same-origin"}).post(
+        "/view/moved/write", data=sent
+    )
+    assert answered.status_code == status
+    assert said in answered.text
+
+
+sealed = Noun("sealed", "letters nobody here can read")
+
+
+class Letter(BaseModel):
+    """A letter whose text has no spelling in JSON, and whose `asks` is no words."""
+
+    model_config = ConfigDict(val_json_bytes="base64")
+    text: bytes
+    asks: list[int]
+
+
+class Mailing(operating.QueueOptions):
+    """The letters mailed."""
+
+    letters: str = "-"
+    """`-` for records."""
+
+
+@sealed.verb(
+    "sealed mail", acts=True, confirms=True, writes=(), accepts=Letter, positional=("letters",)
+)
+def _mailed(chosen: Mailing, surface: operating.Surface) -> Report:
+    """Mail letters."""
+    match surface.records(Letter):
+        case list() as letters:
+            return Report(t"mailed {len(letters)}")
+        case refused:
+            return Report(t"{refused}")
+
+
+def test_an_act_on_a_record_with_no_words_shows_the_line_sent_and_acts(tmp_path):
+    store = str(tmp_path / "runs.db")
+    operating.store_init(store)
+    line = '{"text": "__79", "asks": [1, 23]}'
+    system = System(nouns=(sealed,))
+
+    def mailed(confirm: dict[str, bool]) -> httpx2.Response:
+        app = api(store, authenticate=signed_in, grants=None, system=system, confirm=confirm)
+        client = TestClient(app, headers=SIGNED_IN | {"sec-fetch-site": "same-origin"})
+        return client.post("/view/sealed/mail", data={"record": line})
+
+    assert line in elements(mailed({}).text, "ul")[0].text
+    at_once = mailed({"sealed mail": False})
+    assert (at_once.status_code, "mailed 1" in at_once.text) == (200, True)
+
+
+@pytest.mark.parametrize("asks_first", [True, False], ids=["asked first", "at once"])
+def test_a_page_refuses_records_when_one_of_them_cannot_be_read(tmp_path, asks_first):
+    store = str(tmp_path / "runs.db")
+    operating.store_init(store)
+    app = api(
+        store,
+        authenticate=signed_in,
+        grants=None,
+        system=System(nouns=(sealed,)),
+        confirm={"sealed mail": asks_first},
+    )
+    client = TestClient(app, headers=SIGNED_IN | {"sec-fetch-site": "same-origin"})
+    refused = client.post(
+        "/view/sealed/mail", data={"records": '{"text": "__79", "asks": []}\nno record'}
+    )
+    assert (refused.status_code, "mailed" in refused.text) == (422, False)
+
+
+def test_a_page_act_that_reads_no_records_ignores_one_it_is_sent(tmp_path):
+    store = str(tmp_path / "runs.db")
+    operating.store_init(store)
+    app = api(store, authenticate=signed_in, grants=None, system=System(nouns=(filed,)))
+    client = TestClient(app, headers=SIGNED_IN | {"sec-fetch-site": "same-origin"})
+    answered = client.post("/view/filed/write", data={"record": "{}"})
+    assert (answered.status_code, "filed kept" in answered.text) == (200, True)
 
 
 paired = Noun("pair", "two options, each required")

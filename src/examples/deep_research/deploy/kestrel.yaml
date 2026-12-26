@@ -5,5 +5,7 @@ dir: .kestrel
 operating:
   people:
     - {name: researcher, roles: [operator, auditor]}
+    - {name: controller, roles: [operator, auditor]}
+    - {name: cfo, roles: [operator, auditor]}
     - {name: auditor, roles: [auditor]}
     - {name: admin, roles: [admin]}

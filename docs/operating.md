@@ -227,16 +227,22 @@ A deployment gives people only the roles its workflows have a use for:
 
 | role | needed when | in the agent firm | in deep research |
 |---|---|---|---|
-| `operator` | always: someone starts the work and keeps it moving | `ops` | `researcher`, who asks the questions |
+| `operator` | always: someone starts the work and keeps it moving | `ops` | `researcher`, `controller`, and `cfo`, who ask the questions |
 | `approver` | a workflow waits for a person's approval | `controller`, who approves a credit | nobody: its runs ask for no approval |
-| `auditor` | someone reads the work and must not change it | `auditor`; also `ops`, to see the approvals that wait | `auditor`, who reads every answer; also `researcher`, to see how each was found |
+| `auditor` | someone reads the work and must not change it | `auditor`; also `ops`, to see the approvals that wait | `auditor`, who reads every answer; also whoever asks, to see how each was found |
 | `manager` | approvals or budgets follow a policy someone sets, a run can wait for a grant, or an approval can be withdrawn | `cfo` | nobody: a run stops at its limit and waits for no grant |
 | `admin` | someone looks after the whole deployment | `admin` | `admin` |
 
 An `admin` holds every other role's verbs, and a manager reads all an auditor does; the rest overlap
-without containing one another. A manager sets limits and grants budgets, and an approver decides requests,
-so the person who sets a limit does not also approve under it. A person with two jobs is given both
-roles: `ops` operates the runs and reads what the auditor does. The `admin` role grants the verbs, and the workflow says whose decision counts: the firm accepts an
+without containing one another. A manager sets limits and grants budgets, and an approver decides
+requests, so the person who sets a limit does not also approve under it. A person with two jobs is
+given both roles: `ops` operates the runs and reads what the auditor does.
+
+Each system's deployment gives its own roles, so a person may do more in one than in another. The
+`controller` decides credits in the firm and asks questions in deep research, where `ops`, who
+operates the firm, has no role.
+
+The `admin` role grants the verbs, and the workflow says whose decision counts: the firm accepts an
 approval from a person `approvers` names, whose limit covers the credit and who did not propose it.
 It asks again after any other, and a store whose policy names approvers refuses one from anyone
 else.
@@ -316,7 +322,8 @@ read `run history`, what each recorded, for the first 20 of them; the list under
 step. Drag a graph that is larger than its frame to move around it. Shift-click adds a step that is
 not chosen, and takes out one that is. The address holds the choice, so a link to a phase can be
 sent, and it takes in the steps the run records there later. In a browser that runs scripts, and for
-a person who may read `run show`, the page of an unfinished run reads it again every five seconds:
+a person who may read `run show`, the page of an unfinished run reads it again every five seconds,
+until they choose Pause updates:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/operating/run-graph-dark.png">
@@ -747,13 +754,36 @@ PAGES = (
 | field | meaning |
 |---|---|
 | path | where the page is served: `/`, where a person lands once logged in; lowercase segments such as `/cases`; or those and a last parameter, as in `/invoices/{invoice}`. Without a page at `/`, `server` sends a person to the index, and a host that builds on `api` serves `/` itself |
-| title | its heading, and the words of its link in the bar on every page, for a page whose path has no parameter |
+| title | its heading, the words of its link in the bar on every page, for a page whose path has no parameter, and the start of its title in the browser, which the app's name ends. A page that shows one of many gives its own from `show`, as `Titled(title, body)` |
 | `show` | a function of the `Visit` (who asks, the store and queue, the path's parameters, and the query's options) that gives the page's body as a template, or raises `NotFound` |
 | `needs` | the verbs a person's roles must grant to open it, among them each verb that tells what the page tells (`invoice list` for the firm's home page); a person they do not grant neither opens the page nor sees its link. Call `visit.may` before showing more, as deep research does with `run history` before each round's searches |
 
 A page acts through the verbs: a form on it posts to a verb's page, as
 `/view/approval/approve`, with the page's address as `back`, its query included, and the person returns to the page once
-the act takes effect. `effective.page_parts` has what most such pages show: `tiles` for figures to
+the act takes effect.
+
+**A page asks before it decides.** `Approve`, `Reject`, `Revoke`, and a grant of budget show what they
+act on and what was typed before anything is recorded, with a button that decides and one that goes back. A form with `hx-boost="true"`
+opens them in a dialog over the page, which keeps what was typed elsewhere. Without scripts, the browser
+opens them as a page. Once the act is done, the application's page it was sent from says so.
+The command line and the JSON routes, such as `/approval/approve`, act at once.
+
+Your deployment chooses which acts ask. `operating.confirm` names the acts to ask about
+and those to do at once, your own nouns' among them, and leaves the others as they are:
+
+```yaml
+operating:
+  confirm:
+    ask: [run cancel]
+    skip: [approval reject]
+```
+
+An act of your own asks unless a deployment says otherwise when you declare it with
+`@noun.verb(..., confirms=True)`. A server refuses to start when `confirm` names an act it does not offer,
+or a verb that only reads. Without the question, one press approves a payment or grants
+more budget, so turn it off only for an act that can be undone.
+
+`effective.page_parts` has what most such pages show: `tiles` for figures to
 act on, `bars` for totals, `phase_map` for the runs `operating.phase_counts` counts in each phase,
 and `phase_path` for one run's way through them.
 
@@ -788,6 +818,32 @@ is refused, the answer replaces the page's main content and the scroll position 
 returns to another page, the browser goes there. A field marked `hx-preserve` keeps what was typed
 in it when the page returned has a field of the same `id`. A browser that runs no script sends the
 form and loads the answer.
+
+### Read the pages by keyboard, by ear, or in your own colors
+
+The operating pages work without a mouse and without scripts. What they show by color, position, or
+line, they also say:
+
+| on the page | is also |
+|---|---|
+| a node of a run's graph | a link whose name gives its steps, state, time, and cost, and the first few nodes it follows and leads to, unless those are its neighbors in the order of the run |
+| the graph | a sentence before it: how large it is, where the run branches, and which nodes wait or failed |
+| the lines between nodes | the "leads to" column of the graph's table: each node, how many times the run went there, and whether the two only ran side by side. It folds under the drawing, comes first for a person who sets **Table first**, and stands alone where there is no drawing |
+| a box that chooses a row | named for the row's record |
+| what is current or chosen | underlined or outlined, so that it stands out in forced colors |
+| what is about to be decided | in a dialog named for the question. The keyboard starts on **Go back**, which returns it to the button that was pressed |
+| that a decision is recorded, or refused | in a note, which a screen reader reads out when the answer is shown in place |
+| a run that starts to wait, or ends, while its page is open | in a status message, which a screen reader reads out when the page finds it |
+
+**Display**, at the top of each page, holds what a person chooses for one browser: a run's graph as a
+drawing or as a table first, pages that update themselves or only when asked, their spacing, and
+light or dark. The choices stay after a logout, for whoever uses that browser next. A page also
+follows the browser's own settings for contrast and motion.
+
+A page of your own that shows work under way calls `read_again` from
+[`page_parts.py`](../src/effective/page_parts.py) near its top. It then updates itself, and can be
+paused, as the operating pages can. Give the element that says how the work stands a
+`data-standing` attribute with that in words, and a screen reader hears it when it changes.
 
 ### Give the pages the application's look
 
@@ -899,6 +955,83 @@ when it starts, so a changed setting or a rotated password takes effect at the n
 Telemetry goes to Cloud Trace and a Cloud Storage archive as described under
 [Telemetry destinations](#telemetry-destinations); the pages then measure each run's graph from
 them.
+
+### Serve several systems behind one login
+
+`effective.together.together` puts systems on one server, each under a path of its own. A person logs
+in once and moves between the systems their roles open, from a row above each system's own places.
+[ADR-0031](adr/0031-several-systems-behind-one-login.md) says why the systems stay apart.
+To try it with the agent firm and deep research, from this repository:
+
+```sh
+mkdir -p build/together && cd build/together
+bash ../../src/examples/together/together.sh
+```
+
+It needs no key and makes no paid call: deep research asks a fictional web, and the costs it reports
+are simulated.
+
+Open <http://127.0.0.1:8000> and choose who to be:
+
+| person | in the firm | in deep research |
+|---|---|---|
+| `controller` | decides credits | asks questions and reads the answers |
+| `cfo` | sets policies and reads | asks questions and reads the answers |
+| `ops` | starts cases and reads them | refused, and shown no link to it |
+| `researcher` | refused, and shown no link to it | asks questions and reads the answers |
+| `auditor` | reads | reads |
+| `admin` | may use every verb | may use every verb |
+
+Your own server takes each system with what `serving.server` takes for it alone:
+
+<!-- source: src/examples/together/__main__.py -->
+```python
+def members(firm_store: str) -> list[Member]:
+    """The firm over `firm_store`, and deep research over its deployment's own store."""
+    credits, questions = firm.deployment(), research.deployment()
+    questions.check_keys()
+    return [
+        Member(
+            App("firm", "Agent firm", "Settle what a customer withheld from an invoice."),
+            firm_store,
+            firm.production,
+            credits.operating,
+            FIRM,
+            spans=credits.telemetry.source(),
+            layout=elkjs.layout,
+        ),
+        Member(
+            App("research", "Deep research", "Ask a question, and read its answer with sources."),
+            str(questions.store),
+            research.production,
+            questions.operating,
+            DEEP_RESEARCH,
+            spans=questions.telemetry.source(),
+            layout=elkjs.layout,
+        ),
+    ]
+
+
+def serve(chosen: Serving) -> Said:
+    """Serve both until the server is stopped."""
+    served = members(chosen.firm)
+    return listen(
+        served[0].operators.signin, chosen, lambda origin: together(served, origin=origin)
+    )
+```
+
+- **Give each system its own store.** `together` refuses two that name one file or one URL, and cannot
+  tell that two URLs reach one database.
+- **Each system keeps its own** worker, spans, views, pages, and roles. The firm's API is at
+  `/firm/run/list`, and its pages are at `/firm/`.
+- **A name is the same person in every system.** The login says who someone is, and each system reads
+  their roles from its own `operating.people`. Before you serve deployments together, check that no
+  name in one belongs to someone else in another.
+- **The systems declare the same `operating.signin`**, and the same stores for its secrets. `together`
+  refuses deployments that differ. It also refuses `roles_by: claim`, since a token's roles do not
+  say which system they are for.
+- **With an identity provider**, register one redirect address: `/signin/callback` under the server's
+  origin.
 
 ## Reference
 

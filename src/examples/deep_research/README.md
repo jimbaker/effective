@@ -238,10 +238,15 @@ and leaves the Merlin probe open:
 Asking again opens the form as it was filled in, with twice the limit when the limit stopped the
 search, and the next longer look, when there is one, if the rounds ran out. What was read is kept, so asking for the same
 facts costs little; other facts may mean reading the pages again. What each person may do is their
-[role's](../../../docs/operating.md#exercise-authority), in the deployment: the `researcher` is an
-operator and an auditor, who asks and stops questions and reads the answers with each round behind
-them, the `auditor` reads the same and is offered no question to ask, and the `admin` may do
-everything. No run waits for an approval or a larger budget, so there is no approver or manager.
+[role's](../../../docs/operating.md#exercise-authority), in the deployment:
+
+| person | roles | what they may do |
+|---|---|---|
+| `researcher`, `controller`, `cfo` | `operator`, `auditor` | ask and stop questions, and read each answer with the rounds behind it |
+| `auditor` | `auditor` | read the same, and ask nothing |
+| `admin` | `admin` | everything |
+
+No run waits for an approval or a larger budget, so there is no approver or manager.
 
 [`answers.py`](answers.py) reads the questions from the run store: the runs asked for the same facts
 of the same subject are one question, the latest first. The form starts and stops runs through

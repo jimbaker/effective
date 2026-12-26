@@ -74,8 +74,8 @@ def test_every_size_of_a_compact_page_s_text_has_a_least_of_eleven_pixels():
 
     set_here = sizes("compact.css")
     assert set_here.keys() == sizes("oat/01-theme.css").keys()
-    low = {name for name, size in set_here.items() if not size.startswith("max(11px,")}
-    assert not low
+    least = r"max\(11px, (\d*\.?\d+rem|var\(--[\w-]+\)|calc\([^()]+\))\)"
+    assert not {name for name, size in set_here.items() if not re.fullmatch(least, size)}
 
 
 def test_the_run_page_s_facts_are_styled_on_that_page_alone():

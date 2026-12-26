@@ -11,5 +11,5 @@
   }
   body { font-size: var(--text-6); }
   main, body > footer { max-width: 100rem; }
-  .run { --above: 15rem; }
+  .run { --above: 16.5rem; }
 }

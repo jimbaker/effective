@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from string.templatelib import Template
 
 from effective.markdown import plain
-from effective.operating_api import NotFound, Page, Visit
+from effective.operating_api import NotFound, Page, Titled, Visit
 from effective.page_parts import Passed, Tile, phase_path, read_again, tiles
 from effective.runs import RunState, RunStatus
 from examples.deep_research import kestrel
@@ -77,21 +77,26 @@ def home(visit: Visit) -> Template:
         Tile(str(len(answered)), "answered"),
     ]
     asks = t'<p><a class="button" href={visit.to(ASK)}>Ask a question</a></p>'
-    attention = [t"<li>{_link(visit, one)}: {_trouble(one)}</li>" for one in trouble]
+    attention = [t"<li>{_link(visit, one, held)}: {_trouble(one)}</li>" for one in trouble]
     attention += [
         t"""<li><a href={_operated(visit, run)}>Something this page cannot read</a>:
         it failed.</li>"""
         for run in lost
     ]
-    running = [t"<li>{_link(visit, one)}: {_progress(visit, now)}</li>" for one, now in under_way]
-    halted = [t"<li>{_link(visit, one)}</li>" for one in held.questions if _only_stopped(one)]
-    return t"""{asks if visit.may(*ASKS) else ""}{tiles(figures)}
+    running = [
+        t"<li>{_link(visit, one, held)}: {_progress(visit, now)}</li>" for one, now in under_way
+    ]
+    halted = [
+        t"<li>{_link(visit, one, held)}</li>" for one in held.questions if _only_stopped(one)
+    ]
+    stands = plain(t"{[t'{tile.figure} {tile.counts}. ' for tile in figures]}")
+    return t"""{read_again(visit.to("/")) if under_way else ""}
+    {asks if visit.may(*ASKS) else ""}<div data-standing={stands}>{tiles(figures)}</div>
     {_listed("Needs a look", attention, at="attention") if attention else ""}
     {_listed("Being researched", running) if running else ""}
-    <section><h2>Answered</h2>{_answered(visit, answered)}</section>
+    <section><h2>Answered</h2>{_answered(visit, answered, held)}</section>
     {_listed("Stopped before an answer", halted) if halted else ""}
-    {_comparisons(visit, held) if visit.may(*COMPARES) else ""}
-    {read_again(visit.to("/")) if under_way else ""}"""
+    {_comparisons(visit, held) if visit.may(*COMPARES) else ""}"""
 
 
 def _only_stopped(question: Question) -> bool:
@@ -112,11 +117,11 @@ def _trouble(question: Question) -> str | None:
     return None
 
 
-def _answered(visit: Visit, shown: Sequence[Question]) -> Template:
+def _answered(visit: Visit, shown: Sequence[Question], held: Answers) -> Template:
     if not shown:
         return t'<p class="empty">No question has been answered yet.</p>'
     rows = [
-        t"""<tr><td>{_link(visit, question)}</td>
+        t"""<tr><td>{_link(visit, question, held)}</td>
         <td>{one.found} of {len(one.facts)}</td>
         <td class="amount">{_dollars(one.report["cost"])}</td><td>{one.day}</td></tr>"""
         for question in shown
@@ -133,9 +138,10 @@ def _comparisons(visit: Visit, held: Answers) -> Template | str:
     groups = [group for group in held.compared.values() if len(group) > 1]
     lines = [
         t"""<li><a href={visit.to(plain(t"{COMPARE}/{group[0].wants}"))}>{
-            series([question.subject for question in comparison(group).questions])
-        }</a></li>"""
+            series([question.subject for question in compared.questions])
+        }: {held.compares(compared)}</a></li>"""
         for group in groups
+        for compared in (comparison(group),)
     ]
     return _listed("Compare", lines) if lines else ""
 
@@ -144,11 +150,12 @@ def _comparisons(visit: Visit, held: Answers) -> Template | str:
 
 
 class Unclear(ValueError):
-    """What a person typed that no question can be made of, in words that say what to change."""
+    """What a person typed that no question can be made of: the `field` of the form it is in, and
+    words that say what to change."""
 
-    def __init__(self, said: str) -> None:
-        super().__init__(said)
-        self.said = said
+    def __init__(self, field: str, said: str) -> None:
+        super().__init__(field, said)
+        self.field, self.said = field, said
 
     def __str__(self) -> str:
         return self.said
@@ -164,9 +171,10 @@ def wanted_facts(typed: str) -> dict[str, str]:
         name = called if CELL.fullmatch(called) else slug(called)
         if not CELL.fullmatch(name) or not said:
             rule = "Begin each fact with a letter, and say what it asks."
-            raise Unclear(plain(t"{rule} This one does not: {line}"))
+            raise Unclear("facts", plain(t"{rule} This one does not: {line}"))
         if name in cells:
-            raise Unclear(plain(t"Two facts are called {label(name)}. Give each its own name."))
+            alike = plain(t"Two facts are called {label(name)}. Give each its own name.")
+            raise Unclear("facts", alike)
         kept = not colon or called in (name, label(name))
         cells[name] = said if kept else plain(t"{called}: {said}")
     return cells
@@ -191,22 +199,22 @@ def _limit(typed: str) -> float:
     except ValueError:
         dollars = 0.0
     if not 0.01 <= dollars < float("inf"):
-        raise Unclear("The most it may spend is an amount in dollars, such as 1.00.")
+        raise Unclear("limit", "Enter an amount in dollars of at least 0.01, such as 1.00.")
     return dollars
 
 
 def asked_for(typed: dict[str, str]) -> list[Research]:
-    """The question of each subject `typed` names, or none when it names no subject and no fact."""
+    """The question of each subject `typed` names, or none before the form is sent."""
+    if typed.keys().isdisjoint({"subjects", "facts"}):
+        return []
     subjects = list(
         dict.fromkeys(filter(None, map(str.strip, typed.get("subjects", "").splitlines())))
     )
     cells = wanted_facts(typed.get("facts", ""))
-    if not subjects and not cells:
-        return []
     if not subjects:
-        raise Unclear("Say what to research: at least one subject.")
+        raise Unclear("subjects", "Say what to research: at least one subject.")
     if not cells:
-        raise Unclear("Say what you want to know: at least one fact.")
+        raise Unclear("facts", "Say what you want to know: at least one fact.")
     budget = _limit(typed.get("limit", str(BUDGET)))
     look = typed.get("look", "")
     steps = int(look) if ROUNDS.fullmatch(look) else 6
@@ -226,17 +234,16 @@ def asked_for(typed: dict[str, str]) -> list[Research]:
 
 def ask(visit: Visit) -> Template:
     """The form, which asks for this page again with what was typed, and above it what that would
-    research, with the button that starts it."""
+    research, with the button that starts it. Where no question can be made of what was typed, the
+    form says why at the field to change."""
     deployed = deployment()
     try:
         questions, unclear = asked_for(dict(visit.asked)), None
     except Unclear as refused:
-        questions, unclear = [], refused.said
+        questions, unclear = [], refused
     above = _review(visit, deployed, questions) if questions else t""
-    if unclear is not None:
-        above = t'<p class="note">{unclear}</p>'
     return t"""{_fiction(visit) if deployed.world == "kestrel" else ""}{above}
-    {_form(visit, "Change it" if questions else "Your question")}"""
+    {_form(visit, "Change it" if questions else "Your question", unclear)}"""
 
 
 def _fiction(visit: Visit) -> Template:
@@ -247,7 +254,12 @@ def _fiction(visit: Visit) -> Template:
     example</a>.</p>"""
 
 
-def _form(visit: Visit, heading: str) -> Template:
+def _form(visit: Visit, heading: str, unclear: Unclear | None) -> Template:
+    """The form, with what was typed. The field that is `unclear` says so, and the page opens with
+    the keyboard in it."""
+    wrong = {"aria-invalid": "true", "aria-describedby": "unclear", "autofocus": True}
+    marks = {} if unclear is None else {unclear.field: wrong}
+    told = {} if unclear is None else {unclear.field: _what_to_change(unclear)}
     asked, chosen = visit.asked, visit.asked.get("look", "6")
     offered = {str(steps): said for steps, said in LOOKS.items()}
     if ROUNDS.fullmatch(chosen):
@@ -258,16 +270,27 @@ def _form(visit: Visit, heading: str) -> Template:
     ]
     return t"""<section><h2>{heading}</h2><form method="get" action={visit.to(ASK)} class="ask">
     <label>What to research, one a line
-    <textarea name="subjects" rows="3" required>{asked.get("subjects", "")}</textarea>
+    <textarea name="subjects" rows="3" required {marks.get("subjects", {})}>{
+        asked.get("subjects", "")
+    }</textarea>
     <small>A product, a company, a standard. Each is researched on its own.</small></label>
+    {told.get("subjects", "")}
     <label>What you want to know, one fact a line
-    <textarea name="facts" rows="5" required>{asked.get("facts", "")}</textarea>
+    <textarea name="facts" rows="5" required {marks.get("facts", {})}>{
+        asked.get("facts", "")
+    }</textarea>
     <small>Give each a short name, then what it asks, such as <em>License: the license its source
     code is released under</em>. Facts with one definite answer work best.</small></label>
+    {told.get("facts", "")}
     <label>The most to spend on each, in dollars
-    <input name="limit" inputmode="decimal" value={asked.get("limit", _amount(BUDGET))}></label>
+    <input name="limit" inputmode="decimal" value={asked.get("limit", _amount(BUDGET))}
+    {marks.get("limit", {})}></label>{told.get("limit", "")}
     <label>How long to look <select name="look">{looks}</select></label>
     <button>Review</button></form></section>"""
+
+
+def _what_to_change(unclear: Unclear) -> Template:
+    return t'<p class="note" id="unclear">{unclear.said}</p>'
 
 
 def _review(visit: Visit, deployed: Deployment, questions: Sequence[Research]) -> Template:
@@ -302,7 +325,7 @@ def _review(visit: Visit, deployed: Deployment, questions: Sequence[Research]) -
 # --- one question -------------------------------------------------------------------------
 
 
-def question(visit: Visit) -> Template:
+def question(visit: Visit) -> Titled:
     held = answers(visit.store, visit.queue)
     found = next((one for one in held.questions if one.id == visit.named["question"]), None)
     if found is None:
@@ -322,13 +345,23 @@ def question(visit: Visit) -> Template:
         else ""
     )
     runs = [t"<li><a href={_operated(visit, one.run)}>{_run(one)}</a></li>" for one in found.asked]
-    return t"""<p class="subject">{found.subject}</p>
-    {_standing(visit, under_way or latest)}{earlier}{told}
+    stands = TOLD.get((under_way or latest).run.state, "")
+    body = t"""{read_again(_here(visit)) if under_way is not None else ""}
+    <div data-standing={stands}>{_standing(visit, under_way or latest)}</div>{earlier}{told}
     {_ask_again(visit, found) if under_way is None and visit.may(*ASKS) else ""}
     {compared}
     <section><h2>For an operator</h2><ul>{runs}</ul></section>
-    <p><a href={visit.to("/")}>Every question</a></p>
-    {read_again(_here(visit)) if under_way is not None else ""}"""
+    <p><a href={visit.to("/")}>Every question</a></p>"""
+    return Titled(held.named(found), body)
+
+
+TOLD = {
+    RunState.PARKED: "The search is waiting to go on",
+    RunState.COMPLETED: "The search has finished",
+    RunState.FAILED: "Something went wrong before the search finished",
+    RunState.CANCELLED: "The search was stopped",
+}
+"""What a person who hears the page is told when a question's search comes to this state."""
 
 
 def _standing(visit: Visit, latest: Asked) -> Template:
@@ -475,8 +508,9 @@ def _ask_again(visit: Visit, found: Question) -> Template:
 # --- comparing subjects -------------------------------------------------------------------
 
 
-def compare(visit: Visit) -> Template:
-    held = answers(visit.store, visit.queue).compared.get(visit.named["facts"])
+def compare(visit: Visit) -> Titled:
+    every = answers(visit.store, visit.queue)
+    held = every.compared.get(visit.named["facts"])
     if not held:
         raise NotFound("No question with these facts has been asked.")
     compared = comparison(held)
@@ -485,11 +519,15 @@ def compare(visit: Visit) -> Template:
         for one in compared.questions
     ]
     here = visit.to(plain(t"{COMPARE}/{visit.named['facts']}"))
-    again = read_again(here) if any(one.under_way for one in held) else ""
+    going = sum(one.under_way is not None for one in held)
+    again = read_again(here) if going else ""
+    stands = plain(t"{going} still being researched")
     heads = [t"<th>{head}</th>" for head in compared.heads]
-    return t"""<div class="rows"><table><thead><tr><th>Subject</th>{heads}</tr>
+    body = t"""{again}<div class="rows" data-standing={stands}><table><thead><tr>
+    <th>Subject</th>{heads}</tr>
     </thead><tbody>{rows}</tbody></table></div>
-    <p><a href={visit.to("/")}>Every question</a></p>{again}"""
+    <p><a href={visit.to("/")}>Every question</a></p>"""
+    return Titled(plain(t"Compared: {every.compares(compared)}"), body)
 
 
 def _asked_on(one: Question) -> Template | str:
@@ -514,8 +552,11 @@ def _cell(fact: Fact) -> Template:
 # --- what the pages share -----------------------------------------------------------------
 
 
-def _link(visit: Visit, one: Question) -> Template:
-    return t"<a href={visit.to(plain(t'{QUESTIONS}/{one.id}'))}>{one.subject}</a>"
+def _link(visit: Visit, one: Question, held: Answers | None = None) -> Template:
+    """A question's link: its subject, or, on a page of questions that ask for other facts, what
+    it goes by among those `held`."""
+    name = one.subject if held is None else held.named(one)
+    return t"<a href={visit.to(plain(t'{QUESTIONS}/{one.id}'))}>{name}</a>"
 
 
 def _operated(visit: Visit, run: RunStatus) -> str | None:
@@ -547,7 +588,6 @@ def _run(one: Asked) -> str:
 
 STYLE = """
 .amount { text-align: right; }
-.subject { font-size: var(--text-3); font-weight: 600; }
 .ask { display: grid; gap: var(--space-5); max-width: 44rem; }
 .ask input, .ask select { max-width: 14rem; display: block; }
 .ask button { justify-self: start; }

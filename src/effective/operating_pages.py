@@ -16,8 +16,9 @@ as markup: every value goes through `tdom`'s interpolation.
 
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from posixpath import join
 from string.templatelib import Template
@@ -28,12 +29,14 @@ from pydantic import TypeAdapter
 from tdom import Markup, html
 
 from effective import navigation
+from effective.display import Display
 from effective.graph.layout import Geometry, LayoutGraph, prepare, to_svg
 from effective.graph.selection import Mark
 from effective.graph.view import Edge, Node, RunGraph
 from effective.markdown import plain
 from effective.navigation import (
     INDEX,
+    App,
     Heading,
     Place,
     Record,
@@ -45,6 +48,7 @@ from effective.navigation import (
     opened,
     sections,
     sentence,
+    trail,
 )
 from effective.operating import Verb
 from effective.theme import EFFECTIVE, Theme, compact, script_version, stylesheets
@@ -108,12 +112,27 @@ was scrolled to; and htmx keeps no page in its history cache, so going back read
 
 
 @dataclass(frozen=True)
+class Shared:
+    """The server an app shares with others, as one person sees it: the `root` it is served under,
+    its `theme`, the `apps` they may open, and the path and the name of the app whose page this is
+    (`here` and `name`, both empty for a page of the server's own)."""
+
+    root: str
+    theme: Theme
+    apps: Sequence[App]
+    here: str = ""
+    name: str = ""
+
+
+@dataclass(frozen=True)
 class Shell:
     """What surrounds the pages one request is answered with: the `root` they are served under, the
     system's `theme`, and, for a person who is logged in, the path and title of each of the
     system's own pages they may open (`links`), their name (`who`), the path that logs them out
     (`logout`, on a host that serves one), and the verbs they are `granted`, from which
-    `effective.navigation` says where else they can go."""
+    `effective.navigation` says where else they can go. `display` is how their browser has the
+    pages drawn. `shared` is the server the app shares with others, which then serves the
+    logout."""
 
     root: str = ""
     theme: Theme = EFFECTIVE
@@ -121,6 +140,8 @@ class Shell:
     who: str | None = None
     logout: str | None = None
     granted: Sequence[Verb[Any]] = ()
+    display: Display = field(default_factory=Display)
+    shared: Shared | None = None
 
 
 def page(
@@ -132,38 +153,89 @@ def page(
     current: str | None = None,
     scripted: bool = False,
     heading: Heading | None = None,
+    told: str | None = None,
 ) -> str:
     """A page in its `shell`: a header with the places every page leads to, the title and `body`,
     and the `theme`'s footer, in the theme's style and then the page's own. `heading` gives the
-    places above and beside the title. `current` is the path of the system's page shown; such a
-    page, and one that is `scripted`, loads the script (`effective.theme`).
+    places above and beside the title, and the names that the browser's title for the page puts
+    before the app's (`effective.navigation.trail`). `current` is the path of the system's page
+    shown; such a page, and one that is `scripted`, loads the script (`effective.theme`). `told` is
+    what became of the act that led here, said above the body.
 
     `main` says where a form that carries `hx-boost="true"` shows its answer: in place of the
     page's content, at the same scroll position, one form at a time."""
     root, theme = shell.root, shell.theme
-    home = rooted(root) if "/" in {path for path, _ in shell.links} else at(root, INDEX)
     footer = t"<footer>{theme.footer}</footer>" if theme.footer else ""
-    density = compact() if theme.compact and current is None else ""
+    note = "" if told is None else t'<p class="note done" data-told>{told}</p>'
+    display = shell.display
+    close = (
+        theme.compact and current is None
+        if display.density is None
+        else display.density == "compact"
+    )
+    scheme = (
+        ""
+        if display.scheme is None
+        else plain(t":root, body {{ color-scheme: {display.scheme} !important; }}")
+    )
     styles = [
         t"<style>{Markup(css)}</style>"
-        for css in (*stylesheets(), density, theme.style, style)
+        for css in (*stylesheets(), compact() if close else "", theme.style, style, scheme)
         if css
     ]
     return str(
         html(t"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>{styles}{_scripted(root) if scripted or current is not None else ""}</head>
-<body><header><div><a class="home" href={home}>{theme.logo or ""}{theme.name}</a>
-{_bar(shell, current, heading)}{_who(shell)}</div></header>
+<title>{_told_apart(title, shell, heading)}</title>
+{styles}{_scripted(root) if scripted or current is not None else ""}</head>
+<body><header>{_header(shell, current, heading)}</header>
 <main tabindex="-1" hx-target="this" hx-select="main" hx-swap="outerHTML" hx-push-url="false"
- hx-sync="this:drop">{_above(root, heading)}<h1>{title}</h1>{_beside(root, heading)}{body}</main>
+ hx-sync="this:drop">{_above(root, heading)}<h1>{title}</h1>{_beside(root, heading)}
+{note}{body}</main>
 {footer}</body>
 </html>""")
     )
 
 
+def _told_apart(title: str, shell: Shell, heading: Heading | None) -> str:
+    """What a browser calls the page, which no page of another address is called."""
+    names = (title,) if heading is None else trail(heading)
+    app = "" if shell.shared is None else shell.shared.name
+    return ", ".join(dict.fromkeys((*names, app or shell.theme.name)))
+
+
+def _header(shell: Shell, current: str | None, heading: Heading | None) -> Template:
+    """What stands over every page: the system's name, which leads to its first page, the places
+    every page leads to, and who is logged in. For a person who may open several apps of a shared
+    server, that server's name and the apps are in a row above the places."""
+    root, theme, shared = shell.root, shell.theme, shell.shared
+    places = _bar(shell, current, heading)
+    if shared is None or len(shared.apps) < 2:
+        home = rooted(root) if "/" in {path for path, _ in shell.links} else at(root, INDEX)
+        return t"<div>{_home(home, theme)}{places}{_who(shell)}</div>"
+    apps = [
+        _to(
+            rooted(rooted(shared.root, one.path)),
+            one.name,
+            "true" if one.path == shared.here else None,
+        )
+        for one in shared.apps
+    ]
+    return t"""<div>{_home(rooted(shared.root), shared.theme)}
+<nav aria-label="Apps">{apps}</nav>{_who(shell)}</div>{t"<div>{places}</div>" if places else ""}"""
+
+
+def _home(to: str, theme: Theme) -> Template:
+    return t'<a class="home" href={to}>{theme.logo or ""}{theme.name}</a>'
+
+
 def _bar(shell: Shell, current: str | None, heading: Heading | None) -> Template | str:
+    places = _places(shell, current, heading)
+    return t'<nav aria-label="Main">{places}</nav>' if places else ""
+
+
+def _places(shell: Shell, current: str | None, heading: Heading | None) -> list[Template]:
     """The places every page leads to: the system's own pages, then those of
     `effective.navigation.bar`."""
     listed, how = _marked(current, [path for path, _ in shell.links])
@@ -176,7 +248,7 @@ def _bar(shell: Shell, current: str | None, heading: Heading | None) -> Template
     rest = [
         _to(address(shell.root, one), one.name, "true" if one == under else None) for one in places
     ]
-    return t'<nav aria-label="Main">{own}{rest}</nav>' if own or rest else ""
+    return [*own, *rest]
 
 
 def _above(root: str, heading: Heading | None) -> Template | str:
@@ -203,17 +275,64 @@ def address(root: str, place: Place) -> str:
 
 
 def _who(shell: Shell) -> Template | str:
-    """The person's name, beside a button that logs them out on a host that serves a logout; empty
-    before anyone logs in."""
+    """A link to how the pages are drawn and, once someone has logged in, their name, beside a
+    button that logs them out on a host that serves a logout."""
+    drawn_how = t"<a href={at(shell.root, DISPLAY)}>Display</a>"
     if shell.who is None:
-        return ""
+        return t'<div class="who">{drawn_how}</div>'
     button = t"<button>Logout</button>"
+    root = shell.root if shell.shared is None else shell.shared.root
     out = (
         ""
         if shell.logout is None
-        else t'<form method="post" action={rooted(shell.root, shell.logout)}>{button}</form>'
+        else t'<form method="post" action={rooted(root, shell.logout)}>{button}</form>'
     )
-    return t'<div class="who"><span>{shell.who}</span>{out}</div>'
+    return t'<div class="who">{drawn_how}<span>{shell.who}</span>{out}</div>'
+
+
+DISPLAY = "display"
+"""Where a person says how the pages are drawn, beside them."""
+
+SETTINGS: Mapping[str, tuple[str, Mapping[str, str]]] = {
+    "first": ("A run's graph", {"drawing": "Drawing first", "table": "Table first"}),
+    "updates": (
+        "While work goes on",
+        {"itself": "Update the page by itself", "asked": "Update when I ask"},
+    ),
+    "density": (
+        "Spacing",
+        {"": "As each page is set", "comfortable": "Comfortable", "compact": "Compact"},
+    ),
+    "scheme": ("Colors", {"": "As my browser is set", "light": "Light", "dark": "Dark"}),
+}
+"""How the page of settings words each one (`effective.display`): what it is about, and its
+choices, the first of which stands until a person chooses."""
+
+
+def display_page(shell: Shell, *, kept: bool = False) -> str:
+    """The settings of `effective.display` as a form, with what this browser holds chosen; `kept`
+    says that they have just been saved."""
+    groups = [
+        t"<fieldset><legend>{about}</legend>{_setting(name, offered, shell.display)}</fieldset>"
+        for name, (about, offered) in SETTINGS.items()
+    ]
+    said = t'<p class="note" role="status" data-saved>Saved in this browser.</p>' if kept else ""
+    return page(
+        "Display",
+        t"""{said}<form method="post" class="display">{groups}<p><button>Save</button></p></form>
+        <p class="empty">This browser keeps these settings after you log out.</p>""",
+        shell,
+        scripted=kept,
+    )
+
+
+def _setting(name: str, offered: Mapping[str, str], display: Display) -> list[Template]:
+    held = getattr(display, name) or next(iter(offered))
+    return [
+        t"""<label><input type="radio" name={name} value={value} checked={value == held}>
+        {words}</label>"""
+        for value, words in offered.items()
+    ]
 
 
 def login_page(people: Mapping[str, Sequence[str]], action: str, shell: Shell) -> str:
@@ -282,6 +401,22 @@ def index_page(shell: Shell) -> str:
         else t'<p class="empty">Your roles do not open anything here.</p>'
     )
     return page("Admin", body, shell, heading=Heading("Admin"))
+
+
+def apps_page(apps: Sequence[tuple[App, Shell]], shell: Shell) -> str:
+    """The first page of a server that several apps share: each app a person may open, with the
+    places its own bar leads them to, as the `Shell` of its pages has them."""
+    held = [
+        t"""<li><h2><a href={rooted(within.root)}>{app.name}</a></h2>
+        {t"<p>{app.about}</p>" if app.about else ""}{_places(within, None, None)}</li>"""
+        for app, within in apps
+    ]
+    body = (
+        t'<ul class="sections">{held}</ul>'
+        if held
+        else t'<p class="empty">Your roles do not open anything here.</p>'
+    )
+    return page("Apps", body, shell)
 
 
 def list_page(
@@ -360,6 +495,11 @@ def _fields(
     ]
 
 
+CHOOSING = "data-choosing"
+"""The name a form sends when it offers rows to act on, so that one sent with none is told apart
+from a form that was left empty. No option of a verb can have it, since it is no Python name."""
+
+
 def _actions(acting: Sequence[tuple[Verb[Any], Sequence[str]]], shell: Shell) -> Template:
     """The options the acts take, over a button for each act on the rows checked off."""
     shared = dict.fromkeys(name for _, options in acting for name in options)
@@ -368,7 +508,8 @@ def _actions(acting: Sequence[tuple[Verb[Any], Sequence[str]]], shell: Shell) ->
         {_sentence(act.about)}</p>"""
         for act, _ in acting
     ]
-    return t"""<fieldset>{[_field(name, "") for name in shared]}{buttons}</fieldset>"""
+    return t"""<input type="hidden" name={CHOOSING} value="1">
+    <fieldset>{[_field(name, "") for name in shared]}{buttons}</fieldset>"""
 
 
 def _sentence(about: str) -> str:
@@ -419,9 +560,48 @@ def result_page(
     stale = status == 409 and back != _at(shell.root, verb)  # the verb's own form shows no records
     body = t"""{_refusal(said, back, stale=stale)}
     <form method="post">{table}{_actions(acting, shell) if going_on else ""}</form>
-    <p><a href={back}>Back</a></p>"""
+    <p><a href={back} data-cancel>Back</a></p>"""
     heading = replace(navigation.heading(shell.granted, verb, None), title=label(verb), beside=())
     return page(heading.title, body, shell, heading=heading)
+
+
+CONFIRMED = "data-confirmed"
+"""The name a decision is sent with once a person confirms it, with their own as its value, since
+someone else may have logged in to the browser meanwhile. No verb's option can have it."""
+
+
+def confirm_page(
+    verb: Verb[Any],
+    act: str,
+    on: str,
+    requests: Sequence[str],
+    options: Mapping[str, Sequence[str]],
+    sent: Mapping[str, Sequence[str]],
+    back: str,
+    shell: Shell,
+) -> str:
+    """What an act will do, before it is done: the `act` and what it is `on`, in words, each of the
+    `requests` it answers, and the `options` the person gave it. Its button sends all they `sent`
+    again, confirmed. The pages' script shows it over the page it was asked from, and a browser
+    without scripts as a page."""
+    several = plain(t"these {navigation.plural(on).lower()}")
+    title = plain(t"{act} {several if len(requests) > 1 else plain(t'this {on}')}?")
+    given = [
+        plain(t"{_words(name)}: {value}")
+        for name, values in options.items()
+        for value in values
+        if value
+    ]
+    held = [(name, one) for name, values in sent.items() if name != CONFIRMED for one in values]
+    listed = t"<ul>{[t'<li>{one}</li>' for one in requests]}</ul>" if requests else ""
+    body = t"""{listed}
+    {[t"<p>{one}</p>" for one in given]}<p>You are {shell.who}. Nothing is decided yet.</p>
+    <form method="post" action={_at(shell.root, verb)} data-confirm>
+    {[t'<input type="hidden" name={name} value={value}>' for name, value in held]}
+    <input type="hidden" name={CONFIRMED} value={shell.who}>
+    <button>{act}</button> <a class="button" href={back} data-cancel>Go back</a></form>"""
+    heading = replace(navigation.heading(shell.granted, verb, None), title=title, beside=())
+    return page(title, body, shell, heading=heading)
 
 
 def refused_page(
@@ -514,7 +694,7 @@ def _table(
     columns = _columns(records)
     head = [t"<th>{_words(name)}</th>" for name in columns]
     rows = []
-    for record in records:
+    for record, name in zip(records, _called(records), strict=True):
         places = links(shell.granted, verb, record)
         cells = [
             t"<td>{_opened(record[name], places.get(name), shell.root)}</td>"
@@ -522,15 +702,48 @@ def _table(
             else t"<td></td>"
             for name in columns
         ]
-        rows.append(t"<tr>{_box(record, checked) if selectable else ''}{cells}</tr>")
+        rows.append(t"<tr>{_box(record, name, checked) if selectable else ''}{cells}</tr>")
+    choose = t'<th><span class="unseen">Choose</span></th>'
     return t"""<div class="rows"><table>
-    <thead><tr>{t"<th></th>" if selectable else ""}{head}</tr></thead>
+    <thead><tr>{choose if selectable else ""}{head}</tr></thead>
     <tbody>{rows}</tbody></table></div>"""
 
 
-def _box(record: Record, checked: bool) -> Template:
-    box = {"type": "checkbox", "name": "record", "value": json.dumps(record), "checked": checked}
+def _box(record: Record, name: str, checked: bool) -> Template:
+    box = {
+        "type": "checkbox",
+        "name": "record",
+        "value": json.dumps(record),
+        "checked": checked,
+        "aria-label": name,
+    }
     return t"<td><input {box}></td>"
+
+
+def _called(records: Sequence[Record]) -> list[str]:
+    """What each row of a table goes by: its record's summary, or else its id. One that others go
+    by too has its id after it, or its place in the table where that leaves two alike."""
+    ids = [
+        _first_said(record, ("task_id", "run_id", "id", "name", "workflow")) for record in records
+    ]
+    summaries = [_first_said(record, ("summary",)) for record in records]
+    names = [summary or held for summary, held in zip(summaries, ids, strict=True)]
+    alike = Counter(names)
+    names = [
+        plain(t"{name}, {held}") if alike[name] > 1 and held not in ("", name) else name
+        for name, held in zip(names, ids, strict=True)
+    ]
+    alike = Counter(names)
+    return [
+        name if name and alike[name] == 1 else plain(t"{name}, row {at}").removeprefix(", ")
+        for at, name in enumerate(names, 1)
+    ]
+
+
+def _first_said(record: Record, fields: Sequence[str]) -> str:
+    """The first of a record's `fields` that says anything, or an empty string."""
+    said = (_shown(record[field]).strip() for field in fields if record.get(field))
+    return next(filter(None, said), "")
 
 
 def _facts(record: Record) -> Template:

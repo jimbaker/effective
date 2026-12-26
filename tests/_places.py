@@ -11,12 +11,18 @@ from fastapi.testclient import TestClient
 @dataclass
 class Reached:
     """What following links from one page finds: the `clicks` to each page, by the address that
-    answered with it, the status of each address `refused`, and the paths the pages' buttons post
-    to (`acts`)."""
+    answered with it, the status of each address `refused`, the paths the pages' buttons post
+    to (`acts`), and the paths each page's title is on (`titled`)."""
 
     clicks: dict[str, int] = field(default_factory=dict)
     refused: dict[str, int] = field(default_factory=dict)
     acts: set[str] = field(default_factory=set)
+    titled: dict[str, set[str]] = field(default_factory=dict)
+
+    @property
+    def shared(self) -> dict[str, set[str]]:
+        """The titles that pages at several paths have."""
+        return {title: paths for title, paths in self.titled.items() if len(paths) > 1}
 
     @property
     def paths(self) -> set[str]:
@@ -36,6 +42,8 @@ def reached(client: TestClient, first: str, most: int = 400) -> Reached:
             continue
         landed = urlsplit(str(answer.url))._replace(scheme="", netloc="", fragment="").geturl()
         found.clicks.setdefault(landed, clicks)
+        for title in elements(answer.text, "title")[:1]:
+            found.titled.setdefault(title.text, set()).add(answer.url.path)
         found.acts |= {
             one.attrs["formaction"]
             for one in elements(answer.text, "button")

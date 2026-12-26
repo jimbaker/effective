@@ -26,6 +26,7 @@ from urllib.parse import urlencode, urlunsplit
 
 from tdom import Markup
 
+from effective.graph.connections import Connections, Line, connected
 from effective.graph.layout import GRAPH_CSS
 from effective.graph.layout.prepare import labels
 from effective.graph.layout.svg import state_said
@@ -71,6 +72,9 @@ WORDS: Mapping[str, str] = {
 
 MOST_SHOWN = 20
 """The most chosen steps the panel shows."""
+
+MOST_BRANCHES = 3
+"""The most nodes named in one sentence about the graph, or in the name of one node's link."""
 
 
 @dataclass(frozen=True)
@@ -193,17 +197,17 @@ def run_page(
     graph, and without one it lists the steps."""
     run = shown.run or {}
     named = labels(shown.whole.nodes)
-    figure = _figure(shown, layout)
+    figure, table = _figure(shown, layout, table_first=shell.display.first == "table")
     steps = _every_step(shown, named)
     if figure is not None:
         steps = t"<details><summary>Every step of the run</summary>{steps}</details>"
     refresh = read_again(shown.asked.to()) if run.get("state") in UNFINISHED else ""
     refusals = [t'<p class="note refused">{why}.</p>' for why in shown.refused]
     body = t"""<style>{Markup(GRAPH_CSS)}</style>
-    <div class="run" data-in-place hx-push-url="true" hx-sync="closest main:replace">
+    {refresh}<div class="run" data-in-place hx-push-url="true" hx-sync="closest main:replace">
     {_standing(shown)}{refusals}{_view_links(shown)}
     <div class="run-graph">{_phases(shown)}<div>{figure or ""}</div>{_panel(shown, named)}</div>
-    {steps}{_unmeasured(shown)}</div>{refresh}"""
+    {table}{steps}{_unmeasured(shown)}</div>"""
     heading = heading or Heading("Run")
     return page(heading.title, body, shell, scripted=True, heading=heading)
 
@@ -218,8 +222,20 @@ def _standing(shown: RunShown) -> Template:
     workflow = t"<span>{run['workflow']}</span>" if run.get("summary") else ""
     failure = run.get("failure")
     failed = t'<div class="note refused">{cell(failure)}</div>' if failure else ""
-    return t"""<p class="facts"><span><b class={run["state"]}>{run["state"]}</b>{on}</span>
+    return t"""<p class="facts" data-standing={_stands(run)}>
+    <span><b class={run["state"]}>{run["state"]}</b>{on}</span>
     {workflow}<span>{task}</span></p>{failed}"""
+
+
+def _stands(run: Mapping[str, Any]) -> str:
+    """What a person is told when the page finds the run here, and nothing while it goes on."""
+    match run["state"]:
+        case "waiting":
+            return plain(t"The run is waiting on {run.get('waiting_on') or 'someone'}")
+        case "completed" | "failed" | "cancelled" as ended:
+            return plain(t"The run has {'been ' if ended == 'cancelled' else ''}{ended}")
+        case _:
+            return ""
 
 
 def _awaited(shown: RunShown, waiting: str) -> Template:
@@ -232,11 +248,13 @@ def _awaited(shown: RunShown, waiting: str) -> Template:
 
 
 def _choosing(
-    shown: RunShown, view: str, node: Node, name: str, *, phase: bool = False
+    shown: RunShown, view: str, node: Node, name: str, *, lines: str = "", phase: bool = False
 ) -> dict[str, str] | None:
     """The attributes of the link that chooses `node` of `view`, in the graph or as a `phase`:
     alone, or, when it is what is chosen already, nothing; and, for the script, beside what is
-    chosen, or taken out of it. `None` for a node whose link would name too many steps."""
+    chosen, or taken out of it. The link's name says what a drawing shows of the node, beginning
+    with the words drawn in it, in their order, since a person who speaks to the page says those.
+    `None` for a node whose link would name too many steps."""
     asked = shown.asked
     mark = marked(node, shown.chosen.steps)
     alone = gestured("add", view, node)
@@ -244,14 +262,91 @@ def _choosing(
     if alone is None or more is None:
         return None
     states = "" if node.state == COMMITTED else plain(t", {state_said(node.state)}")
-    much = "" if not mark.chosen else ", chosen" if mark.whole else plain(t", {mark} chosen")
-    size = "" if mark.of == 1 else plain(t", {_steps(mark.of)}")
+    much = "" if not mark.chosen else ", chosen" if mark.whole else ", chosen in part"
+    size = "" if mark.of == 1 and not phase else plain(t", {_size(mark)}")
+    took = [t", {said}" for said in _took(node)]
     return {
         "id": urlencode([("in", "phases" if phase else "graph"), (view, node.key)]),
         "href": asked.to(picks=() if asked.picks == alone else alone),
         "data-beside": asked.to(picks=beside(asked.picks, more)),
-        "aria-label": plain(t"{name}{size}{states}{much}"),
-    } | ({"aria-current": "true"} if mark.whole else {})
+        "aria-label": plain(
+            t"{name}{size}{states}{lines}{took}{much}"
+            if phase
+            else t"{name}{states}{took}{size}{lines}{much}"
+        ),
+    }
+
+
+def _took(node: Node) -> list[str]:
+    """What a node took and cost, where they were measured."""
+    cost = [] if node.cost is None else [format_cost(node.cost)]
+    return cost + ([] if node.duration_ns is None else [format_duration(node.duration_ns)])
+
+
+def _either(names: Sequence[str], word: str) -> str:
+    """`names` as a person lists them, with `word` before the last."""
+    *first, last = names
+    if not first:
+        return last
+    comma = "," if len(first) > 1 else ""
+    return plain(t"{', '.join(first)}{comma} {word} {last}")
+
+
+def _lines(key: str, held: Connections, named: Mapping[str, str]) -> str:
+    """Where a node's lines come from and lead to, unless they join it to its neighbors alone. Of
+    many lines it tells the first few, and the table tells them all."""
+    came = [line for line in held.arrives.get(key, ()) if line.key != key]
+    goes = held.departs.get(key)
+    after = plain(t", after {_either(_few(key, came, named), 'and')}") if came else ""
+    beside = [named[line.key] for line in held.besides.get(key, ())]
+    along = plain(t", side by side with {_either(_first(beside), 'and')}") if beside else ""
+    match goes:
+        case None:
+            return after + along
+        case ():
+            return plain(t"{after}{along}, then nothing")
+        case _:
+            return after + along + plain(t", then {_either(_few(key, goes, named), 'or')}")
+
+
+def _few(key: str, lines: Sequence[Line], named: Mapping[str, str]) -> list[str]:
+    """The nodes at the other ends of `lines`, or the first few and how many others."""
+    return _first([_line(key, line, named) for line in lines])
+
+
+def _first(told: list[str]) -> list[str]:
+    """All of `told`, or the first few and how many others."""
+    if len(told) <= MOST_BRANCHES:
+        return told
+    return [*told[: MOST_BRANCHES - 1], plain(t"{len(told) - MOST_BRANCHES + 1} others")]
+
+
+def _line(key: str, line: Line, named: Mapping[str, str]) -> str:
+    """The node at the other end of a `line` of the node `key`, and what the drawing says beside or
+    by the line."""
+    name = "itself" if line.key == key else named[line.key]
+    times = "" if line.count == 1 else plain(t" ({line.count} times)")
+    return name + times + (" (side by side)" if line.beside else "")
+
+
+def _told(held: Connections, named: Mapping[str, str]) -> str:
+    """What a drawing shows at a glance: its size, where the run branches, and where it stands."""
+    size = "1 node" if len(held.nodes) == 1 else plain(t"{len(held.nodes)} nodes")
+    split = [named[key] for key in held.branches]
+    if len(split) > MOST_BRANCHES:
+        split = [plain(t"{len(split)} of them")]
+    told = [plain(t"{size}, in the order the run reached them.")]
+    told += [plain(t"The run branches after {_either(split, 'and')}.")] if split else []
+    told += [
+        plain(t"{state_said(state).capitalize()}: {_either([named[key] for key in keys], 'and')}.")
+        for state, keys in held.standing.items()
+    ]
+    return " ".join(told)
+
+
+def _size(mark: Mark) -> str:
+    """How many steps a node holds, and how many of them are chosen where only some are."""
+    return plain(t"{mark} steps") if mark.partial else _steps(mark.of)
 
 
 def _steps(count: int) -> str:
@@ -263,7 +358,8 @@ def _phases(shown: RunShown) -> Template | str:
     if (view := shown.phases) is None:
         return ""
     graph = shown.views[view]
-    went = {(edge.src, edge.dst) for edge in graph.edges}
+    held = connected(graph)
+    went = {key: [line.key for line in held.after[key] if not line.beside] for key in held.nodes}
     following = [*[node.key for node in graph.nodes[1:]], None]
     return t'<ol class="run-phases" aria-label={view}>{
         [
@@ -271,8 +367,8 @@ def _phases(shown: RunShown) -> Template | str:
                 shown,
                 view,
                 node,
-                leads=(node.key, after) in went,
-                also=[to for at, to in sorted(went) if at == node.key and to != after],
+                leads=after in went[node.key],
+                also=[to for to in went[node.key] if to != after],
             )
             for node, after in zip(graph.nodes, following, strict=True)
         ]
@@ -286,11 +382,10 @@ def _phase(
     which others the run went to from it (`also`)."""
     mark = marked(node, shown.chosen.steps)
     held = "whole" if mark.whole else "some" if mark.partial else ""
-    count = plain(t"{mark}") if mark.partial else plain(t"{mark.of}")
     others = [t"<small>also to {name}</small>" for name in also]
-    said = t"<span>{node.key}</span><span>{count}</span>{_standing_of(node)}{others}"
-    spoken = plain(t"{node.key}{[t', also to {name}' for name in also]}")
-    link = _choosing(shown, view, node, spoken, phase=True)
+    said = t"<span>{node.key}</span> <span>{_size(mark)}</span> {_standing_of(node)} {others}"
+    lines = plain(t"{[t', also to {name}' for name in also]}")
+    link = _choosing(shown, view, node, node.key, lines=lines, phase=True)
     body = said if link is None else t"<a {link}>{said}</a>"
     return t"<li class={held, 'next' if leads else ''}>{body}</li>"
 
@@ -304,61 +399,92 @@ def _standing_of(node: Node) -> Template | str:
 def _view_links(shown: RunShown) -> Template:
     drawn_in = [
         t"""<a id={urlencode([("view", name)])} href={shown.asked.to(view=name)}
-        aria-current={here}>{WORDS.get(name, name.capitalize())}</a> """
+        aria-current={here}>{_view_name(name)}</a> """
         for name in shown.views
         for here in ("page" if name == shown.detail else None,)
     ]
     return t'<nav class="views" aria-label="How the graph is drawn">{drawn_in}</nav>'
 
 
-def _figure(shown: RunShown, layout: Layout | None) -> Template | None:
-    """The graph in its view: drawn, or its nodes as a table where it cannot be; `None` when the
-    view does not hold the run."""
+def _figure(
+    shown: RunShown, layout: Layout | None, *, table_first: bool = False
+) -> tuple[Template | None, Template | None]:
+    """The graph in its view, and what is folded under it: its nodes as a table. For a person who
+    wants the `table_first`, and where the graph cannot be drawn, the table is in the graph's
+    place. There is neither when the view does not hold the run."""
     asked, steps = shown.asked, shown.chosen.steps
     graph = shown.views.get(shown.detail)
     if graph is None:
-        return None
+        return None, None
     if asked.only and steps:
         graph = restrict(graph, lambda node: bool(marked(node, steps).chosen))
     if not graph.nodes:
         none = (
             "This view shows none of the chosen steps." if steps else "The run has no steps yet."
         )
-        return t'<p class="empty">{none}</p>'
+        return t'<p class="empty">{none}</p>', None
     marks = {node.key: marked(node, steps) for node in graph.nodes}
-    named = labels(graph.nodes)
+    named, held = labels(graph.nodes), connected(graph)
     links = {
         node.key: link
         for node in graph.nodes
-        if (link := _choosing(shown, shown.detail, node, named[node.key])) is not None
+        for lines in (_lines(node.key, held, named),)
+        if (link := _choosing(shown, shown.detail, node, named[node.key], lines=lines)) is not None
     }
-    listed = _nodes(graph, marks, named, links)
+
+    told = _told(held, named)
+    table = _nodes(shown.detail, graph, marks, named, links, held)
     if layout is None:
-        return listed
+        return t"<p>{told}</p>{table}", None
     try:
         svg = drawn(graph, layout, marks, links)
     except (RuntimeError, OSError, ValueError) as failed:
         why = str(failed) or type(failed).__name__
-        return t'<p class="note">The graph could not be drawn: {why}</p>{listed}'
-    return t"<figure data-view={shown.detail}>{Markup(svg)}</figure>"
+        return t'<p class="note">The graph could not be drawn: {why}</p><p>{told}</p>{table}', None
+    called = plain(t"Graph of the run, {_view_name(shown.detail).lower()}")
+    figure = t"<figure data-view={shown.detail} aria-label={called}>{Markup(svg)}</figure>"
+    if table_first:
+        drawing = t"<details><summary>The drawing</summary>{figure}</details>"
+        return t"<p>{told}</p>{table}{drawing}", None
+    under = t"<details><summary>The graph as a table</summary>{table}</details>"
+    return t'<p class="unseen">{told}</p>{figure}', under
+
+
+def _view_name(view: str) -> str:
+    return WORDS.get(view, view.capitalize())
 
 
 def _nodes(
+    view: str,
     graph: RunGraph,
     marks: Mapping[str, Mark],
     named: Mapping[str, str],
     links: Mapping[str, Mapping[str, str]],
+    held: Connections,
 ) -> Template:
-    """A view's nodes in order, each a link where one can choose it."""
+    """A `view`'s nodes in order, each a link where one can choose it, with an id apart from the
+    drawing's link to the same node."""
+    placed = {
+        key: {**link, "id": urlencode([("in", "table"), (view, key)])}
+        for key, link in links.items()
+    }
     rows = [
         t"""<tr class={"whole" if mark.whole else None}>
-        <td>{t"<a {link}>{name}</a>" if (link := links.get(node.key)) else name}</td>
-        <td>{plain(t"{mark}") if mark.partial else mark.of}</td>{_how(node)}</tr>"""
+        <td>{t"<a {link}>{name}</a>" if (link := placed.get(node.key)) else name}</td>
+        <td>{plain(t"{mark}") if mark.partial else mark.of}</td>{_how(node)}
+        {_next(node, held, named)}</tr>"""
         for node in graph.nodes
         for name, mark in ((named[node.key], marks[node.key]),)
     ]
     return t"""<div class="rows"><table class="steps"><thead><tr><th>node</th><th>steps</th>
-    <th>state</th><th>time</th><th>cost</th></tr></thead><tbody>{rows}</tbody></table></div>"""
+    <th>state</th><th>time</th><th>cost</th><th>leads to</th></tr></thead>
+    <tbody>{rows}</tbody></table></div>"""
+
+
+def _next(node: Node, held: Connections, named: Mapping[str, str]) -> Template:
+    """The cell of the nodes a node leads to."""
+    lines = held.after[node.key]
+    return t"<td>{', '.join(_line(node.key, line, named) for line in lines)}</td>"
 
 
 def _how(node: Node) -> Template:
@@ -381,7 +507,10 @@ def _panel(shown: RunShown, named: Mapping[str, str]) -> Template:
     if not held.steps:
         let_go = t"<p>{clear}</p>" if asked.picks or asked.unread else ""
         what = "a step" if shown.phases is None else "a phase or a step"
-        hint = plain(t"Choose {what} to see what it did. Shift-click adds to what is chosen.")
+        hint = (
+            t"Choose {what} to see what it did. Shift-click adds to what is chosen, "
+            t"and so does the Add link of each step."
+        )
         return t"""<aside aria-label="Chosen steps" data-said="Nothing chosen">{lost}{let_go}
         <p class="empty">{hint}</p></aside>"""
     steps = [node for node in shown.whole.nodes if node.key in held.steps]
@@ -432,12 +561,16 @@ def _whole_key(node: Node, named: Mapping[str, str]) -> Template | str:
 
 
 def _every_step(shown: RunShown, named: Mapping[str, str]) -> Template:
-    rows = [_row(shown, node, named) for node in shown.whole.nodes]
+    held = connected(shown.whole)
+    rows = [_row(shown, node, named, held) for node in shown.whole.nodes]
     return t"""<div class="rows"><table class="steps"><thead><tr><th>step</th><th>state</th>
-    <th>time</th><th>cost</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>"""
+    <th>time</th><th>cost</th><th>leads to</th><th><span class="unseen">Choose</span></th></tr>
+    </thead><tbody>{rows}</tbody></table></div>"""
 
 
-def _row(shown: RunShown, node: Node, named: Mapping[str, str]) -> Template:
+def _row(
+    shown: RunShown, node: Node, named: Mapping[str, str], connections: Connections
+) -> Template:
     held = node.key in shown.chosen.steps
     choice = Gesture("remove" if held else "add", STEP_BY_STEP, node.key)
     word = "Remove" if held else "Add"
@@ -448,7 +581,7 @@ def _row(shown: RunShown, node: Node, named: Mapping[str, str]) -> Template:
     }
     return t"""<tr class={"whole" if held else None}>
     <td>{named[node.key]}{_whole_key(node, named)}</td>{_how(node)}
-    <td><a {link}>{word}</a></td></tr>"""
+    {_next(node, connections, named)}<td><a {link}>{word}</a></td></tr>"""
 
 
 def _unmeasured(shown: RunShown) -> Template | str:

@@ -1,6 +1,6 @@
 # Deep research on one machine: its store, caps, kept answers, and spans in `.deep_research`, each
-# service's key in an environment variable, and the people who operate it. The
-# `researcher` reads what the auditor does: the rounds behind an answer, and how far one has got.
+# service's key in an environment variable, and the people who operate it. Whoever asks a question
+# also reads what the auditor does: the rounds behind an answer, and how far one has got.
 dir: .deep_research
 operating:
   stores:
@@ -13,5 +13,7 @@ operating:
         openai: OPENAI_API_KEY
   people:
     - {name: researcher, roles: [operator, auditor]}
+    - {name: controller, roles: [operator, auditor]}
+    - {name: cfo, roles: [operator, auditor]}
     - {name: auditor, roles: [auditor]}
     - {name: admin, roles: [admin]}

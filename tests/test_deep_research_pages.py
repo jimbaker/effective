@@ -59,6 +59,21 @@ def researcher(store, monkeypatch) -> TestClient:
     return signed_in(Path(store), "researcher", monkeypatch)
 
 
+@pytest.mark.parametrize(
+    ("name", "asks"),
+    [
+        ("researcher", True),
+        ("controller", True),
+        ("cfo", True),
+        ("admin", True),
+        ("auditor", False),
+    ],
+)
+def test_whoever_operates_the_research_may_ask_a_question(store, monkeypatch, name, asks):
+    home = signed_in(Path(store), name, monkeypatch).get("/").raise_for_status().text
+    assert ('href="/ask"' in home) == asks
+
+
 def text(shown: str) -> str:
     """What a page's main part, or a fragment of one, says."""
     _, main, body = shown.partition("<main")
@@ -105,6 +120,10 @@ def test_a_person_asks_reviews_starts_and_reads_an_answer_with_its_sources(resea
     assert operating.runs(store) == []
     said = answered(researcher, KESTREL)
     launch, operator = re.findall(r'<article class="card">.*?</article>', said, flags=re.S)
+    assert re.findall(r"<title>(.*?)</title>|<h1>(.*?)</h1>", said) == [
+        (f"{KESTREL}, Effective", ""),
+        ("", KESTREL),
+    ]
     assert "2031" in text(launch).partition("Other sites say otherwise")[0]
     assert "2029" in text(launch).partition("Other sites say otherwise")[2]
     assert "Orbital Survey Agency" in text(operator)
@@ -131,6 +150,17 @@ def test_the_operating_pages_say_what_each_run_researches_and_open_its_steps(res
     (graph,) = set(re.findall(r'href="(/view/run/graph[^"]*)"', listed))
     assert str(started.task_id) in graph
     assert "step 1: act" in text(researcher.get(graph).text)
+
+
+def test_questions_whose_facts_differ_only_in_what_they_ask_have_their_own_names(researcher):
+    for asks in ("the year it launched", "the month it launched"):
+        answered(researcher, KESTREL, MERLIN, facts=f"Launch: {asks}")
+    home = researcher.get("/").text
+    links = dict(re.findall(r'<a href="(/(?:questions|compare)/[^"]+)">(.*?)</a>', home, re.S))
+    assert len(links) == 6
+    assert len(set(links.values())) == len(links)
+    titles = {*(re.findall(r"<title>(.*?)</title>", researcher.get(at).text)[0] for at in links)}
+    assert len(titles) == len(links)
 
 
 def test_a_run_of_another_workflow_or_release_is_described_by_no_words():
@@ -213,23 +243,36 @@ def test_an_auditor_reads_every_answer_and_is_offered_no_question_to_ask(
 
 
 @pytest.mark.parametrize(
-    ("typed", "said"),
+    ("typed", "field", "said"),
     [
-        ({"facts": FACTS}, "at least one subject"),
-        ({"subjects": KESTREL}, "at least one fact"),
-        ({"subjects": KESTREL, "facts": "2031: when"}, "Begin each fact with a letter"),
-        ({"subjects": KESTREL, "facts": "Launch:"}, "Begin each fact with a letter"),
-        ({"subjects": KESTREL, "facts": "A b: x\na-b: y"}, "Two facts are called A b"),
-        ({"subjects": KESTREL, "facts": FACTS, "limit": "lots"}, "an amount in dollars"),
-        ({"subjects": KESTREL, "facts": FACTS, "limit": "nan"}, "an amount in dollars"),
-        ({"subjects": KESTREL, "facts": FACTS, "limit": "-1"}, "an amount in dollars"),
+        ({"facts": FACTS}, "subjects", "at least one subject"),
+        ({"subjects": " ", "facts": " ", "limit": "lots"}, "subjects", "at least one subject"),
+        ({"subjects": KESTREL}, "facts", "at least one fact"),
+        ({"subjects": KESTREL, "facts": "2031: when"}, "facts", "Begin each fact with a letter"),
+        ({"subjects": KESTREL, "facts": "Launch:"}, "facts", "Begin each fact with a letter"),
+        ({"subjects": KESTREL, "facts": "A b: x\na-b: y"}, "facts", "Two facts are called A b"),
+        ({"subjects": KESTREL, "facts": FACTS, "limit": "lots"}, "limit", "an amount in dollars"),
+        ({"subjects": KESTREL, "facts": FACTS, "limit": "nan"}, "limit", "an amount in dollars"),
+        ({"subjects": KESTREL, "facts": FACTS, "limit": "-1"}, "limit", "an amount in dollars"),
+        ({"subjects": KESTREL, "facts": FACTS, "limit": ""}, "limit", "an amount in dollars"),
     ],
 )
-def test_a_question_that_cannot_be_asked_says_what_to_change_and_offers_no_start(
-    researcher, typed, said
+def test_a_question_that_cannot_be_asked_says_at_the_field_what_to_change_and_offers_no_start(
+    researcher, typed, field, said
 ):
     shown = researcher.get("/ask", params=typed).raise_for_status().text
-    assert said in text(shown)
+    (wrong,) = [one for one in elements(shown) if "aria-invalid" in one.attrs]
+    assert (wrong.attrs["name"], wrong.attrs["aria-invalid"]) == (field, "true")
+    (told,) = [
+        one for one in elements(shown) if one.attrs.get("id") == wrong.attrs["aria-describedby"]
+    ]
+    assert said in told.text
+    assert [one for one in elements(shown) if "autofocus" in one.attrs] == [wrong]
+    fields = {
+        one.attrs["name"]: one for one in elements(shown) if one.tag in {"input", "textarea"}
+    }
+    kept = {name: fields[name].attrs.get("value", fields[name].text) for name in typed}
+    assert kept == typed
     assert 'method="post"' not in shown[shown.index("<main") :]
 
 

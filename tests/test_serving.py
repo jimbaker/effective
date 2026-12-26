@@ -8,6 +8,7 @@ from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from _decide import decide
 from _html import elements
 from _office import office_store, register_office, spawn_office
 from fastapi import FastAPI
@@ -492,3 +493,30 @@ def test_a_system_s_verbs_are_granted_as_their_declarations_say_unless_a_layer_r
         config, {"operating": {"roles": {"auditor": ["run list"]}}}, layer="deploy"
     )
     assert cfg.resolve(redefined, Deployed).operating.roles["auditor"] == ["run list"]
+
+
+def test_a_deployment_names_an_act_its_pages_ask_about(store):
+    engine, url, queue = store
+    spawn_office(engine)
+    chosen = operators({"people": PEOPLE, "confirm": {"ask": ["run cancel"]}})
+    client = TestClient(server(url, register_office, chosen, origin=HERE, queue=queue))
+    signed_in_as(client, "ops")
+    (run,) = operating.runs(url, queue=queue, workflow="write-off")
+    task = {"task": str(run.task_id)}
+    asked = client.post("/view/run/cancel", data=task, headers={"origin": HERE})
+    assert "Cancel this run?" in asked.text
+    assert operating.runs(url, queue=queue, workflow="write-off") == [run]
+    decide(client, "/view/run/cancel", task, origin=HERE)
+    (after,) = operating.runs(url, queue=queue, workflow="write-off")
+    assert after.state == "cancelled"
+
+
+def test_an_act_is_not_both_asked_about_and_done_at_once():
+    with pytest.raises(ValueError, match="name run cancel under ask or under skip"):
+        operators({"confirm": {"ask": ["run cancel"], "skip": ["run cancel"]}})
+
+
+def test_a_person_listed_twice_is_refused_since_one_entry_would_hide_the_other():
+    twice = [{"name": "ann", "roles": ["operator"]}, {"name": "ann", "roles": ["auditor"]}]
+    with pytest.raises(ValueError, match="list ann once, with every role they have"):
+        operators({"people": twice})

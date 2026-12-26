@@ -273,6 +273,7 @@ says how each source of nondeterminism enters a run and how a test supplies it;
 | `uv run python examples/operated_workflow.py --help` | a small system with its commands, approvals, and pages, built step by step in [`docs/operating.md`](docs/operating.md#what-the-operating-pages-need-from-you) | nothing; Podman for the drawn graphs |
 | `bash src/examples/agentfirm/resolve.sh` | the agent firm ([README](src/examples/agentfirm/README.md)) | nothing; Odoo Community with its `deploy/odoo.yaml` layer |
 | `bash src/examples/deep_research/kestrel.sh`, `frameworks.sh` | deep research, offline and live ([README](src/examples/deep_research/README.md)) | nothing offline; search, model, and judge keys live |
+| `bash src/examples/together/together.sh` | the agent firm and deep research on one server, [behind one login](docs/operating.md#serve-several-systems-behind-one-login) | nothing |
 | `uv run python -m examples.coder PROJECT GOAL` | a coding agent whose test suite decides when the work is done ([README](src/examples/coder/README.md)) | `OPENAI_API_KEY`, Podman |
 | `uv run examples/smol_agent.py <url>`, `examples/smol_durable.py` | a whole agent in a few lines, ported from Thomas Schranz's `smol.clj`, then durable and interruptible | an OpenAI-compatible endpoint; nothing offline |
 

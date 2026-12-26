@@ -6,20 +6,33 @@ document.addEventListener("htmx:afterSettle", ({ detail }) => {
     document.querySelector("main").focus({ preventScroll: true });
   }
 });
-// Another page has its own address, styles, and place in the header, so the browser goes to it.
+// Another page has its own address, styles, and place in the header, so the browser goes to it. A
+// page that says what a decision became is the one open here, or the server would not have said it.
 document.addEventListener("htmx:beforeSwap", ({ detail }) => {
   const { responseURL, responseText, status } = detail.xhr;
   const asked = new URL(detail.requestConfig.path, location.href).href;
   const answered = new DOMParser().parseFromString(responseText, "text/html");
-  if (status === 401) {
+  if (unasked(detail) && (paused() || dialog())) {
+    detail.shouldSwap = false; // it was paused, or a decision asked for, after this one was sent
+    offered();
+  } else if (status === 401) {
     // The new body has no header of the person's, and nothing in it reads itself again.
     detail.shouldSwap = false;
     document.title = answered.title;
     document.body.replaceWith(answered.body);
+    document.body.append(said);
+    said.textContent = document.querySelector("main .note")?.textContent ?? "";
+    document.querySelector("main").focus({ preventScroll: true });
   } else if (!answered.querySelector("main")) {
     detail.shouldSwap = false;
     unanswered(detail.requestConfig.elt);
-  } else if (![asked, location.href.split("#")[0]].includes(responseURL)) {
+  } else if (status >= 400 && dialog()?.contains(detail.requestConfig.elt) && answered.querySelector("main .note")) {
+    detail.shouldSwap = false;
+    refused(answered.querySelector("main"));
+  } else if (answered.querySelector("main [data-confirm]")) {
+    detail.shouldSwap = false;
+    confirming(answered.querySelector("main"));
+  } else if (!answered.querySelector("main [data-told]") && ![asked, location.href.split("#")[0]].includes(responseURL)) {
     detail.shouldSwap = false;
     location.assign(responseURL);
   } else {
@@ -27,6 +40,65 @@ document.addEventListener("htmx:beforeSwap", ({ detail }) => {
   }
 });
 document.addEventListener("htmx:sendError", ({ detail }) => unanswered(detail.elt));
+
+// A decision is asked for again over the page it was made from, which stays as it was: what the
+// person typed elsewhere, and the keyboard's place on the button they pressed, to which it goes
+// back when they cancel. The keyboard starts on Go back, so a key held down decides nothing. The
+// dialog is in `main`, so what the decision leads to takes its place, and no page is read again
+// under it. Once the decision is sent, it can no longer be canceled.
+function dialog() {
+  return document.querySelector("main > dialog");
+}
+// Puts the page `asked` in the dialog, opening it unless a decision was already asked for.
+function confirming(asked) {
+  const over = dialog() ?? opening();
+  const back = over.querySelector("[data-cancel]");
+  over.replaceChildren(...asked.childNodes);
+  over.querySelectorAll(".above, nav").forEach((each) => each.remove());
+  over.setAttribute("aria-label", over.querySelector("h1").textContent);
+  over.removeAttribute("data-sent");
+  over.querySelector("[data-confirm]")?.setAttribute("hx-boost", "true");
+  if (!over.querySelector("[data-cancel]")) over.append(back);
+  const under = document.createElement("p");
+  under.setAttribute("role", "status");
+  over.append(under);
+  const cancel = over.querySelector("[data-cancel]");
+  cancel.setAttribute("hx-boost", "false"); // it closes the dialog, and asks for no page
+  htmx.process(over);
+  if (!over.open) over.showModal();
+  cancel.focus();
+}
+function opening() {
+  const over = document.createElement("dialog");
+  over.addEventListener("close", () => over.remove());
+  over.addEventListener("cancel", (event) => {
+    if (over.matches("[data-sent]")) event.preventDefault();
+  });
+  document.querySelector("main").append(over);
+  return over;
+}
+function deciding(source, words) {
+  const over = dialog();
+  if (!over?.contains(source)) return;
+  over.toggleAttribute("data-sent", words !== "");
+  over.querySelector("[role=status]").textContent = words;
+}
+document.addEventListener("htmx:beforeRequest", ({ detail }) => deciding(detail.elt, "Recording your decision."));
+document.addEventListener("htmx:afterRequest", ({ detail }) => deciding(detail.elt, ""));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && dialog()?.matches("[data-sent]")) event.preventDefault();
+}, true);
+document.addEventListener("click", (event) => {
+  const over = dialog();
+  if (!over?.contains(event.target) || !event.target.closest("[data-cancel]")) return;
+  event.preventDefault();
+  if (!over.matches("[data-sent]")) over.close();
+});
+// A refusal takes the question's place in its dialog, with any decision that stands beside it.
+function refused(asked) {
+  asked.querySelector(".note").setAttribute("role", "alert");
+  confirming(asked);
+}
 
 // A link under `data-in-place` shows its page here; with Shift, the page `data-beside` names, which
 // adds to what is chosen. A click that opens a tab or a window is left to the browser.
@@ -87,6 +159,60 @@ function overflows(pane) {
   return pane.scrollWidth > pane.clientWidth || pane.scrollHeight > pane.clientHeight;
 }
 
+// A page that reads itself again has a button that pauses it. The browser keeps the choice in the
+// cookie of `effective.display`, so every page it has open or opens is paused, until a person
+// resumes one. Pausing also drops an automatic refresh under way. A refresh the person asks for
+// says so in a header, which tells it from an automatic one.
+const UPDATES = "effective-display-updates=";
+const ASKED = "Effective-Asked";
+let reading = null;
+// Tells the other pages this browser has open, each of which drops its own reading.
+const others = new BroadcastChannel("effective-updates");
+others.addEventListener("message", ({ data }) => {
+  if (data === "paused") reading?.abort();
+  offered();
+});
+document.addEventListener("htmx:beforeRequest", (event) => {
+  if (!unasked(event.detail)) return;
+  if (!paused() && !dialog()) return void (reading = event.detail.xhr);
+  event.preventDefault();
+  offered(); // it was paused from another page
+});
+document.addEventListener("click", ({ target }) => {
+  const source = target.closest("[data-refresh]");
+  if (target.id === "pause") {
+    const chosen = paused() ? "itself" : "asked";
+    document.cookie = `${UPDATES}${chosen}; path=/; max-age=31536000; samesite=lax`;
+    if (paused()) reading?.abort();
+    others.postMessage(paused() ? "paused" : "resumed");
+    offered();
+  } else if (target.id === "update-now") {
+    htmx.ajax("GET", source.getAttribute("hx-get"), { source, headers: { [ASKED]: "1" } });
+  }
+});
+window.addEventListener("pageshow", offered);
+document.addEventListener("visibilitychange", offered);
+offered();
+// The Display page, once saved, tells the other pages what it holds, as pressing Pause does.
+if (document.querySelector("[data-saved]")) others.postMessage(paused() ? "paused" : "resumed");
+
+// Whether a request is an automatic refresh, and not one the person asked for.
+function unasked({ requestConfig }) {
+  return refreshes(requestConfig.elt) && !requestConfig.headers[ASKED];
+}
+
+function paused() {
+  return document.cookie.split("; ").includes(`${UPDATES}asked`);
+}
+
+function offered() {
+  const [pause, now] = ["pause", "update-now"].map((id) => document.getElementById(id));
+  if (pause === null) return;
+  pause.textContent = paused() ? "Resume updates" : "Pause updates";
+  pause.hidden = false;
+  now.hidden = !paused();
+}
+
 // What a page shows in place keeps what the person had: the parts they opened, their place in the
 // panel while it is only read again, and the keyboard's place on a part they opened or closed. The
 // header follows the answer, since what they may open can change.
@@ -96,11 +222,13 @@ function leaving(header) {
   const parts = named();
   left = {
     header,
+    standing: standing(),
     opened: new Set([...parts].filter(([, part]) => part.open).map(([name]) => name)),
-    focus: document.activeElement.id,
+    focus: placed(document.activeElement),
     at: [...parts].find(([, part]) => part.firstElementChild === document.activeElement)?.[0],
     panel: document.querySelector("main aside")?.scrollTop ?? 0,
     phases: document.querySelector("ol.run-phases")?.scrollLeft ?? 0,
+    rows: [...document.querySelectorAll("main .rows")].map((table) => table.scrollLeft),
     figure: figure && { view: figure.dataset.view, left: figure.scrollLeft, top: figure.scrollTop },
   };
 }
@@ -108,19 +236,43 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
   const again = refreshes(detail.requestConfig?.elt);
   const header = document.querySelector("body > header");
   if (left.header && left.header.outerHTML !== header.outerHTML) header.replaceWith(left.header);
+  offered(); // a hidden button could not have the keyboard's place back
   for (const [name, part] of named()) {
     if (left.opened?.has(name)) part.open = true;
     if (left.at === name) part.firstElementChild.focus({ preventScroll: true });
   }
   if (document.activeElement === document.body && left.focus) {
-    document.getElementById(left.focus)?.focus({ preventScroll: true }); // it was in a part, shut until now
+    const { id, to, words, nth } = left.focus; // it may be in a part, shut until now
+    const place = document.getElementById(id) ?? alike(to, words)[nth];
+    const shut = place?.closest("details:not([open])")?.firstElementChild;
+    for (const next of [place, shut, document.querySelector("main")]) {
+      if (document.activeElement === document.body) next?.focus({ preventScroll: true });
+    }
   }
   const panel = document.querySelector("main aside");
   if (again && panel) panel.scrollTop = left.panel;
-  if (!again) said.textContent = document.querySelector("main [data-said]")?.dataset.said ?? "";
+  const tables = document.querySelectorAll("main .rows");
+  if (tables.length === left.rows?.length) tables.forEach((table, nth) => { table.scrollLeft = left.rows[nth]; });
+  const chose = again ? "" : document.querySelector("main [data-said]")?.dataset.said ?? "";
+  const became = detail.requestConfig?.verb === "post" ? "main :is([data-told], .note.refused)" : "main [data-told]";
+  const told = document.querySelector(became)?.textContent ?? "";
+  const moved = standing() === left.standing ? "" : standing();
+  if (!again || moved || told) said.textContent = [told, chose, moved].filter(Boolean).join(". ");
   phased(!again);
   framed(!again);
 });
+// Where the keyboard is, if anywhere: an element's id, or where a link leads, its words, and which
+// of those alike it is. A button or a field is known by its id alone, since one with the same words
+// can act on something else.
+function placed(element) {
+  if (element === document.body) return null;
+  const [to, words] = [element.getAttribute("href"), element.textContent];
+  return { id: element.id, to, words, nth: alike(to, words).indexOf(element) };
+}
+function alike(to, words) {
+  const links = to === null ? [] : [...document.querySelectorAll("a[href]")];
+  return links.filter((each) => each.getAttribute("href") === to && each.textContent === words);
+}
 // The parts that open, each by the step it is of, the words it opens under, and which of those
 // alike it is.
 function named() {
@@ -191,6 +343,11 @@ function within(mark, figure) {
   const [box, frame] = [mark, figure].map((each) => each.getBoundingClientRect());
   const [x, y] = [(box.left + box.right) / 2, (box.top + box.bottom) / 2];
   return x > frame.left && x < frame.right && y > frame.top && y < frame.bottom;
+}
+
+// What the page says of the work it shows, for a person who hears it when that changes.
+function standing() {
+  return document.querySelector("main [data-standing]")?.dataset.standing ?? "";
 }
 
 function refreshes(source) {

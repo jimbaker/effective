@@ -92,12 +92,13 @@ from typing import Annotated, Any, Literal, assert_never
 import httpx
 import jwt
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from effective import config as cfg
 from effective.config.secrets import Credentials, SecretRef
-from effective.operating_api import NotSignedIn, SignedIn
+from effective.display import display_of
+from effective.operating_api import NotSignedIn, PageAnswer, SignedIn
 from effective.operating_pages import Shell, logout_page, rooted
 from effective.theme import EFFECTIVE, Theme
 
@@ -590,10 +591,13 @@ class OidcSignIn:
             return Response(status_code=421)
         root = request.scope.get("root_path", "")
         try:
-            shell = Shell(root, self.theme, who=self(request).name, logout="logout")
+            who = self(request).name
         except NotSignedIn:
-            shell = Shell(root, self.theme)
-        return HTMLResponse(logout_page(shell, rooted(root, "login")))
+            who = None
+        logout = None if who is None else "logout"
+        display = display_of(request.cookies)
+        shell = Shell(root, self.theme, who=who, logout=logout, display=display)
+        return PageAnswer(logout_page(shell, rooted(root, "login")))
 
     def _sign_out(self, request: Request) -> Response:
         if not self._at_origin(request):

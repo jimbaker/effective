@@ -19,6 +19,7 @@ from effective.markdown import markdown
 from effective.nouns import (
     ActsContradicted,
     ActsUnsaid,
+    ConfirmsReading,
     ContextReserved,
     KindUnnamed,
     NotOptions,
@@ -502,6 +503,7 @@ def _unannotated(chosen: Writing):
         (_cyclic, {}, UnknownContext),
         (_signed, {"acts": False}, ActsContradicted),
         (first, {"acts": None}, ActsUnsaid),
+        (first, {"confirms": True}, ConfirmsReading),
         (_mapped, {}, Mistyped),
         (_texted, {}, UnreadReturn),
         (_nested, {}, UnreadReturn),

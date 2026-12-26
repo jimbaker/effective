@@ -17,7 +17,7 @@ from uuid import UUID
 from effective.handlers.base import digest_id
 from effective.markdown import plain
 from effective.operating import ApprovalRecord, PhaseCounts, PhaseRecord
-from effective.operating_api import NotFound, Page, Visit
+from effective.operating_api import NotFound, Page, Titled, Visit
 from effective.page_parts import Passed, Tile, phase_map, phase_path, tiles
 from effective.runs import RunState, RunStatus
 
@@ -208,7 +208,9 @@ def _card(
     """One request: what it asks, why, the contract of the case that asked it, and the buttons that
     decide it."""
     credit = asks.recipient is not None
-    field = plain(t"reason-{digest_id(record.event)}")
+    this = digest_id(record.event)
+    field, heading = plain(t"reason-{this}"), plain(t"asks-{this}")
+    yes, no = plain(t"approve-{this}"), plain(t"reject-{this}")
     reject = "Reject: give no credit" if credit else "Reject: keep it owed"
     documents = (case or account.case).documents
     facts = [
@@ -218,16 +220,18 @@ def _card(
         _review(asks),
         plain(t"This one decision answers: {record.request}") if len(record.binds) > 1 else None,
     ]
-    return t"""<article class="card">
-    <h2>{_link(visit, account)}: {asks.named}</h2>
+    return t"""<article class="card" aria-labelledby={heading}>
+    <h2 id={heading}>{_link(visit, account)}: {asks.named}</h2>
     {[t"<p>{fact}</p>" for fact in facts if fact]}{_again(record)}
     {[_document(one) for one in documents if one.kind == "contract"]}
     <form method="post" hx-boost="true">
     <input type="hidden" name="record" value={record.model_dump_json()}>
     <input type="hidden" name="back" value={visit.to(APPROVALS)}>
     <label>Reason (optional) <input name="reason" id={field} hx-preserve></label>
-    <button formaction={visit.to("view/approval/approve")}>Approve {asks.named}</button>
-    <button class="outline" formaction={visit.to("view/approval/reject")}>{reject}</button>
+    <button id={yes} formaction={visit.to("view/approval/approve")}
+    aria-describedby={heading}>Approve {asks.named}</button>
+    <button id={no} class="outline" formaction={visit.to("view/approval/reject")}
+    aria-describedby={heading}>{reject}</button>
     </form></article>"""
 
 
@@ -302,7 +306,7 @@ CARD_CSS = """
 # --- an invoice's page --------------------------------------------------------------------
 
 
-def invoice(visit: Visit) -> Template:
+def invoice(visit: Visit) -> Titled:
     with reading(visit.store, visit.queue, described) as read:
         account = read.held.get(visit.named["invoice"])
         if account is None:
@@ -311,11 +315,12 @@ def invoice(visit: Visit) -> Template:
     extra = ((account.unapplied, "unapplied"), (account.written_off, "written off"))
     counted += [one for one in extra if one[0]]
     runs = [_operated(visit, run) for run in account.runs]
-    return t"""<p><b>{account.name}</b> ({account.invoice}): {account.standing}.</p>
+    body = t"""<p>{account.invoice}: {account.standing}.</p>
     {tiles([Tile(_figure(amount), counts) for amount, counts in counted])}
     <section><h2>What has happened</h2>{phase_path(_passed(account))}</section>
     <section><h2>For an operator</h2><ul>{runs}</ul></section>
     {_every(visit)}"""
+    return Titled(account.name, body)
 
 
 def _every(visit: Visit) -> Template | str:

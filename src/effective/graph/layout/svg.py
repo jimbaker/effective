@@ -63,31 +63,25 @@ from effective.graph.view import COMMITTED, PARKED, format_cost, format_duration
 from effective.markdown import plain
 
 GRAPH_CSS = """
+.ev-g:root { color-scheme: light dark; }
 .ev-g {
-  --ev-ink: #1e2a2e;
-  --ev-ink-muted: #4b5a5f;
-  --ev-ink-badge: #3d4c51;
-  --ev-line: #7e9095;
-  --ev-fill: #f7f9f9;
-  --ev-fill-sunken: #e9eeee;
-  --ev-green: #5f8a44;
-  --ev-parked: #c07408;
-  --ev-failed: #96261c;
-  --ev-chosen: #2f62b5;
+  --ev-ink: light-dark(#1e2a2e, #b9c6c2);
+  --ev-ink-muted: light-dark(#4b5a5f, #9fb0b2);
+  --ev-ink-badge: light-dark(#3d4c51, #aebdbd);
+  --ev-line: light-dark(#7e9095, #5d7075);
+  --ev-fill: light-dark(#f7f9f9, #1e2a2e);
+  --ev-fill-sunken: light-dark(#e9eeee, #182226);
+  --ev-green: light-dark(#5f8a44, #94b56e);
+  --ev-parked: light-dark(#c07408, #bf8a22);
+  --ev-failed: light-dark(#96261c, #d95a6e);
+  --ev-chosen: light-dark(#2f62b5, #6f9be8);
   font-family: ui-sans-serif, system-ui, sans-serif;
 }
-@media (prefers-color-scheme: dark) {
+@media (forced-colors: active) {
   .ev-g {
-    --ev-ink: #b9c6c2;
-    --ev-ink-muted: #9fb0b2;
-    --ev-ink-badge: #aebdbd;
-    --ev-line: #5d7075;
-    --ev-fill: #1e2a2e;
-    --ev-fill-sunken: #182226;
-    --ev-green: #94b56e;
-    --ev-parked: #bf8a22;
-    --ev-failed: #d95a6e;
-    --ev-chosen: #6f9be8;
+    --ev-ink: CanvasText; --ev-ink-muted: CanvasText; --ev-ink-badge: CanvasText;
+    --ev-line: CanvasText; --ev-fill: Canvas; --ev-fill-sunken: Canvas;
+    --ev-parked: CanvasText; --ev-failed: CanvasText; --ev-chosen: Highlight;
   }
 }
 .ev-g-node rect, .ev-g-node polygon, .ev-g-node path, .ev-g-node ellipse {
@@ -96,6 +90,7 @@ GRAPH_CSS = """
 .ev-g-node text { fill: var(--ev-ink); font-size: 13px; }
 .ev-g-node .ev-g-detail { fill: var(--ev-ink-muted); font-size: 11px; }
 .ev-g-node .ev-g-badge { fill: var(--ev-ink-badge); font-size: 11px; font-weight: 600; }
+.ev-g-node .ev-g-reach { fill: none; stroke: none; pointer-events: all; }
 .ev-g-node--ledger rect { fill: var(--ev-fill-sunken); stroke: var(--ev-ink-muted); }
 .ev-g-node--sleep rect { stroke-dasharray: 3 3; }
 .ev-g-node--parked :is(rect, polygon, path) { stroke: var(--ev-parked); stroke-width: 3; }
@@ -158,10 +153,12 @@ The kind's stroke is `--ev-line`, and `--ev-ink-muted` for a `ledger`:
 says what the hue does: solid and filled around a node chosen whole, dashed around one chosen in
 part, with how many of its steps are.
 
-Dark mode overrides **values, and keeps the rules**: the custom properties are redeclared on
-`.ev-g` and every selector below is written once. A host page can rebrand the same rendered SVG by
-setting those properties, which matters because a standalone SVG artifact cannot see a host's
-theme toggle. The palette is a default: every decision stays reachable through `ev-g-*`."""
+Dark mode changes **values, and keeps the rules**: each property is a `light-dark()` pair on
+`.ev-g`, which follows the `color-scheme` of the page that holds the drawing; a file of its own
+follows the reader's browser. In forced colors the properties are the reader's own colors, and the
+weight and dash of a node's line and the word on it tell its state. A host page can rebrand the
+same rendered SVG by setting those properties. The palette is a default: every decision stays
+reachable through `ev-g-*`."""
 
 HEXAGONAL = frozenset({"await"})
 """Kinds drawn as a hexagon, the shape `effective.graph.view.to_mermaid` gives them too. A hexagon
@@ -335,20 +332,35 @@ MARK_GAP = 5.0
 """How far outside a node's box the mark of a selection is drawn."""
 
 
+def _chosen(mark: Mark | None, box: Rect) -> Template | str:
+    """How many of the node's steps are chosen, where only some are."""
+    if mark is None or not mark.partial:
+        return ""
+    return (
+        t'<text class="ev-g-chosen" text-anchor="end" x="{box.x + box.width:g}" '
+        t'y="{box.y + box.height + MARK_GAP + 12:g}">{str(mark)}</text>'
+    )
+
+
+def _reach(mark: Mark | None, box: Rect) -> Template | str:
+    """An unseen box behind the count of a node's chosen steps, which a press on the count lands
+    on: the count is drawn below the node, where nothing else belongs to its link."""
+    if mark is None or not mark.partial:
+        return ""
+    return (
+        t'<rect class="ev-g-reach" x="{box.x:g}" y="{box.y + box.height:g}" '
+        t'width="{box.width:g}" height="{MARK_GAP + 16:g}"></rect>'
+    )
+
+
 def _marked(mark: Mark | None, box: Rect) -> Template | str:
     if mark is None or not mark.chosen:
         return ""
     some = " ev-g-mark--some" if mark.partial else ""
-    count = (
-        t'<text class="ev-g-chosen" text-anchor="end" x="{box.x + box.width:g}" '
-        t'y="{box.y + box.height + MARK_GAP + 12:g}">{str(mark)}</text>'
-        if mark.partial
-        else ""
-    )
     return (
         t'<rect class="ev-g-mark{some}" x="{box.x - MARK_GAP:g}" y="{box.y - MARK_GAP:g}" '
         t'width="{box.width + 2 * MARK_GAP:g}" height="{box.height + 2 * MARK_GAP:g}" rx="10">'
-        t"</rect>{count}"
+        t"</rect>"
     )
 
 
@@ -360,6 +372,9 @@ def _node(
 ) -> Template:
     """One box, as a `Template`.
 
+    The counts of a node with a `link` are drawn outside the link and hidden from a screen reader,
+    since the link's name says them in words. A press on one still reaches the node.
+
     A `str` interpolated into a `Template` is escaped as text (the splice rule), so a `_node`
     returning `str` would render as literal `<g …>` text, and a caller could assemble the
     document only by concatenation, outside the processor."""
@@ -367,11 +382,12 @@ def _node(
     label_y = box.y + box.height / 2 + (-2 if _detail(node) else 5)
     drawn = t"""{_marked(mark, box)}{_shape(node, box)}
       <text x="{box.x + 14:g}" y="{label_y:g}">{node.label}</text>
-      {_detail_line(node, box)}
-      {_badge(node, box)}"""
+      {_detail_line(node, box)}"""
+    counts = t"{_badge(node, box)}{_chosen(mark, box)}"
     return t"""<g class="{classes}" data-node-id="{node.id}">
       {t"<title>{node.id}</title>"}
-      {drawn if link is None else t"<a {link}>{drawn}</a>"}
+      {drawn if link is None else t"<a {link}>{_reach(mark, box)}{drawn}</a>"}
+      {counts if link is None else t'<g aria-hidden="true" pointer-events="none">{counts}</g>'}
     </g>"""
 
 
@@ -427,6 +443,10 @@ def to_svg(
     frame = geometry.bounds
     width = max(frame.width, 1)
     height = max(frame.height, 1)
+    # In a page, a pixel of the drawing is a sixteenth of the root's text size, so the drawing and
+    # the words in it grow together when a person sets larger text, and never shrink.
+    pixels, unit = (1, "") if inline_css else (16, "rem")
+    least = None if inline_css else plain(t"min-width: {width:g}px; min-height: {height:g}px")
 
     edges = [
         _edge(edge.kind, edge.id, routes[edge.id], edge.count)
@@ -441,7 +461,8 @@ def to_svg(
 
     return render_svg(t"""<svg class="ev-g" xmlns="http://www.w3.org/2000/svg"
       viewBox="{frame.x:g} {frame.y:g} {width:g} {height:g}"
-      width="{width:g}" height="{height:g}" data-graph-id="{graph.id}">
+      width="{width / pixels:g}{unit}" height="{height / pixels:g}{unit}" style={least}
+      data-graph-id="{graph.id}">
       {t"<title>{title}</title>" if title else ""}
       {t"<style>{Markup(GRAPH_CSS)}</style>" if inline_css else ""}
       {_defs()}

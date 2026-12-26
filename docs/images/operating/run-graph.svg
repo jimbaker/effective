@@ -1,30 +1,24 @@
-<svg class="ev-g" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 347 816" width="347" height="816" data-graph-id="01a2a62f-ee0c-7290-8e5f-0d0029fb17bc">
+<svg class="ev-g" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 347 816" width="347" height="816" data-graph-id="01a2a9f6-d3c1-73ff-aab6-0a99655a3769">
 
-      <style>.ev-g {
-  --ev-ink: #1e2a2e;
-  --ev-ink-muted: #4b5a5f;
-  --ev-ink-badge: #3d4c51;
-  --ev-line: #7e9095;
-  --ev-fill: #f7f9f9;
-  --ev-fill-sunken: #e9eeee;
-  --ev-green: #5f8a44;
-  --ev-parked: #c07408;
-  --ev-failed: #96261c;
-  --ev-chosen: #2f62b5;
+      <style>.ev-g:root { color-scheme: light dark; }
+.ev-g {
+  --ev-ink: light-dark(#1e2a2e, #b9c6c2);
+  --ev-ink-muted: light-dark(#4b5a5f, #9fb0b2);
+  --ev-ink-badge: light-dark(#3d4c51, #aebdbd);
+  --ev-line: light-dark(#7e9095, #5d7075);
+  --ev-fill: light-dark(#f7f9f9, #1e2a2e);
+  --ev-fill-sunken: light-dark(#e9eeee, #182226);
+  --ev-green: light-dark(#5f8a44, #94b56e);
+  --ev-parked: light-dark(#c07408, #bf8a22);
+  --ev-failed: light-dark(#96261c, #d95a6e);
+  --ev-chosen: light-dark(#2f62b5, #6f9be8);
   font-family: ui-sans-serif, system-ui, sans-serif;
 }
-@media (prefers-color-scheme: dark) {
+@media (forced-colors: active) {
   .ev-g {
-    --ev-ink: #b9c6c2;
-    --ev-ink-muted: #9fb0b2;
-    --ev-ink-badge: #aebdbd;
-    --ev-line: #5d7075;
-    --ev-fill: #1e2a2e;
-    --ev-fill-sunken: #182226;
-    --ev-green: #94b56e;
-    --ev-parked: #bf8a22;
-    --ev-failed: #d95a6e;
-    --ev-chosen: #6f9be8;
+    --ev-ink: CanvasText; --ev-ink-muted: CanvasText; --ev-ink-badge: CanvasText;
+    --ev-line: CanvasText; --ev-fill: Canvas; --ev-fill-sunken: Canvas;
+    --ev-parked: CanvasText; --ev-failed: CanvasText; --ev-chosen: Highlight;
   }
 }
 .ev-g-node rect, .ev-g-node polygon, .ev-g-node path, .ev-g-node ellipse {
@@ -33,6 +27,7 @@
 .ev-g-node text { fill: var(--ev-ink); font-size: 13px; }
 .ev-g-node .ev-g-detail { fill: var(--ev-ink-muted); font-size: 11px; }
 .ev-g-node .ev-g-badge { fill: var(--ev-ink-badge); font-size: 11px; font-weight: 600; }
+.ev-g-node .ev-g-reach { fill: none; stroke: none; pointer-events: all; }
 .ev-g-node--ledger rect { fill: var(--ev-fill-sunken); stroke: var(--ev-ink-muted); }
 .ev-g-node--sleep rect { stroke-dasharray: 3 3; }
 .ev-g-node--parked :is(rect, polygon, path) { stroke: var(--ev-parked); stroke-width: 3; }
@@ -76,25 +71,25 @@
       <title>open the case</title>
       <rect x="97.5" y="16" width="152" height="56" rx="6"></rect>
       <text x="111.5" y="42">open the case</text>
-      <text class="ev-g-detail" x="111.5" y="58">186µs</text>
+      <text class="ev-g-detail" x="111.5" y="58">85µs</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="apply cash">
       <title>apply cash</title>
       <rect x="97.5" y="120" width="152" height="56" rx="6"></rect>
       <text x="111.5" y="146">apply cash</text>
-      <text class="ev-g-detail" x="111.5" y="162">19ms</text>
+      <text class="ev-g-detail" x="111.5" y="162">5.7ms</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="start the collector">
       <title>start the collector</title>
       <rect x="79" y="224" width="189" height="56" rx="6"></rect>
       <text x="93" y="250">start the collector</text>
-      <text class="ev-g-detail" x="93" y="266">783µs</text>
+      <text class="ev-g-detail" x="93" y="266">744µs</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="propose and review a credit">
       <title>propose and review a credit</title>
       <rect x="48" y="328" width="251" height="56" rx="6"></rect>
       <text x="62" y="354">propose and review a credit</text>
-      <text class="ev-g-detail" x="62" y="370">$0.0100 · 58µs</text>
+      <text class="ev-g-detail" x="62" y="370">$0.0100 · 173µs</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="approve">
       <title>approve</title>
@@ -106,19 +101,19 @@
       <title>post</title>
       <rect x="97.5" y="536" width="152" height="56" rx="6"></rect>
       <text x="111.5" y="562">post</text>
-      <text class="ev-g-detail" x="111.5" y="578">4.4ms</text>
+      <text class="ev-g-detail" x="111.5" y="578">6.6ms</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="record what is owed">
       <title>record what is owed</title>
       <rect x="73" y="640" width="201" height="56" rx="6"></rect>
       <text x="87" y="666">record what is owed</text>
-      <text class="ev-g-detail" x="87" y="682">1.1ms</text>
+      <text class="ev-g-detail" x="87" y="682">1.3ms</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="close the case, replace the collector">
       <title>close the case, replace the collector</title>
       <rect x="16" y="744" width="315" height="56" rx="6"></rect>
       <text x="30" y="770">close the case, replace the collector</text>
-      <text class="ev-g-detail" x="30" y="786">388µs</text>
+      <text class="ev-g-detail" x="30" y="786">532µs</text>
 
     </g></g>
     </svg>

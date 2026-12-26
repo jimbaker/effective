@@ -264,8 +264,8 @@ ordered. From `uv run python examples/configured_firm.py`, which runs offline an
 ```text
 NO_CRITIC = cfg.over(DEPLOYMENT, cfg.given("critic", False), layer="no-critic")
 cfg.history(NO_CRITIC, 'critic') -> ('no-critic',)
-cfg.digest(DEPLOYMENT) -> ff276b255605ed34
-cfg.digest(NO_CRITIC)  -> a5f2defcb03992a5
+cfg.digest(DEPLOYMENT) -> d0ee233377a0c5cd
+cfg.digest(NO_CRITIC)  -> 24687672cd879165
 cfg.union(DEPLOYMENT, cfg.given("critic", False)) -> Conflict: critic is True in one part and False in another
 ```
 <!-- /output -->

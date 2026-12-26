@@ -69,10 +69,18 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 from types import FunctionType, MappingProxyType
-from typing import Annotated, Any, Literal, LiteralString, assert_never
+from typing import Annotated, Any, Literal, LiteralString, Self, assert_never
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError, to_jsonable_python
 
 from effective import config as cfg
@@ -346,6 +354,11 @@ class ApprovalRecord(BaseModel):
     approves. An older record may lack a policy whose request bound nothing."""
     since: datetime | None = None
     """When the run began to wait; `None` on a SQLite store, which records no such time."""
+
+    @property
+    def asks(self) -> str:
+        """The request with its task, since a fork shares its base's run."""
+        return plain(t"{self.request}, task {self.task_id}")
 
 
 type Describe = Callable[[ApprovalRecord | RunStatus], str | None]
@@ -1273,6 +1286,11 @@ class BudgetRequest(BaseModel):
     since: datetime | None = None
     """When the run began to wait; `None` on a SQLite store, which records no such time."""
 
+    @property
+    def asks(self) -> str:
+        """The budget asked for, with the run and its task."""
+        return plain(t"more {self.axis} for {self.workflow} {self.run_id}, task {self.task_id}")
+
 
 class GrantRecord(BaseModel):
     """A grant of budget submitted to a waiting run, and whether it took effect: the grant
@@ -1938,6 +1956,19 @@ class Granting(Grant, Acting):
     names one waiting run; a name that matches more than one is refused, so pipe the records
     meant."""
 
+    @property
+    def given(self) -> Grant:
+        """What is granted, apart from who grants it and to which runs."""
+        return Grant.model_validate(self.model_dump(include=set(Grant.model_fields)))
+
+    @model_validator(mode="after")
+    def _grants_or_stops(self) -> Self:
+        if self.given == Grant():
+            raise PydanticCustomError(
+                "nothing_granted", "give an amount to add, such as add dollars, or say to stop"
+            )
+        return self
+
 
 class EventSent(QueueOptions):
     """Deliver an event to every run on the queue that waits on its name."""
@@ -2115,7 +2146,8 @@ class Verb[M: BaseModel]:
     the verb renders. `does` receives the parameters `config` resolves to as `model`, and the
     surface that offers the verb; an input named `-` is read from the surface's stream as records
     of `reads`. `writes` holds the records the verb can answer with, `acts` says whether it
-    changes the store, and `resumes` whether an act can leave a run for a worker to take up."""
+    changes the store, `resumes` whether an act can leave a run for a worker to take up, and
+    `confirms` whether a page asks a person before it acts, which a deployment can override."""
 
     name: str
     help: str
@@ -2128,6 +2160,7 @@ class Verb[M: BaseModel]:
     positional: tuple[str, ...] = ()
     acts: bool = False
     resumes: bool = True
+    confirms: bool = False
 
     def __post_init__(self) -> None:
         verb_words(self.name)

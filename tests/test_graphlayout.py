@@ -15,6 +15,7 @@ the classifier's reasoning.
 """
 
 import json
+import re
 from dataclasses import replace
 from itertools import product
 from xml.etree import ElementTree
@@ -516,6 +517,18 @@ def test_the_projection_sigil_survives_the_svg_render():
     assert "<title>gather:*,*;step;tool:work</title>" in svg
 
 
+def test_a_drawing_in_a_page_grows_with_its_text_and_a_file_of_its_own_has_a_fixed_size():
+    graph = prepare(from_keys("r1", LINEAR))
+    laid = _fake_geometry(graph)
+    page, alone = (
+        ElementTree.fromstring(to_svg(graph, laid, inline_css=alone)) for alone in (False, True)
+    )
+    wide = laid.bounds.width
+    assert (page.get("width"), alone.get("width")) == (f"{wide / 16:g}rem", f"{wide:g}")
+    assert f"min-width: {wide:g}px" in (page.get("style") or "")
+    assert alone.get("style") is None
+
+
 def test_svg_carries_the_semantic_node_id_and_the_kind_class():
     graph = prepare(from_keys("r1", LINEAR, states={"ask": "parked"}))
     svg = to_svg(graph, _fake_geometry(graph))
@@ -547,6 +560,20 @@ def test_a_node_a_person_chose_is_outlined_and_says_how_much_of_it_is_chosen(mar
         None if outline is None else outline.get("class"),
         None if count is None else "".join(count.itertext()),
     ) == drawn
+
+
+def test_the_count_of_a_node_s_chosen_steps_has_its_link_behind_it():
+    graph = prepare(fold_cycles(from_keys("r1", LOOP)))
+    (ask,) = [node.id for node in graph.nodes if node.count == 3]
+    drawn = to_svg(
+        graph, _fake_geometry(graph), marks={ask: Mark(2, 3)}, links={ask: {"href": "?ask"}}
+    )
+    root = ElementTree.fromstring(drawn)
+    (link,) = [each for each in root.iter() if each.tag.endswith("}a")]
+    (behind,) = [each for each in link.iter() if each.get("class") == "ev-g-reach"]
+    (count,) = [each for each in root.iter() if each.get("class") == "ev-g-chosen"]
+    top = float(behind.get("y", 0))
+    assert top <= float(count.get("y", 0)) <= top + float(behind.get("height", 0))
 
 
 def test_a_node_given_a_link_is_one_and_the_link_s_text_stays_data():
@@ -605,7 +632,7 @@ def test_the_stylesheet_is_raw_text_not_escaped_text():
     processor gets it right from the element's content model."""
     graph = prepare(from_keys("r1", ["a"]))
     svg = to_svg(graph, _fake_geometry(graph), inline_css=True)
-    assert "@media (prefers-color-scheme: dark)" in svg
+    assert ".ev-g:root { color-scheme: light dark; }" in svg
     assert "&gt;" not in svg
 
 
@@ -659,17 +686,16 @@ def test_a_state_is_never_carried_by_colour_alone():
     assert "stroke-width: 3" in svg  # the weight
 
 
-def test_dark_mode_overrides_values_not_rules():
-    """The custom properties are redeclared on `.ev-g`; every selector is written once. A host
-    page can therefore rebrand a rendered SVG by setting properties — which matters because a
-    standalone SVG artifact cannot see a host's theme toggle."""
-    dark = GRAPH_CSS.split("@media (prefers-color-scheme: dark)")[1]
-    block = dark[: dark.index("}\n}") + 3]
-    assert "--ev-ink:" in block
-    assert "--ev-parked:" in block
-    # nothing but property redeclarations inside — no second copy of a rule to drift
-    assert ".ev-g-node" not in block
-    assert ".ev-g-edge" not in block
+def test_each_color_has_a_value_for_light_for_dark_and_for_forced_colors():
+    """A drawing follows the `color-scheme` of the page it is in, so a person who chose dark for
+    the pages sees a dark graph whatever their system says. A color left out of the forced ones
+    would be drawn as ours, on a background the reader chose."""
+    ours, forced = GRAPH_CSS.split("@media (forced-colors: active)")
+    set_here = dict(re.findall(r"(--ev-[a-z-]+): ([^;]+);", ours))
+    assert all(value.startswith("light-dark(") for value in set_here.values())
+    drawn = set(re.findall(r"var\((--ev-[a-z-]+)\)", GRAPH_CSS))
+    assert drawn <= set_here.keys()
+    assert drawn <= set(re.findall(r"(--ev-[a-z-]+):", forced[: forced.index("\n}\n")]))
 
 
 def test_kind_is_carried_by_shape_so_hue_stays_free_for_state():

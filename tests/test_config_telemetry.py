@@ -127,7 +127,7 @@ def test_a_sink_without_content_keeps_what_a_reused_answer_cost_when_it_was_aske
     }
 
 
-def test_a_span_that_goes_through_two_sinks_without_content_keeps_its_reuse(tmp_path):
+def test_a_span_that_goes_through_two_sinks_without_content_keeps_its_reuse():
     fields = {"effective.reused": True, "effective.reused.cost": 0.25}
     span = Span(name="LM.0", kind="LLM", session_id="run-1", fields=fields, key=KEY)
     kept: list[Span] = []

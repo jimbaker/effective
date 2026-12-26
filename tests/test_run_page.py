@@ -14,9 +14,10 @@ from fastapi.testclient import TestClient
 from effective import operating, operating_api
 from effective.api import await_event, call_tool
 from effective.cost import MeteredInterpreter, Usage
+from effective.display import COOKIE
 from effective.graph.layout.elkjs import ElkLayoutError
 from effective.graph.selection import MOST_NAMED, Chosen, Gesture
-from effective.graph.view import from_keys, phased, project, restrict
+from effective.graph.view import Edge, Node, RunGraph, from_keys, phased, project, restrict
 from effective.handlers.durable import DurableHandler
 from effective.keys import Index, compose_key
 from effective.keys.frame import scope_prefix
@@ -91,6 +92,7 @@ class Read(HTMLParser):
         self.phased = False
         self._leading = False
         self.refreshes = False
+        self.standing = ""
         self._within: list[tuple[str, dict[str, str]]] = []
         self.feed(markup)
 
@@ -106,6 +108,7 @@ class Read(HTMLParser):
         self._leading |= "next" in named.get("class", "").split()
         self.ids += [named["id"]] if "id" in named else []
         self.refreshes |= "data-refresh" in named
+        self.standing = named.get("data-standing", self.standing)
 
     def handle_endtag(self, tag):
         if tag == "a":
@@ -146,6 +149,7 @@ def talk(tmp_path: Path):
             roles: str = "tracer reader overseer",
             views=VIEWS,
             layout=column,
+            cookies=None,
         ) -> Read:
             app = api(
                 url,
@@ -156,7 +160,7 @@ def talk(tmp_path: Path):
                 system=System(views=views),
             )
             asked = address or Asked(task).to()
-            got = TestClient(app).get("/view/run/graph" + asked)
+            got = TestClient(app, cookies=cookies).get("/view/run/graph" + asked)
             return Read(got.status_code, got.text)
 
         def move_on() -> None:
@@ -176,14 +180,15 @@ def test_a_phase_chosen_shows_its_steps_in_each_view_and_what_they_recorded(talk
     assert chose.steps == ASKED
     assert chose.text.count(ANSWER) == len(chose.steps)
     assert chose.marks == ["ev-g-mark"]  # both asks are one node with the loops folded
-    assert "asking, 2 steps, chosen" in chose.current
+    assert "asking, 2 steps, chosen" in chose.links
+    assert chose.current == {"Admin", "Graph", "Loops folded"}
 
     every = opened(chose.links["Every step"])
     assert every.marks == ["ev-g-mark"] * 2
 
     fewer = opened(every.links["Remove tool:ask"])
     assert fewer.steps == ASKED[1:]
-    assert "asking, 2 steps, 1 of 2 chosen" in fewer.links
+    assert "asking, 1 of 2 steps, chosen in part" in fewer.links
     folded = opened(fewer.links["Loops folded"])
     assert folded.marks == ["ev-g-mark ev-g-mark--some"]
 
@@ -221,14 +226,14 @@ def test_choosing_what_is_chosen_lets_it_go_and_beside_it_adds_or_takes_out(talk
     asking = opened(opened().links["asking, 2 steps"])
     assert opened(asking.links["asking, 2 steps, chosen"]).marks == []
 
-    both = opened(asking.beside["finishing, waiting"])
+    both = opened(asking.beside["finishing, 1 step, waiting"])
     assert both.steps == [*ASKED, WAITS]
-    assert opened(both.beside["finishing, waiting, chosen"]).steps == ASKED
+    assert opened(both.beside["finishing, 1 step, waiting, chosen"]).steps == ASKED
 
 
 def test_a_link_to_a_phase_takes_in_the_steps_the_run_adds_to_it(talk):
     opened, move_on, _task = talk
-    link = opened().links["finishing, waiting"]
+    link = opened().links["finishing, 1 step, waiting"]
     assert opened(link).steps == [WAITS]
     move_on()
     assert opened(link).steps == POSTED
@@ -435,6 +440,57 @@ def test_a_view_that_is_not_drawn_is_listed_with_the_steps_it_leaves_out_left_ou
     assert not waits(Asked(task, "unrolled", asking, only=True))
     asks = opened(Asked(task, "asks").to(), views={"asks": _asks_only}, layout=layout)
     assert "await go, waiting" not in asks.links
+
+
+def test_a_graph_is_told_in_words_and_each_node_says_what_joins_it(talk):
+    """`_talk` asks twice before it waits, so with its loops folded the asks lead to the wait."""
+    opened, _move_on, _task = talk
+    page = opened()
+    assert "3 nodes, in the order the run reached them. Waiting: await go." in page.text
+
+    told = opened(Asked(_task, "steps").to(), views={"steps": lambda g: phased(g, _returning)})
+    assert "The run branches after a." in told.text
+    assert any(label.startswith("a, 2 steps, after b, then b or c") for label in told.links)
+
+
+def test_a_node_s_name_tells_its_loop_and_few_of_many_lines_and_the_table_tells_all(talk):
+    opened, _move_on, task = talk
+    hub = Node("hub", "step")
+    spokes = tuple(Node(f"spoke {at}", "step") for at in range(1, 7))
+    lines = (Edge("hub", "hub", 4), *(Edge("hub", one.key) for one in spokes))
+    star = RunGraph("run", (hub, *spokes), lines)
+    told = ", ".join(["itself (4 times)", *(one.key for one in spokes)])
+    for layout in (column, None):
+        page = opened(Asked(task, "star").to(), views={"star": lambda _graph: star}, layout=layout)
+        assert "hub, then itself (4 times), spoke 1, or 5 others" in page.links
+        assert told in page.text
+        assert "7 nodes, in the order the run reached them." in page.text
+
+
+def test_phases_that_ran_side_by_side_have_no_arrow_from_one_to_the_next(talk):
+    opened, _move_on, task = talk
+    first, second = (
+        Node(name, "step", path=((0, at),)) for at, name in enumerate(("left", "right"))
+    )
+    apart = RunGraph("run", (first, second), (Edge("left", "right"),))
+    page = opened(Asked(task).to(), views={"phases": lambda _graph: apart})
+    assert page.phased
+    assert page.leads == []
+
+
+def test_a_person_who_wants_the_table_first_has_the_drawing_under_it(talk):
+    opened, _move_on, _task = talk
+    page = opened(cookies={COOKIE + "first": "table"})
+    assert page.text.index("leads to") < page.text.index("The drawing")
+    assert len(set(page.ids)) == len(page.ids)
+    assert "await go, waiting" in page.links
+
+
+def test_a_person_is_told_when_the_run_waits_and_when_it_ends(talk):
+    opened, move_on, _task = talk
+    assert opened().standing == "The run is waiting on go"
+    move_on()
+    assert opened().standing == "The run has completed"
 
 
 def test_a_node_listed_says_how_many_of_its_steps_are_chosen(talk):

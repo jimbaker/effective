@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from effective import operating, operating_api
 from effective.markdown import plain
-from effective.navigation import heading, links, plural, sections
+from effective.navigation import heading, links, plural, sections, trail
 from effective.nouns import default_roles, verbs
 from effective.operating_api import SignedIn, api
 from examples.agentfirm.operate import FIRM
@@ -137,6 +137,24 @@ def test_a_run_is_canceled_from_its_page_until_it_ends(state, stops):
     assert over.above is not None
     assert over.above.name == "Runs"
     assert ("Cancel" in {one.name for one in over.beside}) is stops
+
+
+@pytest.mark.parametrize(
+    ("verb", "record", "said"),
+    [
+        ("run list", None, ("Runs",)),
+        ("run compare", None, ("Compare", "Runs")),
+        ("approval list", None, ("Approvals", "Admin")),
+        ("approval approve", None, ("Approve an approval", "Approvals")),
+        ("run show", {"task_id": "t", "summary": "settle it"}, ("Details", "settle it")),
+        ("run history", {"task_id": "t", "summary": "settle it"}, ("History", "settle it")),
+        ("run show", None, ("Run show", "Runs")),
+        ("run history", None, ("Run history", "Runs")),
+    ],
+)
+def test_a_page_is_told_from_the_others_by_the_names_that_lead_to_it(verb, record, said):
+    (shown,) = granted(verb)
+    assert trail(heading(VERBS, shown, record)) == said
 
 
 @pytest.mark.parametrize("record", [{"summary": "asked of no run"}, {"task_id": None}])

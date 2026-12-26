@@ -354,7 +354,7 @@ def measured_only(sink: Sink, *, key: bytes | None = None) -> Sink:
 
     def emit(span: Span) -> None:
         read = [(name, span.usage_attributes.get(name)) for name in _MEASURED]
-        # A span that came through this wrapper already holds its reuse among its usage.
+        # An earlier wrapper has moved the reuse from the span's fields to `usage_attributes`.
         read += [
             (name, span.fields.get(name, span.usage_attributes.get(name))) for name in _REUSED
         ]

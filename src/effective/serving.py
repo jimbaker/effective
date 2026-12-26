@@ -48,17 +48,18 @@ onto the same `operating` config's people and roles, and `serve` then listens on
 deployment names.
 """
 
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from ipaddress import ip_address
 from secrets import token_bytes
-from typing import Any, Literal, assert_never
+from typing import Any, Literal, Self, assert_never
 from urllib.parse import parse_qs, urlencode, urlunsplit
 
 import httpx
 import uvicorn
 from fastapi import APIRouter, FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from pydantic import BaseModel, ConfigDict
+from fastapi.responses import RedirectResponse, Response
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from effective import config as cfg
 from effective import nouns
@@ -66,13 +67,17 @@ from effective.cli import Entry, command
 from effective.command import Refusal, Said
 from effective.config.secrets import SecretRef
 from effective.config.stores import STORES, SecretStores, Store, provider
+from effective.display import display_of
 from effective.graph.layout import elkjs
 from effective.markdown import plain
 from effective.operating import QueueOptions, Registration, work
 from effective.operating_api import (
     EFFECTIVE_ONLY,
+    Authenticate,
     Grants,
     NotSignedIn,
+    PageAnswer,
+    Sharing,
     SignedIn,
     System,
     Worker,
@@ -101,6 +106,7 @@ ROLES: Mapping[str, tuple[str, ...]] = nouns.default_roles()
 
 def operating_config(roles: Mapping[str, Sequence[str]] = ROLES) -> cfg.Config:
     """Who operates a deployment, what each role may do, `roles` unless a layer says otherwise,
+    which acts a page asks a person to confirm, where that differs from what the verbs declare,
     how a person signs in (`effective.signin`), the stores the sign-in's secrets are read from,
     and the store a hosted server serves, as a secret since a Postgres URL carries its password;
     a layer adds roles and redefines the ones it names, and keeps the rest. A system passes its
@@ -116,6 +122,8 @@ def operating_config(roles: Mapping[str, Sequence[str]] = ROLES) -> cfg.Config:
             {role: list(verbs) for role, verbs in roles.items()},
             cfg.map_of(cfg.list_of(cfg.STR)),
         ),
+        cfg.given("operating.confirm.ask", [], cfg.list_of(cfg.STR)),
+        cfg.given("operating.confirm.skip", [], cfg.list_of(cfg.STR)),
         cfg.given("operating.signin", {"kind": "local"}, SIGNIN),
         cfg.given("operating.stores", {}, STORES),
         cfg.given("operating.store", None, cfg.optional(cfg.SECRET)),
@@ -134,16 +142,46 @@ class Person(BaseModel):
     roles: list[str]
 
 
+class Confirm(BaseModel):
+    """The acts a page asks a person to confirm (`ask`), and those it does at once (`skip`). Any
+    other act is as its verb declares it (`confirms`)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    ask: list[str] = []
+    skip: list[str] = []
+
+    @model_validator(mode="after")
+    def _one_or_the_other(self) -> Self:
+        if both := [name for name in self.ask if name in self.skip]:
+            raise ValueError(plain(t"name {both[0]} under ask or under skip, and not both"))
+        return self
+
+    @property
+    def asks(self) -> dict[str, bool]:
+        """Whether a page asks before each act named here."""
+        return dict.fromkeys(self.ask, True) | dict.fromkeys(self.skip, False)
+
+
 class Operators(BaseModel):
-    """The `operating` config: the people, the verbs each role grants, the sign-in, and the
-    stores its secrets are read from."""
+    """The `operating` config: the people, the verbs each role grants, the acts a page asks about
+    first, the sign-in, and the stores its secrets are read from."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     people: list[Person]
     roles: dict[str, list[str]]
+    confirm: Confirm = Confirm()
     signin: SignInKind
     stores: dict[str, Store]
     store: SecretRef | None
+
+    @field_validator("people")
+    @classmethod
+    def _each_named_once(cls, people: list[Person]) -> list[Person]:
+        """A name listed twice would have the roles of one entry alone."""
+        named = Counter(person.name for person in people)
+        if twice := [name for name, times in named.items() if times > 1]:
+            raise ValueError(plain(t"list {twice[0]} once, with every role they have"))
+        return people
 
     @property
     def grants(self) -> Grants:
@@ -221,8 +259,10 @@ class LocalSignIn:
             who = self(request).name
         except NotSignedIn:
             who = None
-        shell = Shell(root, self.theme, who=who, logout="logout")
-        return HTMLResponse(login_page(people, action, shell))
+        shell = Shell(
+            root, self.theme, who=who, logout="logout", display=display_of(request.cookies)
+        )
+        return PageAnswer(login_page(people, action, shell))
 
     async def _chosen(self, request: Request) -> Response:
         root = request.scope.get("root_path", "")
@@ -262,21 +302,43 @@ def server(
     pages, and its theme. A host that builds its own sign-in passes it as `signin`, such as an
     OIDC sign-in with a federated credential in place of a client secret."""
     signin = signin or operators.sign_in(origin, system.theme)
+    served = behind(
+        signin, store, register, operators, queue=queue, layout=layout, spans=spans, system=system
+    )
+    served.include_router(signin.router())
+    return served
+
+
+def behind(
+    authenticate: Authenticate,
+    store: str,
+    register: Registration,
+    operators: Operators,
+    *,
+    queue: str = "default",
+    layout: Layout | None = None,
+    spans: SpanSource | None = None,
+    system: System = EFFECTIVE_ONLY,
+    sharing: Sharing | None = None,
+) -> FastAPI:
+    """What `server` serves, behind a login that is served elsewhere: by `server`, or by the
+    server the system shares with others (`sharing`)."""
     worker = Worker(lambda: work(store, register, queue=queue, until_empty=True))
     served = api(
         store,
-        authenticate=signin,
+        authenticate=authenticate,
         queue=queue,
         register=register,
         resume=worker,
         grants=operators.grants,
+        confirm=operators.confirm.asks,
         layout=layout,
         signin="login",
         logout="logout",
         spans=spans,
         system=system,
+        sharing=sharing,
     )
-    served.include_router(signin.router())
     if not any(one.path == "/" for one in system.pages):
 
         def to_index(request: Request) -> Response:
@@ -364,14 +426,43 @@ class NotHostable(ValueError):
                 )
 
 
-class ServeOptions(QueueOptions):
-    """Serve the operating pages over the store, signed in as a person the deployment names."""
+class Listening(BaseModel):
+    """Where a server listens."""
 
     model_config = ConfigDict(use_attribute_docstrings=True)
     host: str = "127.0.0.1"
     """The address to listen on: this machine's, unless the sign-in checks who a person is."""
     port: int = 8000
     """The port to listen on."""
+
+
+class ServeOptions(Listening, QueueOptions):
+    """Serve the operating pages over the store, signed in as a person the deployment names."""
+
+
+def listen(signin: SignInKind, at: Listening, app: Callable[[str], FastAPI]) -> Said:
+    """Serve what `app` gives for the address the server is reached at, until it is stopped, or
+    refuse an address its sign-in is not for."""
+    port = at.port
+    match signin:
+        case OidcKind():
+            host = at.host
+        case LocalKind():
+            if (host := _loopback(at.host)) is None:
+                return Refusal(
+                    t"serve listens only on this machine, not on {at.host}, since its local "
+                    t"sign-in asks no password: name localhost, 127.0.0.1, or ::1, or sign "
+                    t"in through an identity provider (operating.signin, kind oidc)"
+                )
+        case unreachable:
+            assert_never(unreachable)
+    if not 0 < port < 65536:
+        return Refusal(t"name a port from 1 to 65535 for serve to listen on, not {port}")
+    origin = httpx.URL(scheme="http", host=host, port=port)
+    # The sign-in reads a trusted proxy's forwarded headers itself, so uvicorn passes the peer
+    # and the scheme through as they arrived.
+    uvicorn.run(app(str(origin)), host=host, port=port, proxy_headers=False)
+    return None
 
 
 def _loopback(host: str) -> str | None:
@@ -403,37 +494,21 @@ def serving(
     names another; where that engine cannot run, a graph's page says why and shows its records."""
 
     def serve(chosen: ServeOptions) -> Said:
-        settled, port = operators(), chosen.port
-        match settled.signin:
-            case OidcKind():
-                host = chosen.host
-            case LocalKind():
-                if (host := _loopback(chosen.host)) is None:
-                    asked = chosen.host
-                    return Refusal(
-                        t"serve listens only on this machine, not on {asked}, since its local "
-                        t"sign-in asks no password: name localhost, 127.0.0.1, or ::1, or sign "
-                        t"in through an identity provider (operating.signin, kind oidc)"
-                    )
-            case unreachable:
-                assert_never(unreachable)
-        if not 0 < port < 65536:
-            return Refusal(t"name a port from 1 to 65535 for serve to listen on, not {port}")
-        origin = httpx.URL(scheme="http", host=host, port=port)
-        app = server(
-            chosen.store,
-            register,
-            settled,
-            origin=str(origin),
-            queue=chosen.queue,
-            layout=layout,
-            spans=spans(),
-            system=system,
-        )
-        # The sign-in reads a trusted proxy's forwarded headers itself, so uvicorn passes the peer
-        # and the scheme through as they arrived.
-        uvicorn.run(app, host=host, port=port, proxy_headers=False)
-        return None
+        settled = operators()
+
+        def app(origin: str) -> FastAPI:
+            return server(
+                chosen.store,
+                register,
+                settled,
+                origin=origin,
+                queue=chosen.queue,
+                layout=layout,
+                spans=spans(),
+                system=system,
+            )
+
+        return listen(settled.signin, chosen, app)
 
     return Entry(
         "serve the operating pages",
@@ -445,11 +520,15 @@ __all__ = [
     "OPERATING",
     "ROLES",
     "SESSION",
+    "Listening",
     "LocalSignIn",
     "NotHostable",
     "Operators",
     "Person",
+    "ServeOptions",
+    "behind",
     "hosted",
+    "listen",
     "server",
     "serving",
 ]

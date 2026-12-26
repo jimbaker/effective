@@ -8,8 +8,11 @@ import re
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlencode
+from uuid import uuid4
 
 import pytest
+from _decide import confirming, decide
+from _html import elements
 from _layout import column
 from _office import office_store, register_office, spawn_office
 from fastapi.testclient import TestClient
@@ -19,6 +22,7 @@ from effective.graph.layout import elkjs
 from effective.graph.layout.elkjs import ElkLayoutError
 from effective.operating_api import NotSignedIn, SignedIn, System, api, took_effect
 from effective.operating_api import Page as OwnPage
+from effective.operating_pages import CHOOSING, _called
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -40,6 +44,8 @@ GRANTS = {
     "planner": ["workflow list"],
     "controller": ["approval approve", "approval reject", "event send"],
     "starter": ["run start"],
+    "setter": ["policy set"],
+    "manager": ["approval revoke"],
     "comparer": ["run compare"],
 }
 
@@ -54,10 +60,12 @@ def browser(
     resume=None,
     root_path="",
     views=None,
+    confirm=None,
 ) -> TestClient:
     """The office's pages, for the controller holding `roles`; each act works the queue, or
     calls `resume`, a graph's page is laid out by `layout`, and the system's own `pages` and
-    `views` are served beside the office's; the pages are served under `root_path`."""
+    `views` are served beside the office's; the pages are served under `root_path`, and `confirm`
+    says which acts they ask about."""
     system = System(
         describe=describe or (lambda about: f"write off for {about.run_id}"),
         views=views or {},
@@ -70,6 +78,7 @@ def browser(
         register=register_office,
         authenticate=signed_in,
         grants=GRANTS,
+        confirm=confirm or {},
         resume=resume or worked(url, queue),
         system=system,
     )
@@ -170,14 +179,58 @@ def test_an_approval_listed_on_a_page_is_decided_by_its_button(store, act, ends)
     (asked,) = listed.rows()
     assert f"write off for {run_ids['write-off']}" in listed.cells
     assert listed.acts() == {"/view/approval/approve", "/view/approval/reject"}
-    decided = client.post(
-        f"/view/approval/{act}", data={"record": json.dumps(asked), "back": "/view/approval/list"}
-    )
+    sent = {"record": json.dumps(asked), "back": "/view/approval/list"}
+    decided = decide(client, f"/view/approval/{act}", sent)
     assert decided.status_code == 200
     shown = Page(decided.text)
     assert {act, "controller", "true"} <= set(shown.cells)
     states = {run.workflow: run.state for run in operating.runs(url, queue=queue)}
     assert states["write-off"] == ends
+
+
+def test_each_box_is_named_for_its_record(store):
+    engine, url, queue = store
+    spawn_office(engine)
+    boxes = elements(browser(url, queue).get("/view/approval/list").text, "input")
+    named = [box.attrs for box in boxes if box.attrs.get("type") == "checkbox"]
+    records = [json.loads(box["value"]) for box in named]
+    assert records
+    assert [box["aria-label"] for box in named] == [
+        one["summary"] or one["task_id"] for one in records
+    ]
+
+
+@pytest.mark.parametrize(
+    ("records", "names"),
+    [
+        ([{"summary": "settle A", "task_id": "1"}, {"task_id": "2"}], ["settle A", "2"]),
+        (
+            [{"summary": "settle A", "task_id": "1"}, {"summary": "settle A", "task_id": "2"}],
+            ["settle A, 1", "settle A, 2"],
+        ),
+        ([{"summary": "  ", "task_id": "1"}], ["1"]),
+        ([{"id": "7"}, {"amount": 3}], ["7", "row 2"]),
+        ([{"name": "a"}, {"name": "a"}], ["a, row 1", "a, row 2"]),
+        (
+            [{"summary": "a", "run_id": "1", "workflow": "w"}, {"summary": "a", "run_id": "2"}],
+            ["a, 1", "a, 2"],
+        ),
+        (
+            [{"summary": "a", "workflow": "w"}, {"summary": "a", "workflow": "w"}],
+            ["a, w, row 1", "a, w, row 2"],
+        ),
+    ],
+    ids=["summary or id", "alike", "blank", "a system's own", "one id", "runs", "alike with ids"],
+)
+def test_no_two_rows_go_by_one_name(records, names):
+    assert _called(records) == names
+
+
+def test_a_page_is_kept_by_no_shared_cache(store):
+    _engine, url, queue = store
+    client = browser(url, queue)
+    for page in ("/view/index", "/view/display", "/view/run/list", "/view/run/show?task=none"):
+        assert client.get(page).headers["cache-control"] == "private, no-cache", page
 
 
 def test_a_form_the_verb_refuses_says_why_and_does_not_send_its_reader_to_reload(store):
@@ -190,14 +243,47 @@ def test_a_form_the_verb_refuses_says_why_and_does_not_send_its_reader_to_reload
     assert not any("reload it" in note for note in notes)
 
 
+def test_an_act_sent_with_no_row_chosen_asks_for_one(store):
+    engine, url, queue = store
+    spawn_office(engine)
+    client = browser(url, queue)
+    offered = client.get("/view/approval/list").text
+    assert f'name="{CHOOSING}"' in offered
+    sent = {"reason": "", CHOOSING: "1", "back": "/view/approval/list"}
+    refused = client.post("/view/approval/approve", data=sent)
+    assert refused.status_code == 422
+    assert Page(refused.text).notes == ["Nothing was chosen. Go back and choose at least one row."]
+
+
+@pytest.mark.parametrize(
+    ("role", "path", "sent", "asks"),
+    [
+        ("controller", "approval/approve", {}, "paste at least one record"),
+        ("setter", "policy/set", {}, "paste at least one record"),
+        ("starter", "run/start", {}, "name a workflow, or paste at least one record"),
+        (
+            "starter",
+            "run/start",
+            {"workflow": "-"},
+            "name a workflow, or paste at least one record",
+        ),
+    ],
+)
+def test_a_form_sent_empty_names_what_it_takes(store, role, path, sent, asks):
+    _engine, url, queue = store
+    refused = browser(url, queue, role).post("/view/" + path, data=sent)
+    assert refused.status_code == 422
+    assert Page(refused.text).notes == [f"The form was empty. Go back and {asks}."]
+
+
 def test_a_stale_page_s_act_is_refused_with_a_note_to_reload(store):
     engine, url, queue = store
     spawn_office(engine)
     client = browser(url, queue)
     (asked,) = Page(client.get("/view/approval/list").text).rows()
     sent = {"record": json.dumps(asked), "back": "/view/approval/list"}
-    client.post("/view/approval/approve", data=sent)
-    again = client.post("/view/approval/reject", data=sent)
+    decide(client, "/view/approval/approve", sent)
+    again = decide(client, "/view/approval/reject", sent)
     assert again.status_code == 409
     shown = Page(again.text)
     assert any("reload it" in note for note in shown.notes)
@@ -294,14 +380,181 @@ def test_an_act_returns_to_the_system_s_own_page_once_it_takes_effect(store):
     (asked,) = Page(client.get("/view/approval/list").text).rows()
     sent = {"record": json.dumps(asked), "back": "/desk"}
 
-    decided = client.post("/view/approval/approve", data=sent, follow_redirects=False)
-    again = client.post("/view/approval/reject", data=sent, follow_redirects=False)
+    decided = decide(client, "/view/approval/approve", sent)
+    again = decide(client, "/view/approval/reject", sent)
 
     assert (decided.status_code, decided.headers["location"]) == (303, "/desk")
     states = {run.workflow: run.state for run in operating.runs(url, queue=queue)}
     assert states["write-off"] == "completed"
     assert again.status_code == 409
     assert "/desk" in Page(again.text).links
+
+
+@pytest.mark.parametrize("act", ["approve", "reject"])
+def test_a_decision_is_shown_and_asked_for_again_before_it_is_made(store, act):
+    engine, url, queue = store
+    run_ids = spawn_office(engine)
+    client = browser(url, queue, pages=(DESK,))
+    (record,) = Page(client.get("/view/approval/list").text).rows()
+    sent = {"record": json.dumps(record), "back": "/desk?of=ann", "reason": "<b>twice</b>"}
+    asked = client.post(f"/view/approval/{act}", data=sent)
+    told = " ".join(one.text for one in elements(asked.text, "main"))
+    assert f"{act.capitalize()} this request?" in told
+    assert f"write off for {run_ids['write-off']}" in told
+    assert "Reason: <b>twice</b>" in told
+    assert "/desk?of=ann" in Page(asked.text).links
+    states = {run.workflow: run.state for run in operating.runs(url, queue=queue)}
+    assert states["write-off"] == "waiting"
+    to, held = confirming(asked)
+    assert to == f"/view/approval/{act}"
+    assert {name: held[name] for name in sent} == {name: [value] for name, value in sent.items()}
+
+
+def test_a_decision_one_person_confirmed_is_asked_of_another_who_sends_it(store):
+    engine, url, queue = store
+    spawn_office(engine)
+    client = browser(url, queue)
+    (record,) = Page(client.get("/view/approval/list").text).rows()
+    asked = client.post("/view/approval/approve", data={"record": json.dumps(record)})
+    to, held = confirming(asked)
+    as_dana = {"x-approver": "dana"}
+    again, meant = confirming(client.post(to, data=held, headers=as_dana))
+    states = {run.workflow: run.state for run in operating.runs(url, queue=queue)}
+    assert states["write-off"] == "waiting"
+    decided = client.post(again, data=meant, headers=as_dana)
+    assert "dana" in Page(decided.text).cells
+
+
+def test_a_revocation_is_asked_about_before_it_is_made(store):
+    engine, url, queue = store
+    spawn_office(engine)
+    client = browser(url, queue, roles="reader manager", pages=(DESK,))
+    (record,) = Page(client.get("/view/approval/list").text).rows()
+    sent = {"record": json.dumps(record), "reason": "it was a mistake", "back": "/desk"}
+    asked = client.post("/view/approval/revoke", data=sent)
+    assert "Revoke this approval?" in asked.text
+    assert "Reason: it was a mistake" in asked.text
+    assert decide(client, "/view/approval/revoke", sent).status_code == 303
+    (note,) = Page(client.get("/desk").text).notes
+    assert note.startswith("Your revocation is recorded: write off for ")
+
+
+def test_a_deployment_chooses_the_acts_a_page_asks_about(store):
+    engine, url, queue = store
+    spawn_office(engine)
+    confirm = {"approval approve": False, "event send": True}
+    client = browser(url, queue, pages=(DESK,), confirm=confirm)
+    (record,) = Page(client.get("/view/approval/list").text).rows()
+    event = {"name": "audit", "back": "/desk"}
+    asked = client.post("/view/event/send", data=event).text
+    assert "Send this event?" in asked
+    assert "Name: audit" in asked
+    assert elements(asked, "ul") == []
+    decide(client, "/view/event/send", event)
+    assert Page(client.get("/desk").text).notes == ["Done: Send an event"]
+    sent = {"record": json.dumps(record), "back": "/desk"}
+    at_once = client.post("/view/approval/approve", data=sent, follow_redirects=False)
+    assert at_once.status_code == 303
+    (note,) = Page(client.get("/desk").text).notes
+    assert note.startswith("Your approval is recorded: ")
+
+
+def test_requests_a_system_has_no_words_for_are_told_apart_by_their_tasks(store):
+    engine, url, queue = store
+    spawn_office(engine)
+    client = browser(url, queue, describe=lambda _about: None)
+    (record,) = Page(client.get("/view/approval/list").text).rows()
+    fork = {**record, "task_id": str(uuid4())}  # it waits on its base's request, in its base's run
+    for each in (record, fork):
+        asked = client.post("/view/approval/approve", data={"record": json.dumps(each)}).text
+        assert each["task_id"] in elements(asked, "ul")[0].text
+
+
+def test_a_page_says_once_that_a_decision_made_from_it_is_recorded(store):
+    engine, url, queue = store
+    spawn_office(engine)
+    client = browser(url, queue, pages=(DESK,), describe=lambda _about: "<i>a write-off</i>; é")
+    (record,) = Page(client.get("/view/approval/list").text).rows()
+    decide(client, "/view/approval/approve", {"record": json.dumps(record), "back": "/desk"})
+    elsewhere = {"hx-request": "true", "hx-current-url": "http://testserver/other"}
+    said = "Your approval is recorded: <i>a write-off</i>; é"
+    assert Page(client.get("/view/index").text).notes == []
+    assert Page(client.get("/desk", headers={"x-approver": "dana"}).text).notes == []
+    assert Page(client.get("/desk", headers=elsewhere).text).notes == []
+    assert [Page(client.get("/desk").text).notes for _ in range(2)] == [[said], []]
+
+
+@pytest.mark.parametrize(
+    ("back", "words"),
+    [
+        ("/desk?of=ann%20lee", "a write-off"),
+        ("/desks/中文", "a write-off"),
+        ("/desks/hello world", "a write-off"),
+        ("/desks/ann;bob", "a write-off"),
+        ("/desk?of=" + "ann" * 1500, "a write-off"),
+        ("/desk", "\N{ROCKET}" * 2000),
+    ],
+    ids=[
+        "a query",
+        "letters past ASCII",
+        "a space",
+        "a semicolon",
+        "a long query",
+        "a long request",
+    ],
+)
+def test_a_decision_is_said_where_it_was_made_whatever_its_address_and_words(store, back, words):
+    engine, url, queue = store
+    spawn_office(engine)
+    desks = OwnPage("/desks/{desk}", "A desk", lambda _visit: t"<p>decide here</p>", needs=())
+    client = browser(url, queue, pages=(DESK, desks), describe=lambda _about: words)
+    (record,) = Page(client.get("/view/approval/list").text).rows()
+    sent = {"record": json.dumps(record), "back": back}
+    decided = decide(client, "/view/approval/approve", sent)
+    assert Page(client.get(back.partition("?")[0] + "?of=bob").text).notes == []
+    (note,) = Page(client.get(decided.headers["location"]).text).notes
+    assert note.startswith("Your approval is recorded")
+
+
+def test_a_decision_is_said_in_place_on_a_page_whose_address_is_escaped_another_way(store):
+    engine, url, queue = store
+    spawn_office(engine)
+    client = browser(url, queue, pages=(DESK,))
+    (record,) = Page(client.get("/view/approval/list").text).rows()
+    sent = {"record": json.dumps(record), "back": "/desk?of=ann+lee"}
+    decide(client, "/view/approval/approve", sent)
+    open_at = {"hx-request": "true", "hx-current-url": "http://testserver/desk?of=ann%20lee"}
+    told = [client.get("/desk?of=ann+lee", headers=open_at).text for _ in range(2)]
+    assert [len(Page(each).notes) for each in told] == [1, 0]
+
+
+@pytest.mark.parametrize("home", ["/orders/", "/"], ids=["the root kept", "the root taken off"])
+def test_a_decision_is_said_on_the_home_page_of_a_system_under_a_path(store, home):
+    engine, url, queue = store
+    spawn_office(engine)
+    pages = (OwnPage("/", "Orders", lambda _visit: t"<p>decide here</p>", needs=()),)
+    client = browser(url, queue, pages=pages, root_path="/orders")
+    (record,) = Page(client.get("/view/approval/list").text).rows()
+    sent = {"record": json.dumps(record), "back": "/orders/?of=ann"}
+    asked = client.post("/view/approval/approve", data=sent)
+    _, held = confirming(asked)
+    client.post("/view/approval/approve", data=held, follow_redirects=False)
+    (note,) = Page(client.get(home + "?of=ann").text).notes
+    assert note.startswith("Your approval is recorded")
+
+
+def test_several_requests_are_decided_together_and_said_so(store):
+    engine, url, queue = store
+    spawn_office(engine)
+    spawn_office(engine)
+    client = browser(url, queue, pages=(DESK,))
+    records = Page(client.get("/view/approval/list").text).rows()
+    sent = {"records": "\n".join(map(json.dumps, records)), "back": "/desk"}
+    asked = client.post("/view/approval/reject", data=sent)
+    assert "Reject these requests?" in asked.text
+    assert decide(client, "/view/approval/reject", sent).status_code == 303
+    (note,) = Page(client.get("/desk").text).notes
+    assert note == "Your rejections are recorded"
 
 
 def test_an_act_returns_to_a_page_with_the_options_it_was_opened_by(store):
@@ -342,7 +595,7 @@ def test_an_act_whose_worker_did_not_start_stays_on_its_result(store):
     client = browser(url, queue, pages=(DESK,), resume=stopped)
     (asked,) = Page(client.get("/view/approval/list").text).rows()
     sent = {"record": json.dumps(asked), "back": "/desk"}
-    decided = client.post("/view/approval/approve", data=sent, follow_redirects=False)
+    decided = decide(client, "/view/approval/approve", sent)
     assert decided.status_code == 200
     assert any("not started" in note for note in Page(decided.text).notes)
     assert "/desk" in Page(decided.text).links
@@ -354,7 +607,7 @@ def test_an_act_returns_to_the_system_s_page_under_the_root_it_is_served_at(stor
     client = browser(url, queue, pages=(DESK,), root_path="/orders")
     (asked,) = Page(client.get("/view/approval/list").text).rows()
     sent = {"record": json.dumps(asked), "back": "/orders/desk"}
-    decided = client.post("/view/approval/approve", data=sent, follow_redirects=False)
+    decided = decide(client, "/view/approval/approve", sent)
     assert (decided.status_code, decided.headers["location"]) == (303, "/orders/desk")
 
 

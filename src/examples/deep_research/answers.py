@@ -101,6 +101,21 @@ def label(name: str) -> str:
     return name.replace("_", " ").capitalize()
 
 
+def facts_named(cells: Mapping[str, str]) -> str:
+    """The names of the facts `cells` ask for, in a sentence."""
+    return ", ".join(shown(name, asks)[0].lower() for name, asks in cells.items())
+
+
+def facts_apart(cells: Mapping[str, str], among: Iterable[Mapping[str, str]]) -> str:
+    """The names of the facts `cells` ask for, with what each asks where `among`, which holds
+    `cells`, has others of the same names."""
+    named = facts_named(cells)
+    if sum(facts_named(each) == named for each in among) < 2:
+        return named
+    each = [shown(name, asks) for name, asks in cells.items()]
+    return series([plain(t"{called.lower()} ({asks})") for called, asks in each])
+
+
 def slug(typed: str) -> str:
     """What a person calls a fact, as the name a config holds it under."""
     return re.sub(r"[^a-z0-9]+", "_", typed.lower()).strip("_")
@@ -341,6 +356,27 @@ class Answers:
             alike.setdefault(question.wants, []).append(question)
         return alike
 
+    @cached_property
+    def asked_of(self) -> dict[str, list[Mapping[str, str]]]:
+        """The facts each question about a subject asks for, by the subject."""
+        asked: dict[str, list[Mapping[str, str]]] = {}
+        for question in self.questions:
+            asked.setdefault(question.subject, []).append(question.latest.wanted.cells)
+        return asked
+
+    def named(self, one: Question) -> str:
+        """What a question goes by: its subject, with the facts it asks for where another asks
+        about the same subject."""
+        alike = self.asked_of[one.subject]
+        if len(alike) == 1:
+            return one.subject
+        return plain(t"{one.subject}: {facts_apart(one.latest.wanted.cells, alike)}")
+
+    def compares(self, compared: Comparison) -> str:
+        """The facts a comparison goes by."""
+        groups = [group[0].latest.wanted.cells for group in self.compared.values()]
+        return facts_apart(compared.cells, groups)
+
 
 def answers(store: str, queue: str) -> Answers:
     """The questions of the runs in `queue`, and what each found, read from `store`."""
@@ -366,7 +402,7 @@ def described(asked: operating.ApprovalRecord | RunStatus) -> str | None:
         case RunStatus():
             if (wanted := _wanted(asked)) is None:
                 return None
-            asks = ", ".join(shown(name, said)[0].lower() for name, said in wanted.cells.items())
+            asks = facts_named(wanted.cells)
             return plain(t"{wanted.question}: {asks}")
         case operating.ApprovalRecord():
             return None
@@ -433,7 +469,9 @@ __all__ = [
     "Value",
     "answers",
     "facts",
+    "facts_apart",
     "facts_id",
+    "facts_named",
     "label",
     "question_id",
     "rounds",

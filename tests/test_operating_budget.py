@@ -7,7 +7,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from _decide import decide
+from _html import elements
 from _office import office_store
+from fastapi.testclient import TestClient
 
 from effective import nouns, operating, runread
 from effective.api import ask_llm
@@ -23,6 +26,7 @@ from effective.cli import group
 from effective.command import run as run_command
 from effective.cost import MeteredInterpreter, Usage
 from effective.handlers.durable import DurableHandler
+from effective.operating_api import Page, SignedIn, System, api
 from effective.parked import answer
 from effective.permission import Unregistered
 
@@ -175,3 +179,55 @@ def test_a_budget_request_whose_axis_its_park_does_not_ask_is_refused_and_every_
     with pytest.raises(operating.NotABudgetRequest):
         operating.grant(url, forged, Grant(add_dollars=0.01, add_depth=1), by="c", queue=queue)
     assert operating.budget_requests(url, queue=queue) == held
+
+
+def pages(url: str, queue: str) -> TestClient:
+    """The operating pages over the store, and one of a system's own, as the cfo sees them."""
+    cfo = SignedIn("cfo", frozenset())
+    desk = Page("/desk", "Desk", lambda _visit: t"<p>decide here</p>", needs=())
+    system = System(pages=(desk,))
+    return TestClient(
+        api(
+            url,
+            queue=queue,
+            authenticate=lambda _request: cfo,
+            grants=None,
+            resume=lambda: operating.work(url, register_spending, queue=queue, until_empty=True),
+            system=system,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "asks", "says", "told"),
+    [
+        ({"add_dollars": "5"}, "Grant this budget request?", "Add dollars: 5", "grant"),
+        ({"stop": "true"}, "Refuse this budget request?", "Stop: true", "refusal"),
+    ],
+    ids=["more budget", "a stop"],
+)
+def test_a_page_asks_about_the_answer_to_a_budget_request_before_it_is_given(
+    store, answer, asks, says, told
+):
+    _, url, queue = store
+    client = pages(url, queue)
+    (wanted,) = operating.budget_requests(url, queue=queue)
+    sent = {"record": wanted.model_dump_json(), "back": "/desk", **answer}
+    asked = client.post("/view/budget/grant", data=sent).text
+    assert elements(asked, "h1")[0].text == asks
+    assert "more dollars for spend r-spend" in elements(asked, "ul")[0].text
+    assert says in asked
+    assert operating.budget_requests(url, queue=queue) == [wanted]
+    decide(client, "/view/budget/grant", sent)
+    assert f"Your {told} is recorded: more dollars for spend r-spend" in client.get("/desk").text
+    assert operating.budget_requests(url, queue=queue) == []
+
+
+def test_a_page_asks_nothing_about_a_grant_of_nothing(store):
+    _, url, queue = store
+    (wanted,) = operating.budget_requests(url, queue=queue)
+    refused = pages(url, queue).post(
+        "/view/budget/grant", data={"record": wanted.model_dump_json(), "add_dollars": ""}
+    )
+    assert refused.status_code == 422
+    assert "give an amount to add" in refused.text

@@ -62,7 +62,6 @@ from pydantic_core import from_json
 
 from effective import config as cfg
 from effective import operating
-from effective.budget import Grant
 from effective.cli import (
     COMMAND_NAME,
     CommandDeclaredTwice,
@@ -275,6 +274,13 @@ class ActsContradicted(Undeclarable):
         return f"{self.verb} takes Acting options, so it acts: drop acts=False"
 
 
+class ConfirmsReading(Undeclarable):
+    """A verb that reads, declared `confirms=True`."""
+
+    def __str__(self) -> str:
+        return f"{self.verb} only reads, so a page has nothing to confirm: drop confirms=True"
+
+
 class StreamUnselected(Undeclarable):
     """A verb that reads records from a stream, with no positional option to name it `-`."""
 
@@ -386,6 +392,7 @@ class Noun:
         accepts: type[BaseModel] | None = None,
         acts: bool | None = None,
         resumes: bool = True,
+        confirms: bool = False,
         positional: Sequence[str] = (),
         writes: Sequence[type[BaseModel]] | None = None,
         roles: tuple[str, ...] = (),
@@ -396,11 +403,12 @@ class Noun:
         is the record an input named `-` reads from the surface's stream; `acts` says whether it
         changes the store, which decides how HTTP serves it: a verb whose options are `Acting`
         acts, and any other says `acts=True` or `acts=False`; `resumes=False` says an act leaves
-        no run for a worker, so a server starts none after it; `positional` names the options
-        taken in order; and `writes` names the records it writes where its return annotation does
-        not, `()` for a verb whose annotation says it answers in text alone (`TEXTS`); `roles`
-        names the roles a deployment grants it to unless its own `operating.roles` says
-        otherwise. The options' model chooses the guard (`guarded`).
+        no run for a worker, so a server starts none after it; `confirms=True` has a page ask a
+        person before it acts, unless a deployment's `operating.confirm` says otherwise;
+        `positional` names the options taken in order; `writes` names the records it writes where
+        its return annotation does not, `()` for a verb whose annotation says it answers in text
+        alone (`TEXTS`); and `roles` names the roles a deployment grants it to unless its own
+        `operating.roles` says otherwise. The options' model chooses the guard (`guarded`).
 
         Raises an `Undeclarable` for a function the decorator cannot read as a verb."""
 
@@ -418,6 +426,7 @@ class Noun:
                 accepts=accepts,
                 acts=acts,
                 resumes=resumes,
+                confirms=confirms,
                 positional=tuple(positional),
                 writes=writes,
             )
@@ -490,12 +499,15 @@ def _read(
     accepts: type[BaseModel] | None,
     acts: bool | None,
     resumes: bool,
+    confirms: bool,
     positional: tuple[str, ...],
     writes: Sequence[type[BaseModel]] | None,
 ) -> tuple[frozenset[object], Mounted]:
     """What a mount needs of `function`'s verb, and how it mounts it, read once."""
     model, context, hints = _signature(name, function, takes)
     acts_said = _acts(name, model, acts)
+    if confirms and not acts_said:
+        raise ConfirmsReading(name)
     if not (doc := inspect.getdoc(function)):
         raise Undocumented(name)
     if undescribed := [at for at, held in model.model_fields.items() if not held.description]:
@@ -531,6 +543,7 @@ def _read(
             positional=positional,
             acts=acts_said,
             resumes=resumes,
+            confirms=confirms,
         )
 
     return frozenset(needed.values()), mounted
@@ -940,6 +953,7 @@ def approvals_listed(chosen: ApprovalsListed, describe: Describe | None) -> list
     "approval approve",
     calls=operating.decide,
     accepts=ApprovalRecord,
+    confirms=True,
     positional=("approvals",),
     roles=(APPROVER,),
 )
@@ -955,6 +969,7 @@ def approved(chosen: Deciding, surface: Surface) -> list[DecisionRecord] | Refus
     "approval reject",
     calls=operating.decide,
     accepts=ApprovalRecord,
+    confirms=True,
     positional=("approvals",),
     roles=(APPROVER,),
 )
@@ -987,6 +1002,7 @@ def _decided(
     "approval revoke",
     calls=operating.revoke,
     accepts=ApprovalRecord,
+    confirms=True,
     positional=("approvals",),
     roles=(MANAGER,),
 )
@@ -1140,6 +1156,7 @@ def budget_shown(chosen: QueueOptions) -> list[BudgetRequest]:
     "budget grant",
     calls=operating.grant,
     accepts=BudgetRequest,
+    confirms=True,
     positional=("requests",),
     roles=(MANAGER,),
 )
@@ -1148,9 +1165,6 @@ def granted(chosen: Granting, surface: Surface) -> list[GrantRecord] | Refusal:
 
     The runs are those whose requests are read from standard input as records (`-`), or the
     one waiting run a task id or a run id names."""
-    given = Grant.model_validate(chosen.model_dump(include=set(Grant.model_fields)))
-    if given == Grant():
-        return Refusal("name what to grant: --add-dollars, --add-depth, and the like, or --stop")
     asked = _named(
         chosen.requests,
         BudgetRequest,
@@ -1160,7 +1174,7 @@ def granted(chosen: Granting, surface: Surface) -> list[GrantRecord] | Refusal:
     )
     if isinstance(asked, Refusal):
         return asked
-    return operating.grant(chosen.store, asked, given, by=chosen.by, queue=chosen.queue)
+    return operating.grant(chosen.store, asked, chosen.given, by=chosen.by, queue=chosen.queue)
 
 
 queue = Noun("queue", "the store's queues, each with its runs counted")

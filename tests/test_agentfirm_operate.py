@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 from _databases import empty_database
+from _decide import decide
 from _places import reached
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -532,14 +533,30 @@ def test_an_invoice_with_a_period_of_its_own_leaves_the_pages_standing(deployed)
         assert "Bob, 2026-Q3" in read(opened(store, "controller"), page)
 
 
+def test_two_invoices_of_one_customer_and_month_are_told_apart(deployed, monkeypatch):
+    store, one = str(deployed / "firm.db"), CASES["sla-cap"]
+    invoice = one.invoice.model_copy(update={"id": f"{one.invoice.id}-2"})
+    payment = one.payment.model_copy(update={"id": f"{one.payment.id}-2"})
+    again = one.model_copy(update={"invoice": invoice, "payment": payment})
+    monkeypatch.setitem(CASES, "again", again)
+    asked = [requested(store, name, deployment_config()) for name in ("sla-cap", "again")]
+    operating.start_runs(store, production, asked)
+    operating.work(store, production, until_empty=True)
+    controller = opened(store, "controller")
+    names = [f"Bob, September 2026 ({each.invoice.id})" for each in (one, again)]
+    for page in ("/", "/approvals"):
+        assert all(name in read(controller, page) for name in names)
+    assert f"<title>{names[0]}" in controller.get(f"/invoices/{one.invoice.id}").text
+
+
 def decided(app: FastAPI, client: TestClient, word: str) -> None:
     """The first card on the approvals page, answered by its button as a browser sends it."""
-    card = client.get("/approvals").text.split('<article class="card">')[1]
+    card = client.get("/approvals").text.split('<article class="card"')[1]
     (record,) = re.findall(r'name="record" value="([^"]*)"', card)
     (back,) = re.findall(r'name="back" value="([^"]*)"', card)
     (act,) = re.findall(rf'formaction="([^"]*/{word})"', card)
     sent = {"record": unescape(record), "back": back, "reason": "checked the contract"}
-    answered = client.post(act, data=sent, headers=OWN, follow_redirects=False)
+    answered = decide(client, act, sent, **OWN)
     assert (answered.status_code, answered.headers["location"]) == (303, "/approvals")
     app.state.worker.join(10)
 
@@ -560,7 +577,9 @@ def test_the_controller_decides_from_the_card_and_the_invoice_says_so(deployed):
     assert "5.1 Availability." in asked
 
     decided(app, controller, "approve")
-    assert "a write-off of $18,000.00" in read(controller, "/approvals")
+    left = read(controller, "/approvals")
+    assert "Your approval is recorded: " in left
+    assert "a write-off of $18,000.00" in left
     told = read(controller, f"/invoices/{BOB}")
     assert "controller approved the credit: checked the contract" in told
 
