@@ -134,8 +134,15 @@ time. Under `just test` and `just check` those few sample their crashes there, b
 | the tasks of a tree | the first of each class in the root, in a task between, and in a leaf |
 | schedules of two branches | the first for each order in which the branches claim what they compete for |
 
-Every sweep is whole on SQLite, and under `just test-full`, which CI runs, `just check-full`,
-`just pytest`, and `just cov`. A test named for every op or schedule means those of a whole sweep.
+Which runs take a sample, where `EFFECTIVE_SAMPLE_SWEEPS` is not set by hand:
+
+| the engine | the recipe | a sweep that opts in |
+|---|---|---|
+| Postgres | `just test`, `just check` | samples |
+| Postgres | any other, such as `just test-full`, which CI runs, `just check-full`, and `just pytest` | is whole |
+| SQLite | any | is whole |
+
+A test named for every op or schedule means those of a whole sweep.
 
 Two ops of one class can still reach different states of the store, so a sample can miss a fault the
 whole sweep finds. The proof that a recorded answer replays

@@ -69,6 +69,7 @@ from typing import Annotated, Any, Literal, Self, assert_never
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
+from effective import story
 from effective.api import Effect, claim_ledger, read_ledger, step
 from effective.domain import CallTool
 from effective.govern import Refusal, Unbound
@@ -76,6 +77,7 @@ from effective.govern import Refused as Governed
 from effective.handlers.base import content_digest
 from effective.keys import Index, Key, Name, Subject, compose_key
 from effective.keys.grammar import Atom, Coordinate, Term
+from effective.markdown import plain
 from effective.ops import LedgerRow, Minted, Named
 from effective.spawning import spawn_child
 
@@ -121,7 +123,16 @@ from .saga import Ended as SagaEnded
 from .sla import claim as chain
 from .sla import posting
 from .sla.authority import APPROVE_CREDIT, POSITIVE
-from .sla.contract import Cents, Contract, Telemetry, amount, cents_of, entitlement
+from .sla.contract import (
+    Cents,
+    Contract,
+    Entitlement,
+    Telemetry,
+    amount,
+    cents_of,
+    entitlement,
+)
+from .words import figure, spoken
 
 AR = "accounts-receivable"
 """The office that opens what an invoice still owes."""
@@ -407,6 +418,20 @@ class Settlement(BaseModel):
     credits hold either way. A worker refuses it unless it registered the tasks for one."""
 
 
+def _matched(residual: Cents, invoice: str, remittance: Remittance) -> story.Outcome:
+    paid = figure(remittance.amount)
+    if residual:
+        said = t"{paid} received, and {figure(residual)} of it matched nothing on {invoice}"
+    else:
+        said = t"{paid} applied to {invoice}"
+    return story.Outcome(said, standing="confirmed")
+
+
+@story.step(
+    "Apply the customer's payment",
+    reason="What is still owed is what the payment leaves",
+    outcome=_matched,
+)
 def _cash(invoice: str, remittance: Remittance) -> Effect[Cents]:
     """Apply the remittance to `invoice`, once by the payment: what it has left unmatched."""
     fact = Named(compose_key(t"settle-cash:{Subject(invoice)},{Subject(remittance.payment)}"))
@@ -432,6 +457,21 @@ class CashUnapplied(RuntimeError):
         return f"{self.payment} was not applied to {self.invoice}: {self.answer}"
 
 
+def _taken(fields: dict[str, Any], request: EarlyPaymentDiscount) -> story.Outcome:
+    match fields:
+        case {"discount_refused": str(reason)}:
+            return story.Outcome(t"The books refused it: {reason}", standing="refused")
+        case {"discount": int(cents)} if cents:
+            return story.Outcome(t"{figure(cents)} given", standing="confirmed")
+        case _:
+            return story.Outcome(t"The payment did not earn it", standing="checked")
+
+
+@story.step(
+    "Give the early payment discount",
+    reason="Paying within the term, and enough, is what earns it",
+    outcome=_taken,
+)
 def _discount(request: EarlyPaymentDiscount) -> Effect[dict[str, Any]]:
     """The term's discount, when the remittance arrived within the term and pays the discounted
     balance: a memo and its application to the invoice, keyed by the invoice, compensated
@@ -503,6 +543,34 @@ def _discounted(invoice: str, leg: str) -> Named:
     return Named(compose_key(t"settle-discount:{Name(leg)},{Subject(invoice)}"))
 
 
+def _granted(
+    fields: dict[str, Any],
+    request: SlaFiling,
+    settlement: Settlement,
+    decision: Decided | None,
+    token: str,
+) -> story.Outcome:
+    match fields:
+        case {"result": "settled", "credit": chain.Credit(amount=cents)}:
+            said = t"{figure(cents)} credited, of the {figure(request.claim.claimed)} claimed"
+            return story.Outcome(said, standing="confirmed")
+        case {"result": "denied", "reason": reason}:
+            return story.Outcome(t"Turned down: {reason}", standing="refused")
+        case {"result": "already-granted" | "exhausted", "granted": int(cents)}:
+            said = t"Nothing more is due: {figure(cents)} was already given for the period"
+            return story.Outcome(said, standing="refused")
+        case {"result": "unposted", "reason": reason}:
+            return story.Outcome(t"Approved and not posted: {reason}", standing="refused")
+        case _:
+            said = t"Other claims on the same period came first, so it waits for another attempt"
+            return story.Outcome(said, standing="refused")
+
+
+@story.step(
+    "Grant what the contract allows",
+    reason="A claim is not a debt until the contract, the approver, and the books agree",
+    outcome=_granted,
+)
 def _credited(
     request: SlaFiling, settlement: Settlement, decision: Decided | None, token: str
 ) -> Effect[dict[str, Any]]:
@@ -519,11 +587,26 @@ def _credited(
     return own | {"earlier": tuple(earlier), "pending": False}
 
 
+def _entitles(found: Entitlement, contract: Contract, telemetry: Telemetry) -> story.Outcome:
+    covered = figure(contract.covered)
+    said = (
+        t"The contract grants {figure(found.cents)}, {found.percent}% of the {covered} it covers"
+    )
+    return story.Outcome(said, standing="checked")
+
+
+_entitlement = story.step(
+    "Work out the credit from the contract",
+    reason="The contract sets the credit, whatever was claimed or proposed",
+    outcome=_entitles,
+)(entitlement)
+
+
 def _admitted(
     request: SlaFiling, settlement: Settlement, decision: Decided | None, token: str
 ) -> Effect[dict[str, Any]]:
     """The filing admitted on its chain, its row carrying `decision`, and its credit posted."""
-    found, claim = entitlement(request.contract, request.telemetry), request.claim
+    found, claim = _entitlement(request.contract, request.telemetry), request.claim
     capped = settlement.enforce_entitlement or decision is None
     if not capped:
         stated = min(claim.claimed, decision.credit)
@@ -660,6 +743,25 @@ def _revised(obligation: Obligation, read: Statement, owed: Cents, note: str) ->
             assert_never(unreachable)
 
 
+def _still_owed(
+    read: tuple[Obligation, Cents], invoice: Billed, note: str, attempts: int
+) -> story.Outcome:
+    obligation, owed = read
+    holds = {
+        "the books": plain(t"{figure(owed)} owed"),
+        "the firm's record": str(obligation.state),
+    }
+    if owed == 0:
+        return story.Outcome(t"{invoice.id} owes nothing", standing="confirmed", holds=holds)
+    said = t"{figure(owed)} is owed on {invoice.id}"
+    return story.Outcome(said, standing="confirmed", holds=holds)
+
+
+@story.step(
+    "Read from the books what is still owed",
+    reason="The firm goes on from what the books show, not from what it meant to do",
+    outcome=_still_owed,
+)
 def _owed(invoice: Billed, note: str, attempts: int) -> Effect[tuple[Obligation, Cents]]:
     """The invoice's obligation after this settlement, and what the statement shows owed: the
     latest revision read first and the statement after it, so the evidence is never older than
@@ -845,6 +947,27 @@ UNSETTLED = frozenset({State.OPEN, State.OFFERED, State.WRITING_OFF})
 back when the collector that began it ended."""
 
 
+def _watching(
+    task: str | None,
+    obligation: Obligation,
+    invoice: Billed,
+    settlement: Settlement,
+    handed: notices.Told | None,
+) -> story.Outcome:
+    owes = obligation.state in UNSETTLED
+    if task is not None:
+        does = "watches" if owes else "sends the customer word of"
+        return story.Outcome(t"A collector {does} {invoice.id}", standing="confirmed")
+    if owes:
+        return story.Outcome(t"Another run is starting the collector")
+    return story.Outcome(t"Nothing is owed, so there is nothing to watch", standing="checked")
+
+
+@story.step(
+    "Keep someone on what is owed",
+    reason="A balance no one watches is a balance no one collects",
+    outcome=_watching,
+)
 def _supervisor(
     obligation: Obligation,
     invoice: Billed,
@@ -988,6 +1111,26 @@ def _validated(request: Request) -> Request:
     return REQUEST.validate_python(REQUEST.dump_python(request, mode="json"))
 
 
+def _as_filed(
+    held: tuple[Request, Settlement], request: Request, settlement: Settlement
+) -> story.Outcome:
+    invoice = request.invoice
+    match request:
+        case SlaFiling(claim=claim):
+            said = t"{claim.customer} claims {figure(claim.claimed)} of {figure(invoice.amount)}"
+        case PaidInFull() | EarlyPaymentDiscount():
+            paid = figure(request.remittance.amount)
+            said = t"{paid} came in for {invoice.id}, billed at {figure(invoice.amount)}"
+        case unreachable:
+            assert_never(unreachable)
+    return story.Outcome(said, standing="claimed")
+
+
+@story.step(
+    "Open the settlement",
+    reason="The same payment filed twice is settled once",
+    outcome=_as_filed,
+)
 def _opened(request: Request, settlement: Settlement) -> Effect[tuple[Request, Settlement]]:
     """Open the settlement under its identity, once the request validates, since an opening cannot
     be taken back: refused when the identity opened with another
@@ -1051,6 +1194,21 @@ def _held_posting(
     return None if holding is None else (credit, holding)
 
 
+def _closes(
+    ended: Result, request: Request, settlement: Settlement, row: dict[str, Any]
+) -> story.Outcome:
+    if isinstance(ended, InFlight):
+        return story.Outcome(t"Another run holds it")
+    left = figure(ended.balances.open) if ended.balances.open else "nothing"
+    said = t"{request.invoice.id} is closed as {spoken(ended.result)}, with {left} still owed"
+    return story.Outcome(said, standing="confirmed")
+
+
+@story.step(
+    "Close the settlement",
+    reason="A later filing of the payment reads the ending recorded here",
+    outcome=_closes,
+)
 def _ended(request: Request, settlement: Settlement, row: dict[str, Any]) -> Effect[Result]:
     """The settlement's canonical ending, `row` or the ending another run claimed first, with its
     obligation and that obligation's supervisor as they stand now: the ending row keeps them as

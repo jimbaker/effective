@@ -1010,6 +1010,59 @@ def check_channel_file(path: str | Path) -> list[Violation]:
     return check_channel_source(path.read_text(), filename=str(path))
 
 
+def check_story_words(source: str, filename: str = "<story>") -> list[Violation]:
+    """The words `effective.story.step` is given are string literals. They reach readers who may
+    not see what a run recorded, and go on spans that carry no content, so a value of a run must
+    not be among them. `ty` checks a `LiteralString`, which a value typed `Any` passes.
+
+    A call is found by the name the file imports `step` or its module under. One made through
+    another name for the function, such as an assignment, is not."""
+    tree = ast.parse(source, filename)
+    modules, functions = {"effective.story"}, set[str]()
+    for node in ast.walk(tree):
+        match node:
+            case ast.ImportFrom(module="effective", names=names):
+                modules |= {n.asname or n.name for n in names if n.name == "story"}
+            case ast.ImportFrom(module="effective.story", names=names):
+                functions |= {n.asname or n.name for n in names if n.name == "step"}
+            case ast.Import(names=names):
+                modules |= {n.asname or n.name for n in names if n.name == "effective.story"}
+            case _:
+                continue
+
+    def declares(called: ast.expr) -> bool:
+        match called:
+            case ast.Attribute(value=module, attr="step"):
+                return ast.unparse(module) in modules
+            case ast.Name(id=name):
+                return name in functions
+            case _:
+                return False
+
+    return [
+        Violation(
+            "story-words",
+            "write the step and its reason as string literals: they reach readers and spans that "
+            "may not hold what a run recorded, so tell that in its `outcome`",
+            word.lineno,
+            ast.unparse(word),
+            filename,
+        )
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call) and declares(call.func)
+        for word in (
+            *call.args,
+            *(given.value for given in call.keywords if given.arg in ("does", "reason", None)),
+        )
+        if not (isinstance(word, ast.Constant) and isinstance(word.value, str))
+    ]
+
+
+def check_story_words_file(path: str | Path) -> list[Violation]:
+    path = Path(path)
+    return check_story_words(path.read_text(), filename=str(path))
+
+
 def check_deps_source(source: str, filename: str, forbidden: frozenset[str]) -> list[Violation]:
     return list(_deps_violations(source, filename, forbidden))
 
@@ -4591,6 +4644,7 @@ _PER_FILE = {
     "--layers": check_layer_file,
     "--schemas": check_schema_file,
     "--channels": check_channel_file,
+    "--story-words": check_story_words_file,
     "--deps": check_deps_file,
     "--ledger-reads": check_ledger_reads_file,
     "--decision-mint": check_decision_mint_file,

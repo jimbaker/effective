@@ -184,6 +184,7 @@ channels = [
     "examples/first_workflow.py",
     "examples/operated_workflow.py",
 ]
+"story-words" = ["src", "examples"]
 deps = ["src/effective", "src/agent", "src/tui", "src/examples"]
 "ledger-reads" = ["src/effective", "src/agent", "scripts"]
 "sql-templates" = ["src/effective", "src/agent", "src/examples"]

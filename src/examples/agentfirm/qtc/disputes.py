@@ -16,6 +16,7 @@ settlement that never ends, its attempt failed, holds every write-off on its inv
 person resolves its dispute.
 """
 
+from effective import story
 from effective.api import Effect, claim_ledger, read_ledger
 from effective.keys import Index, Key, Subject, compose_key
 from effective.ops import LedgerRow
@@ -29,6 +30,10 @@ def dispute_of(invoice: str, n: int) -> Key:
     return compose_key(t"dispute:{Subject(invoice)},{Index(n)}")
 
 
+@story.step(
+    "Hold collection while the claim is decided",
+    reason="A customer is not chased for money in dispute",
+)
 def opened(invoice: str, resolution: Key) -> Effect[None]:
     """Open a dispute on `invoice` resolved at `resolution`, in the first free place; a dispute
     already open with that resolution is not opened again."""
@@ -47,6 +52,7 @@ def opened(invoice: str, resolution: Key) -> Effect[None]:
         n += 1
 
 
+@story.step("Let collection go on", reason="The claim is decided, so the rest is owed")
 def resolved(resolution: Key) -> Effect[None]:
     """Resolve the dispute whose resolution lands at `resolution`."""
     yield from claim_ledger(LedgerRow(event_id=resolution, kind=RESOLVED))

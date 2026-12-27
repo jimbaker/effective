@@ -221,6 +221,47 @@ invoices:
 [Operating a workflow](docs/operating.md) covers declaring a system, its deployment, roles,
 approvals, budgets, telemetry, and hosting.
 
+## Tell a run as a story
+
+A story shows what each part of a run was for and what came of it.
+
+**Define it.** Put `story.step` on a function of your workflow, and each call of it is a step of the
+story. Here a supplier quotes a price, so the outcome is marked as claimed
+([`examples/operated_workflow.py`](examples/operated_workflow.py)):
+
+<!-- source: examples/operated_workflow.py -->
+```python
+@story.step(
+    "Ask the supplier's price",
+    reason="The price decides who may allow the order",
+    outcome=lambda price, wanted: story.Outcome(
+        t"${price} for {wanted.count} of {wanted.item}", standing="claimed"
+    ),
+)
+def priced(wanted: Order) -> Effect[int]:
+    return (yield from call_tool("quote", wanted.terms, int))
+```
+
+**Read it.** Use `run story`, or open the run's Story page. `TASK_ID` is the run's id in `run list`:
+
+```sh
+uv run python examples/operated_workflow.py run story TASK_ID --store orders.db
+firm run story TASK_ID --store firm.db
+deep-research run story TASK_ID --store .kestrel/runs.db
+```
+
+**What it looks like.** The step above is the second of this order's four:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/operating/order-story-dark.png">
+  <img alt="The Story page of an order of 12 filters, completed, with buttons for the Story, Happy path, and Issues views. Four numbered steps each give their reason: the order number is confirmed; the supplier's price of $480 is claimed, in a dashed box; the order is approved by lead; and the supplier's word that o-1 is placed is confirmed." src="docs/images/operating/order-story-light.png" width="720">
+</picture>
+
+Effective rebuilds a story from the workflow and the run's recorded answers, and asks no model or tool
+again. You can declare steps after a run was recorded, as long as the workflow can still use its record.
+[Tell a run as a story](docs/operating.md#tell-a-run-as-a-story) shows what a terminal prints, explains
+the views that show only the happy path or only the issues, and says who may read an outcome.
+
 ## Learn from execution
 
 Use execution as evidence for the next version of a workflow. Locate repeated or expensive work,

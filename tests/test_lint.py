@@ -22,6 +22,7 @@ from effective.lint import (
     check_schema_file,
     check_schema_source,
     check_source,
+    check_story_words,
     configured_roots,
     seam_forbidden_for,
 )
@@ -753,6 +754,35 @@ def test_shipped_schemas_pass_the_schema_lint():
     roots = ["src", "examples"]
     roots += configured_roots("--schemas", roots)
     assert [str(v) for f in _expanded(roots) for v in check_schema_file(f)] == []
+
+
+@pytest.mark.parametrize(
+    ("source", "refused"),
+    [
+        ('from effective import story\nstory.step("Read it", reason="It may " "hold")', 0),
+        ("from effective import story\nstory.step(row)", 1),
+        ('from effective import story\nstory.step("Read it", reason=why)', 1),
+        ('from effective import story\nstory.step(f"Read {row}", reason=f"{why}")', 2),
+        ('from effective import story as told\ntold.step("Read it", **more)', 1),
+        ("import effective.story as told\ntold.step(does=row)", 1),
+        ("import effective.story\neffective.story.step(row)", 1),
+        ("from effective.story import step as part\npart(*words)", 1),
+        ("from effective.api import step\nstep(name, op)", 0),
+    ],
+    ids=[
+        "literals",
+        "a name",
+        "a reason by name",
+        "f-strings",
+        "keywords at large",
+        "a module by another name",
+        "a module by its path",
+        "a function by another name",
+        "another step",
+    ],
+)
+def test_the_words_a_step_declares_are_literals(source, refused):
+    assert [found.rule for found in check_story_words(source)] == ["story-words"] * refused
 
 
 def test_channel_lint_flags_nocache_before_cache_in_one_literal():

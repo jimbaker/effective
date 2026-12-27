@@ -37,7 +37,9 @@ All under `src/effective/` unless noted.
 | counterfactuals: fork a recorded run at an op, change one result, run the rest live | `fork.py`, `counterfactual.py` |
 | optimization: `improve` (reflective prompt evolution) over a Pareto frontier of cost, quality and latency | `improve.py`, `pareto.py`, and the benches in `src/agent/` |
 | the read side: a run as a graph, cards, a dashboard, a terminal viewer | `graph/`, `cards/`, `dashboard.py`, `runview.py`, `src/tui/` |
-| operating: the shared verbs, their CLI and HTTP adapters, the served pages, sign-in, and deployment files | `operating.py`, `operating_api.py`, `serving.py`, `signin.py`, `config/files.py` |
+| stories: a workflow's functions declare what they are for, and a replay over a run's record tells what came of each ([ADR-0032](../../docs/adr/0032-a-run-told-as-a-story.md)) | `story.py` declares, `storyread.py` rebuilds, `story_text.py` puts it in words, `story_page.py` shows it |
+| operating: the shared verbs, their CLI and HTTP adapters, the served pages, login, and deployment files | `operating.py`, `operating_api.py`, `serving.py`, `signin.py`, `config/files.py` |
+| pages: what a page reads, where a person can go next, and several systems behind one login | `screens.py`, `navigation.py`, `together.py` |
 | interpreters for ops: OpenAI, the `claude -p` and `codex exec` CLIs, a judge service, a shell, and the web | `interpreters/` |
 
 ## The dependency rule

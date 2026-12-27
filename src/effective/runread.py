@@ -136,11 +136,23 @@ class _SqliteReads:
     def of_kind(self, kind: str) -> tuple[StoredRow, ...]:
         return sqlite_kind(self.conn, kind)
 
-    def delivered(self, name: str) -> Any | None:
+    def delivery(self, name: str) -> tuple[bool, Any]:
         row = self.conn.execute(
             *bind(t"SELECT payload FROM events WHERE queue = {self.queue} AND name = {name}")
         ).fetchone()
-        return None if row is None else read_json(row[0])
+        return (False, None) if row is None else (True, read_json(row[0]))
+
+    def delivered(self, name: str) -> Any | None:
+        return self.delivery(name)[1]
+
+    def last_wait(self, task_id: UUID) -> str | None:
+        row = self.conn.execute(
+            *bind(
+                t"SELECT waiting_event FROM tasks "
+                t"WHERE task_id = {task_id} AND queue = {self.queue}"
+            )
+        ).fetchone()
+        return None if row is None else row[0]
 
     def root_history(self) -> tuple[RootRevision, ...]:
         rows = self.conn.execute(
@@ -200,11 +212,23 @@ class _AbsurdReads:
     def of_kind(self, kind: str) -> tuple[StoredRow, ...]:
         return pg_kind(self.conn, kind)
 
-    def delivered(self, name: str) -> Any | None:
+    def delivery(self, name: str) -> tuple[bool, Any]:
         events = queue_table("e", self.queue)
         row = self.conn.execute(
             t"SELECT payload FROM absurd.{events:i} "
             t"WHERE event_name = {name} AND payload IS NOT NULL"
+        ).fetchone()
+        return (False, None) if row is None else (True, row[0])
+
+    def delivered(self, name: str) -> Any | None:
+        return self.delivery(name)[1]
+
+    def last_wait(self, task_id: UUID) -> str | None:
+        runs, tasks = queue_table("r", self.queue), queue_table("t", self.queue)
+        row = self.conn.execute(
+            t"SELECT r.wake_event FROM absurd.{tasks:i} t "
+            t"JOIN absurd.{runs:i} r ON r.run_id = t.last_attempt_run "
+            t"WHERE t.task_id = {task_id}"
         ).fetchone()
         return None if row is None else row[0]
 
@@ -231,8 +255,10 @@ by task id, for a reader of many runs that needs no state; a run that committed 
 `results(task_ids)` (what each of those runs returned once it completed, by task id, as
 `fetch_task_result` reads it; a run not completed is absent),
 `parks()` (every park, of any run), `ledger(run_id)`, `of_kind(kind)` (every ledger row of a
-kind, of any run, each with its run and its `hypothetical` mark), `delivered(name)` (the payload
-an event's name holds, `None` before one is delivered), and `root_history()`."""
+kind, of any run, each with its run and its `hypothetical` mark), `delivery(name)` (whether an
+event's name holds a payload, and the payload, which can itself be null), `delivered(name)` (the
+payload, or `None` before one is delivered), `last_wait(task_id)` (the event a run waits on, or
+waited on when it was cancelled, or `None` where the store names none), and `root_history()`."""
 
 
 @contextmanager

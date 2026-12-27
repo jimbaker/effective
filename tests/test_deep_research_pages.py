@@ -373,11 +373,13 @@ def test_a_page_the_reader_was_not_given_is_not_among_those_read(researcher, mon
     assert "Read http" not in said
 
 
-def test_the_rounds_name_each_page_they_read(researcher):
-    said = text(answered(researcher, KESTREL))
-    first, second = said.partition("Round 1")[2].split("Round 2")
+def test_each_round_names_the_pages_it_read_and_why_the_next_was_made(researcher):
+    said = text(re.sub("</?span[^>]*>", "", answered(researcher, KESTREL)))
+    first, second = said.partition("Choose where to look")[2].split("Choose where to look")
     assert all(url in first for url in (kestrel.NEWS, kestrel.BLOG, kestrel.AGENCY))
     assert kestrel.WIKI in second
+    assert "launch, as sites disagree, 2029 (blog.example) or 2031 (news.example)" in second
+    assert second.index("sites disagree") < second.index(kestrel.WIKI)
 
 
 CLAIM = {"cell": "a", "quote": "q", "located": True, "support": None}
@@ -594,12 +596,13 @@ def reading_as(store: str, verbs: tuple[str, ...]) -> TestClient:
 
 
 def test_a_page_offers_only_what_the_server_grants(researcher, store):
-    """The pages offer an act, a comparison, and a search's rounds by the grants the server was
+    """The pages offer an act, a comparison, and a search's story by the grants the server was
     given, whatever the deployment's roles say."""
     answered(researcher, KESTREL, MERLIN)
     compared, kept = pages.COMPARES[-1], (*pages.READS, "run start")
-    offers = ("Ask a question", "/compare/", "Searched for")
-    grants = [kept, pages.ASKS, (*pages.READS, compared), (*pages.READS, "run history")]
+    offers = ("Ask a question", "/compare/", "Choose where to look")
+    told = (*pages.READS, "run story")
+    grants = [kept, pages.ASKS, (*pages.READS, compared), told, (*told, "run history")]
     shown = []
     for verbs in grants:
         reader = reading_as(store, verbs)
@@ -608,7 +611,7 @@ def test_a_page_offers_only_what_the_server_grants(researcher, store):
         assert [page.url.path for page in landed] == ["/", f"/questions/{at}"]
         said = "".join(page.text for page in landed)
         shown.append([offer for offer in offers if offer in said])
-    assert shown == [[], [offers[0]], [offers[1]], [offers[2]]]
+    assert shown == [[], [offers[0]], [offers[1]], [], [offers[2]]]
 
 
 def test_a_question_is_refused_a_reader_not_granted_the_question_verbs(researcher, store):

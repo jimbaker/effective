@@ -22,11 +22,12 @@ and drops. Sending needs `roles/telemetry.tracesWriter` (or `roles/telemetry.wri
 gives each span its id in decimal, its times in RFC 3339, and every attribute, its resource's
 included, as a string label under the attribute's key. The reader writes each span back as an
 OTLP line with its id in hex, its kind, and each label as its attribute, read back as the writer
-typed it (`telemetry.label_value`). A trace's spans of another task
-are left out, and a span whose id or time cannot be read raises `TraceUnread` as unreadable. A
-span is listed about two minutes after it is sent. A trace holding
-`span_limit` spans or more, 10,000 being the most one read returns, raises `TraceUnread` as
-possibly truncated, rather than undercounting. Reading needs `roles/cloudtrace.user`.
+typed it (`telemetry.label_value`), a list among them, which is sent as its JSON
+(`telemetry.lists_as_labels`). A trace's spans of another task are left out, and a span whose id
+or time cannot be read raises `TraceUnread` as unreadable. A span is listed about two minutes after
+it is sent. A trace holding `span_limit` spans or more, 10,000 being the most one read
+returns, raises `TraceUnread` as possibly truncated, rather than undercounting. Reading needs
+`roles/cloudtrace.user`.
 
 A read the service refuses or that cannot reach it raises `TraceUnread`, and a span not sent
 raises `TraceNotSent`; neither holds the request or the token (`effective.gcp_rest`). A failure to
@@ -47,7 +48,7 @@ import httpx2
 from pydantic import BaseModel, Field, ValidationError
 
 from effective.gcp_rest import answered
-from effective.telemetry import Sink, Span, label_value, otlp_line
+from effective.telemetry import Sink, Span, label_value, lists_as_labels, otlp_line
 
 TELEMETRY = httpx2.URL("https://telemetry.googleapis.com/v1/traces")
 CLOUD_TRACE = httpx2.URL("https://cloudtrace.googleapis.com")
@@ -136,6 +137,8 @@ def cloud_trace_sink(
         line = otlp_line(span, now_ns=clock(), service_name=service_name)
         for spans in line["resourceSpans"]:
             spans["resource"]["attributes"].append(resource)
+            for sent in (one for scoped in spans["scopeSpans"] for one in scoped["spans"]):
+                sent["attributes"] = lists_as_labels(sent["attributes"])
         failure, text = answered(
             client,
             "POST",

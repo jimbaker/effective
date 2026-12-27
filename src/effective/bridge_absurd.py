@@ -184,7 +184,9 @@ def read_absurd_task(
     kept = [(name, state, at) for name, state, at in rows if not is_engine_internal(name, exclude)]
     _refuse_ambiguous_order(kept, task_id, c_tbl, "a fork seed cut between them")
     # `Key.parse` — the Absurd read boundary, the twin of `read_sqlite_conn`'s.
-    return tuple(Checkpoint(Key.parse(name), state) for name, state, _ in kept)
+    return tuple(
+        Checkpoint(Key.parse(name), state, attempt or None) for name, state, (attempt, _) in kept
+    )
 
 
 def read_absurd_keys(

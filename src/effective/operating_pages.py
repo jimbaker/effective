@@ -199,7 +199,8 @@ def page(
 
 
 def _told_apart(title: str, shell: Shell, heading: Heading | None) -> str:
-    """What a browser calls the page, which no page of another address is called."""
+    """What a browser calls the page: its title and the places above it. Two pages of one list,
+    filtered in two ways, are called the same."""
     names = (title,) if heading is None else trail(heading)
     app = "" if shell.shared is None else shell.shared.name
     return ", ".join(dict.fromkeys((*names, app or shell.theme.name)))
@@ -721,8 +722,14 @@ def _box(record: Record, name: str, checked: bool) -> Template:
 
 
 def _called(records: Sequence[Record]) -> list[str]:
-    """What each row of a table goes by: its record's summary, or else its id. One that others go
-    by too has its id after it, or its place in the table where that leaves two alike."""
+    """What each row of a table goes by, so that no two go by the same. Its name is its record's
+    summary, or its id where it has no summary. By the first of these that holds, it goes by:
+
+    | the row's name                                   | what it goes by                      |
+    |--------------------------------------------------|--------------------------------------|
+    | is no other row's                                | the name                             |
+    | with its id after it, is what no other goes by   | that                                 |
+    | is empty, or is any other                        | what it has, then the row's number   |"""
     ids = [
         _first_said(record, ("task_id", "run_id", "id", "name", "workflow")) for record in records
     ]
@@ -756,9 +763,15 @@ def _facts(record: Record) -> Template:
 
 
 def _columns(records: Sequence[Record]) -> list[str]:
-    """The fields a table shows: those that some record fills, `summary` first. `kind` is shown
-    where the records are of several kinds, and `run_id` where some run's differs from its task's
-    id."""
+    """The fields a table shows, `summary` first and the rest in the records' order. By the first
+    of these that holds:
+
+    | the field                 | shown                                              |
+    |---------------------------|----------------------------------------------------|
+    | one that no record fills  | never                                              |
+    | `kind`                    | where the records are of several kinds             |
+    | `run_id`                  | where some record's differs from its `task_id`     |
+    | any other                 | always                                             |"""
     filled = dict.fromkeys(
         name for record in records for name, value in record.items() if value is not None
     )

@@ -62,9 +62,10 @@ def spent(spans: Sequence[Mapping[str, Any]]) -> float:
     return sum(tally.cost for tally in tallies(spans).values())
 
 
-def summary(spans: Sequence[Mapping[str, Any]], budget: float) -> Markdown:
+def summary(spans: Sequence[Mapping[str, Any]], budget: float, charged: float = 0.0) -> Markdown:
     """What a run's spans say it spent of its `budget` and took, from its first op to its last, and
-    a markdown table of its ops."""
+    a markdown table of its ops. `charged` is what its sources beside the web were paid, which no
+    span carries."""
     head = ["op", "asked", "from cache", "input tokens", "output tokens", "cost", "seconds"]
     rows = [
         [op, o.asked, o.cached, o.tokens_in, o.tokens_out, t"{o.cost:.4f}", t"{o.seconds:.1f}"]
@@ -72,5 +73,7 @@ def summary(spans: Sequence[Mapping[str, Any]], budget: float) -> Markdown:
     ]
     started = min((span["startTimeUnixNano"] for span in spans), default=0)
     seconds = (max((span["endTimeUnixNano"] for span in spans), default=0) - started) / 1e9
-    said = t"Spent ${spent(spans):.4f} of ${budget:.2f} in {seconds:.1f} seconds."
+    sources = t", ${charged:.2f} of it for records," if charged else ""
+    total = spent(spans) + charged
+    said = t"Spent ${total:.4f} of ${budget:.2f}{sources} in {seconds:.1f} seconds."
     return markdown(t"{said}\n\n{table(head, rows)}")

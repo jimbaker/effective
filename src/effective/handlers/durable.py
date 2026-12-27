@@ -229,8 +229,9 @@ from effective.permission import (
     registered_over,
 )
 from effective.steering import SteeringCtx
+from effective.story import in_branch, walked
 from effective.telemetry import Sink, event
-from effective.viewing import ViewingCtx
+from effective.viewing import Viewed, ViewingCtx, ViewingLimit, is_viewing_body
 
 FORK = AuthorityTag("fork", scope=Scope.QUALIFIED)
 """A fork child's event world — a base's answer must never resolve a child's park."""
@@ -1492,12 +1493,15 @@ class DurableHandler:
     ) -> None:
         # What the engine raises to end the walk at an op, which no layer sees.
         self._signals = (EngineSignal, *sdk_signals())
+        # And the edge of the record, which ends a viewer's walk past every layer too.
+        self._escapes = (*self._signals, ViewingLimit)
         # Errors a store call raised, which the record does not hold. Set first: reading the
         # run's format is a store call.
         self._unreplayed = _Unreplayed()
         self.ctx: Any = _StoreCalls(_adapt_ctx(ctx), self._store_failed)
+        viewed = is_viewing_body()  # a viewer's handler writes no ledger row and no span
         # Where the handler's own spans go: what the run settled that its result does not carry.
-        self._sink = sink
+        self._sink = None if viewed else sink
         # The ctx this handler was CONSTRUCTED at — `self.ctx` before any `scoped(...)` pushed a
         # frame onto it. `_run_scoped` swaps `self.ctx` and restores it; this never moves.
         #
@@ -1520,7 +1524,7 @@ class DurableHandler:
         # and bypassing that would let a base's grant resolve a child's park.
         self._root_ctx = self.ctx
         self._domain = domain
-        self.ledger = ledger
+        self.ledger = None if viewed else ledger
         # The layers a workflow's ops pass, as given; the run's gate is not among them
         # (`_dispatch`).
         self.op_layers: tuple[OpLayer[Any], ...] = tuple(op_layers)
@@ -1588,6 +1592,7 @@ class DurableHandler:
         # and forbids a second await per run), an unsatisfied park raises _GatherPark,
         # and `run` converts it to a BranchParked sentinel at the round barrier.
         self._in_gather = in_gather
+        self._work: object = None
         # When this handler, as a race loser or inside one, must stop at its next admission.
         self._stop = stop
         # This thread of control's positional ordinals (`effective.keys.FramePosition`). The
@@ -1643,7 +1648,7 @@ class DurableHandler:
         if self._run_gate is None:
             return self._handle(op)
         with placement_scope(self._slot(op)):
-            return drive_through((self._run_gate,), op, self._handle, escapes=self._signals)
+            return drive_through((self._run_gate,), op, self._handle, escapes=self._escapes)
 
     def _record_governance(self) -> None:
         """Record the run's governance on its tape when it is admitted, `None` included, and govern
@@ -1715,7 +1720,7 @@ class DurableHandler:
         # cross-branch interference) but must NOT re-enter the RUN (`chain_held` would reset
         # chain state mid-run). Per-RUN versus per-FRAME, stated once by this branch.
         if self._in_gather:
-            with branch_scope():
+            with branch_scope(), in_branch(self._work):
                 try:
                     # `_drive`, not `_run`: a BRANCH value is not a task result. It flows back
                     # into the parent's live generator through `_join`, so it must stay a
@@ -1741,14 +1746,20 @@ class DurableHandler:
 
     def run_task[T](self, program: Callable[[], Effect[T]]) -> Finished | Continued:
         """``run`` for a task body that must tell a finished walk from a generation boundary: a
-        child answers its parent only when its walk finished."""
+        child answers its parent only when its walk finished. A body run to view a run ends here,
+        with `Viewed`."""
         with walk_run(features=self._features):
             try:
                 self._record_governance()
-                return self._run(program)
+                ended = self._run(program)
             except Exception as raised:
+                if is_viewing_body():
+                    raise Viewed(error=raised) from raised
                 _mark(raised, self._replays(raised))
                 raise
+        if is_viewing_body():
+            raise Viewed(ended.value if isinstance(ended, Finished) else ended.result)
+        return ended
 
     def _replays(self, raised: BaseException) -> bool:
         """Whether a retry of this frame raises `raised` again: it ran nothing fresh and read
@@ -1879,6 +1890,7 @@ class DurableHandler:
             # generation replays nothing, which is the entire point of the cut.
             return Continued(boundary.result)
 
+    @walked()
     def _drive[T](self, program: Callable[[], Effect[T]]) -> Any:
         """Drive a workflow to its return value, unserialized. A race branch's generator is
         closed when the drive ends, so a stopped loser's `finally` blocks run."""
@@ -1983,7 +1995,7 @@ class DurableHandler:
                 self.op_layers,
                 op,
                 self._dispatch,
-                escapes=self._signals,
+                escapes=self._escapes,
                 forwarding=reforwards.entering,
             )
 
@@ -2604,6 +2616,7 @@ class DurableHandler:
             share=self.share().split(n),
             governance=None,
         )
+        child._work = abandon  # one to each gather or race, and shared by its branches
         child._grants, child._trips = self._grants, self._trips
         child._governance, child._run_gate = self._governance, self._run_gate
         child._features, child._shares = self._features, self._shares

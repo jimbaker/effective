@@ -39,6 +39,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from effective import story
 from effective.api import Effect, claim_ledger, read_ledger, step
 from effective.domain import CallTool
 from effective.keys import Index, Key, Subject, compose_key
@@ -117,6 +118,15 @@ def _closing(row: dict[str, Any]) -> tuple[int, int] | None:
             return None
 
 
+def _waits(where: Told, obligation: str, what: str, by: str, content: Any) -> story.Outcome:
+    return story.Outcome(t"A {what} waits to be sent", standing="confirmed")
+
+
+@story.step(
+    "Leave word for the customer",
+    reason="What is written down first is never sent twice, whichever worker sends it",
+    outcome=_waits,
+)
 def told(obligation: str, what: str, by: str, content: dict[str, Any]) -> Effect[Told]:
     """Log `content` as `what` by `by` at the obligation's first free position, or answer the
     position `by` already holds: a writer's retry finds its own row and logs nothing more."""
@@ -190,6 +200,39 @@ def _answered(answer: Any) -> tuple[Outcome, str | None]:
             return Outcome.UNKNOWN, None
 
 
+def _sent(
+    answer: tuple[Outcome, str | None], obligation: str, notice: dict[str, Any], key: Key
+) -> story.Outcome:
+    what = notice["what"]
+    match answer:
+        case Outcome.SENT, _:
+            return story.Outcome(t"The {what} was sent", standing="confirmed")
+        case Outcome.REFUSED, reason:
+            return story.Outcome(t"The {what} was not accepted: {reason}", standing="refused")
+        case _:
+            said = (
+                t"No answer says whether the {what} was sent, so any new try asks for the same one"
+            )
+            return story.Outcome(said, standing="refused")
+
+
+@story.step(
+    "Send word to the customer",
+    reason="The customer hears how it ended, and what is still owed",
+    outcome=_sent,
+)
+def _asked_to_send(
+    obligation: str, notice: dict[str, Any], key: Key
+) -> Effect[tuple[Outcome, str | None]]:
+    """Ask the channel to send `notice` under `key`: how it answered."""
+    call = CallTool(
+        name=NOTIFY,
+        args={"what": notice["what"], "content": notice["content"]},
+        result_schema=dict,
+    )
+    return _answered((yield from step(NOTIFY, call, idempotency_key=Named(key))))
+
+
 def _delivered_one(
     obligation: str, position: int, notice: dict[str, Any], deliveries: int
 ) -> Effect[bool]:
@@ -217,12 +260,7 @@ def _delivered_one(
         if held.get("minted") != minted:
             continue  # another collector took this try; read what it left
         key = delivery_key(obligation, position, minted)
-        call = CallTool(
-            name=NOTIFY,
-            args={"what": notice["what"], "content": notice["content"]},
-            result_schema=dict,
-        )
-        outcome, reason = _answered((yield from step(NOTIFY, call, idempotency_key=Named(key))))
+        outcome, reason = yield from _asked_to_send(obligation, notice, key)
         yield from claim_ledger(
             LedgerRow(
                 event_id=_outcome_key(obligation, position, attempt),

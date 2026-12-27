@@ -61,7 +61,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_core import from_json
 
 from effective import config as cfg
-from effective import operating
+from effective import operating, storyread
 from effective.cli import (
     COMMAND_NAME,
     CommandDeclaredTwice,
@@ -149,6 +149,14 @@ from effective.operating import (
 )
 from effective.permission import Governance, Unregistered
 from effective.postgres import UnreadableDsn
+from effective.story_text import outline
+from effective.storyread import (
+    OUTCOMES,
+    StoryRecord,
+    StoryShown,
+    StoryStepRecord,
+    without_outcomes,
+)
 from effective.telemetry import SpanSource
 
 CONTEXT: tuple[object, ...] = (Surface, Describe | None, Registration)
@@ -404,7 +412,7 @@ class Noun:
         changes the store, which decides how HTTP serves it: a verb whose options are `Acting`
         acts, and any other says `acts=True` or `acts=False`; `resumes=False` says an act leaves
         no run for a worker, so a server starts none after it; `confirms=True` has a page ask a
-        person before it acts, unless a deployment's `operating.confirm` says otherwise;
+        person before it acts, where a deployment's `operating.confirm` does not name the act;
         `positional` names the options taken in order; `writes` names the records it writes where
         its return annotation does not, `()` for a verb whose annotation says it answers in text
         alone (`TEXTS`); and `roles` names the roles a deployment grants it to unless its own
@@ -775,6 +783,41 @@ def run_shown(chosen: OneRun, describe: Describe | None) -> RunRecord | Refusal:
 def history_shown(chosen: OneRun) -> list[CheckpointRecord]:
     """A run's committed checkpoints, in order."""
     return operating.history(chosen.store, UUID(chosen.task), queue=chosen.queue)
+
+
+@run.verb(
+    "run story",
+    calls=storyread.told,
+    writes=(StoryRecord, StoryStepRecord),
+    positional=("task",),
+    acts=False,
+    roles=READERS,
+)
+def run_told(
+    chosen: StoryShown, surface: Surface, describe: Describe | None, register: Registration
+) -> Records | Refusal:
+    """Tell a run as a story: what each part of its work was for, and what came of it.
+
+    The workflow's own steps say so (`effective.story`), and running it again over the run's
+    record, which changes nothing, tells which of them the run took. What came of a step is told
+    to a person who may approve a request or read a run's history; anyone else is told the steps
+    and their reasons."""
+    outcomes = any(surface.granted(verb) for verb in OUTCOMES)
+    if not outcomes and chosen.view != "story":
+        return Refusal(t"the {chosen.view} view tells what came of each step: ask for the story")
+    found = storyread.told(
+        chosen.store,
+        register,
+        UUID(chosen.task),
+        queue=chosen.queue,
+        view=chosen.view,
+        describe=describe,
+        spans=surface.measured_by(None),
+    )
+    if found is None:
+        return Refusal(t"the store holds no run {chosen.task}")
+    kept = found if outcomes else without_outcomes(found)
+    return Records(kept, outline=outline(kept, chosen.view))
 
 
 @run.verb(
@@ -1372,6 +1415,7 @@ __all__ = [
     "run_cancelled",
     "run_graphed",
     "run_shown",
+    "run_told",
     "runs_compared",
     "runs_listed",
     "runs_started",

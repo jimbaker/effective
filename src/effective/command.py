@@ -34,6 +34,9 @@ stream:
 | a terminal | `md`: a table, a column for each field | `md`: a table of its fields |
 | a pipe     | `jsonl`: a line of JSON for each one   | `json`: its JSON            |
 
+Records that read poorly as a table, such as a story's steps, give an `outline`, which `md` writes
+in place of the table. The other formats write the models all the same.
+
 A model whose JSON is no object, such as a `RootModel[int]`, is a table of the one field `value`.
 In a table, text renders as itself, a number, a boolean, or `null` as its JSON, and a list or an
 object as its JSON in a code span. An `EFFECTIVE_FORMAT` that names no format is a `Refusal`.
@@ -99,6 +102,8 @@ class Records:
     found: BaseModel | Sequence[BaseModel]
     format: Format | None = None
     refused: Refusal | None = None
+    outline: Text | None = None
+    """What a person reads of them in place of a table."""
 
 
 type Said = int | Report | Refusal | Records | BaseModel | None
@@ -127,8 +132,8 @@ def run(command: Command, argv: Sequence[str]) -> int:
         case Refusal(text=text, code=code):
             _write(sys.stderr, text)
             return code
-        case Records(found=found, format=chosen, refused=refused):
-            shown = run(lambda argv: _shown(found, chosen), argv)
+        case Records(found=found, format=chosen, refused=refused, outline=outline):
+            shown = run(lambda argv: _shown(found, chosen, outline), argv)
             told = 0 if refused is None else run(lambda argv: refused, argv)
             return shown or told
         case BaseModel() as data:
@@ -137,16 +142,18 @@ def run(command: Command, argv: Sequence[str]) -> int:
             assert_never(unreachable)
 
 
-def _shown(found: BaseModel | Sequence[BaseModel], chosen: Format | None) -> Said:
+def _shown(
+    found: BaseModel | Sequence[BaseModel], chosen: Format | None, outline: Text | None = None
+) -> Said:
     """Models in the format chosen, or the environment's, or the stream's: written as JSON, or a
-    `Report` of their table when the format is Markdown."""
+    `Report` of their `outline`, or of their table, when the format is Markdown."""
     one, listed = _listed(found)
     named = chosen or os.environ.get(FORMAT_VARIABLE) or _streamed(sys.stdout, one)
     match _FORMATS.get(named):
         case None:
             return Refusal(t"{FORMAT_VARIABLE:code} is {named}: one of {', '.join(_FORMATS)}")
         case "md":
-            return Report(_tabled(one, listed))
+            return Report(_tabled(one, listed) if outline is None else outline)
         case "json" | "jsonl" as format:
             _json(sys.stdout, one, listed, format)
             return 0

@@ -242,7 +242,7 @@ facts costs little; other facts may mean reading the pages again. What each pers
 
 | person | roles | what they may do |
 |---|---|---|
-| `researcher`, `controller`, `cfo` | `operator`, `auditor` | ask and stop questions, and read each answer with the rounds behind it |
+| `researcher`, `controller`, `cfo` | `operator`, `auditor` | ask and stop questions, and read each answer with the story of its search |
 | `auditor` | `auditor` | read the same, and ask nothing |
 | `admin` | `admin` | everything |
 
@@ -362,6 +362,80 @@ Each lead's search, pages, and reading are recorded under the lead's own key, so
 crashes and resumes under a different `pick` never hands one lead another's results. The command
 runs its workflow in one attempt, so it does not resume one.
 
+## Why it looked where it did
+
+A search opens a tree: each page may suggest more searches than there is money for, so each round
+chooses. A question's page tells the choices under "How it looked", and so does
+`deep-research run story TASK_ID --store .kestrel/runs.db`, with the task id from `run list`. In
+Kestrel, the second round begins:
+
+```text
+ • 9 Choose where to look
+   Why: Each search costs money, and may settle nothing
+   Outcome: launch, as sites disagree, 2029 (blog.example) or 2031 (news.example): search for
+   “Kestrel probe the year the Kestrel probe launched "2029" OR "2031"” and “Kestrel launch date
+   encyclopedia” (judged 60% likely to settle it)
+```
+
+| the story says | from |
+|---|---|
+| why a search was made, and what it was judged to be worth | the fact's standing, and Jev's score |
+| which pages were opened, of those the search found | the search's results |
+| what each page said, and what it suggests | the model's reading |
+| what the round settled | the sites that agree |
+| why the search stopped | the facts, the rounds, the searches left, and the budget |
+
+Each is a `story.step` on a function of [`research.py`](research.py), and its words are worked out
+again from what the run recorded. Reading a story asks no service, so it needs no key.
+
+## Asking a source that limits or charges
+
+A deployment may let its searches ask sources beside the web. Kestrel has two, and
+[`deploy/sources.yaml`](deploy/sources.yaml), layered over `kestrel.yaml`, turns them on:
+
+| source | holds | costs | limits |
+|---|---|---|---|
+| the mission registry | each probe's launch and operator | nothing | one ask at a time, twenty seconds apart |
+| the telemetry archive | what each probe measured, such as its orbit | $0.25 an ask | none |
+
+```sh
+at=/path/to/checkout/src/examples/deep_research/deploy
+export RESEARCH_CONFIG=$at/kestrel.yaml:$at/sources.yaml
+deep-research research "Merlin probe" \
+    launch="the year it launched" \
+    operator="the agency that operates it" \
+    orbit="the final orbit it settled in" \
+    --steps 12
+```
+
+The web leaves all three facts open. The registry settles the first two, and the archive the third.
+The run stops for a few seconds on the way, until the registry can be asked again.
+
+| when | the search |
+|---|---|
+| a fact's first search is read | has Jev judge how likely each source is to settle the fact |
+| it chooses where to look | takes the leads it can ask now before any that must wait, each by what it is worth less the share of the money left for records that it costs |
+| a lead is not worth its price | drops it, and the story says so |
+| a source takes one ask at a time | asks it once a round, the likeliest lead first |
+| a source says it is asked too often | looks elsewhere first, and sleeps until the source can be asked only when nothing else is left |
+
+Half of a question's budget is set aside for sources that charge, when that buys a record at all.
+What the sources charge stays within that half. The models have the rest, which their last calls can
+pass by what those calls cost. The form says how much may go to records before a person presses Start. The story of
+the search says what each ask cost and what was left:
+
+```text
+Choose where to look
+orbit, as sites disagree, 870 km (club.example) or 900 km (forum.example): ask the telemetry
+archive for “Merlin probe the final orbit it settled in” ($0.25 of the $0.50 left for records,
+judged 90% likely to settle it)
+```
+
+A source is a [`DataSource`](sources.py): its name, what a sentence calls it, what it holds, its
+price, and whether it is asked one at a time. A run keeps its sources, prices included, so its
+choices read back as they were made after a price changes. What a source answers is read as a page
+is, and counts as one more site.
+
 ## The run, from its tape
 
 Every op a run asks is recorded under its key: the step it ran in (`d:0`), the lead it acted for
@@ -373,7 +447,7 @@ store, and folds them with `effective.graph.view.phased`: each key goes to its s
 whether it acted on a lead or scored the leads found. A lead is labeled with its query's digest
 and the hosts its search found, from the hits the search recorded. The projection is `phase`
 ([`phases.py`](phases.py)), the position each key folds to, which `run graph --view phases`
-draws too, and the pages' rounds are its steps:
+draws too:
 
 <!-- source: src/examples/deep_research/phases.py -->
 ```python

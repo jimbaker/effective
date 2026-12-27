@@ -26,6 +26,7 @@ from effective.telemetry import (
     otlp_jsonl_sink,
     problems_in,
     sidecar_spans,
+    span_calls,
     span_measurements,
 )
 
@@ -366,6 +367,26 @@ def test_a_token_count_sent_to_cloud_trace_reads_back_as_a_number_a_tally_adds(t
     file.write_text(_spans(trace).text(TASK))
     (row,) = sidecar_spans(file, session_id=TASK)
     assert row["attributes"]["gen_ai.usage.input_tokens"] + 1 == 8
+
+
+def test_the_steps_a_call_was_made_in_read_back_from_cloud_trace():
+    trace = Trace()
+    around = (("Decide", "Someone must"), ("Look, or “ask”", ""))
+    _sink(trace)(replace(_span("read"), story=around))
+    (call,) = span_calls(_spans(trace).text(TASK), session_id=TASK, source="the trace")
+    assert call.story == around
+
+
+@pytest.mark.parametrize("cut", ['["Decide", "Loo', '"Decide"', "7"])
+def test_a_label_that_holds_no_list_of_steps_names_none(cut):
+    labels = PROBED_SPAN["labels"] | {"effective.story": cut, "effective.story.reasons": cut}
+
+    def answered(request: httpx2.Request) -> httpx2.Response:
+        page = {"traces": [{"traceId": "ab", "spans": [PROBED_SPAN | {"labels": labels}]}]}
+        return httpx2.Response(200, json=page)
+
+    (call,) = span_calls(_spans(answered).text(TASK), session_id=TASK, source="the trace")
+    assert call.story == ()
 
 
 DEPLOYED = Telemetry.model_validate(

@@ -8,6 +8,40 @@ otherwise.
 
 ## 2026-12-26, since `b332fb2`
 
+### The story of a run
+
+- **A workflow can say what each part of its work is for.** Put `effective.story.step` on the function
+  that does the part. Give it the step and, if you like, a `reason`, each as a string literal, and an
+  `outcome`, a function that tells what came of it. No recorded key changes, so a run recorded
+  before you declare its steps has a story too.
+  [Tell a run as a story](operating.md#tell-a-run-as-a-story) shows how.
+- **`run story TASK_ID --store STORE`, on the command line of a system that registers its workflows, and a run's
+  Story page tell a run by those steps.** `--view happy-path` leaves out each step that was refused,
+  raised, or failed, or that repairs another, with the steps inside it. `--view issues` tells what
+  went wrong and what resolved it. On a terminal, or with `--format md`, the command writes an
+  outline, and through a pipe, its records. A verb of your own can do the same: return
+  `effective.command.Records(found, outline=...)`.
+- **Who may read a story depends on their role.** `run story` gives the steps and their reasons. To be
+  told what came of each step, to use the other two views, or to see a story on a system's own page
+  (`Visit.story`), a role also needs `run history` or `approval approve`. Every default role holds
+  `run story`, and each but `operator` holds one of the other two.
+- **What a registered body does before its workflow begins now happens for a reader too.** Telling a
+  story runs the body as far as the end of its workflow, with a ledger and steps that refuse to
+  write. If a body calls a service first, make that call in a handler, for an op that the workflow
+  yields. A `finally` around the workflow, and the exit of a context manager, happen for a reader as
+  well, so keep them safe to repeat. What the body does once its workflow has returned does not.
+- **A `fixpoint` takes a `kind`**: `retry`, `reconcile`, or `watch`. It changes nothing the loop
+  does. It decides when the story shows the loop's issues as escalated, and it goes on spans.
+  [The table](effective-101.md#5-the-combinator-algebra) says which to give.
+- **A span names the step it was made in.** `effective.story` and `effective.story.reasons` hold the
+  story's steps, `effective.execution` the claim that made a call, `effective.attempt` how many times
+  that claim had made it before, and `effective.loop.kind`, `effective.loop.pass`, and
+  `effective.loop.budget` the loop. A span sent without content keeps them, since the program names
+  them. If a collector accepts only listed attributes, add these.
+- **A SQLite store keeps which attempt recorded each step.** The first worker or command that writes
+  to an older store adds the column `attempt` to `checkpoints`. Steps recorded before then have
+  none, so a story does not say where such a run was taken up after a stop.
+
 ### Pages and login
 
 - **A browser logs in at `/login` and out at `/logout`**, in place of `/signin` and `/signout`. A
@@ -130,6 +164,10 @@ otherwise.
   packages from a tree beside yours, name it in `package_siblings` under `[tool.effective.lint]`, such
   as `["../effective"]`. The docstring of `effective.sweeps.packages` lists what the gate accepts. It
   asks no server: run `uv audit` as well, for the vulnerabilities published since a lock was made.
+- **`python -m effective.gates` has a new gate, `story-words`.** The step and the reason given to
+  `story.step` must be string literals, since they go on spans that carry no content. Add
+  `"story-words"` to `[tool.effective.lint.gates]` with the folders of your workflows, such as
+  `["src"]`.
 - **The image `effective-code-agent:pin` installs pytest's dependencies by hash.** Rebuild it with
   `podman build -t effective-code-agent:pin -f infra/code-agent/Dockerfile infra/code-agent`.
 

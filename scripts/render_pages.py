@@ -1,7 +1,8 @@
 """Render the examples' served pages for the READMEs: start Bob's case in a temporary directory,
 work it to its approval, and save the pages a person reads at each point as self-contained HTML,
 with the run in the firm's phases as SVG. Then research the fictional Kestrel probe offline, and
-save one question's page and the comparison of two.
+save one question's page and the comparison of two. Last, take an order of supplies through
+`examples/operated_workflow.py`, and save its story.
 
     uv run python scripts/render_pages.py OUT
 
@@ -11,6 +12,7 @@ The pages carry their styles inline, so each file renders alone. The server draw
 """
 
 import os
+import runpy
 import sys
 import tempfile
 from pathlib import Path
@@ -38,6 +40,7 @@ from examples.deep_research.kestrel import FACTS, PROBES
 from examples.deep_research.settings import Research, asking
 
 ORIGIN = "http://127.0.0.1:8000"
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class Rendering(BaseModel):
@@ -108,6 +111,7 @@ def rendered(out: Path) -> Said:
         answered.raise_for_status()
         graph = graph_of(answered.json()["records"])
         researched(site)
+        ordered(site)
     if graph is None:
         return Refusal(t"the run graph's records hold no graph")
     laid = prepare(graph, direction="DOWN")
@@ -136,6 +140,19 @@ def researched(site: Path) -> None:
     question, compared = question_id(PROBES[0], FACTS), facts_id(FACTS)
     saved(researcher, f"/questions/{question}", site / "research-question.html")
     saved(researcher, f"/compare/{compared}", site / "research-compare.html")
+
+
+def ordered(site: Path) -> None:
+    """The story of one order of supplies, once its lead has allowed it."""
+    system = runpy.run_path(str(ROOT / "examples" / "operated_workflow.py"))
+    register, store = system["register"], "orders.db"
+    operating.start(store, register, "order", {"run_id": "o-1", "item": "filter", "count": 12})
+    operating.work(store, register, until_empty=True)
+    operating.decide(store, operating.approvals(store), "approve", by="lead")
+    operating.work(store, register, until_empty=True)
+    (run,) = operating.runs(store)
+    app = server(store, register, system["operators"](), origin=ORIGIN, system=system["SUPPLIES"])
+    saved(signed_in(app, "lead"), f"/view/run/story?task={run.task_id}", site / "order-story.html")
 
 
 if __name__ == "__main__":

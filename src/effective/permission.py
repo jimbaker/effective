@@ -863,6 +863,13 @@ def _approval_row(row: Literal["requested", "decided"], state: GateState) -> Key
             assert_never(unreachable)
 
 
+def records_a_decision(key: Key) -> bool:
+    """Whether `key` is the recorded step of a `decided` row, whatever scope or branch it is in. A
+    step of any other kind may hold a value of the same shape."""
+    _frames, identity = split_frames(key.stored())
+    return identity.startswith("ledger;approval-decided:")
+
+
 def announced(parked: Park, state: GateState, effect: Segment) -> WorkflowOp:
     """The park's requests as one ledger row, written before the run parks, so whoever answers
     reads the terms before deciding: the fused prompt, each policy's terms, the digest of the

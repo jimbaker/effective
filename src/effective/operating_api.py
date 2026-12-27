@@ -137,7 +137,16 @@ from effective.operating_pages import (
 from effective.refusals import CompositionRefused
 from effective.run_page import Asked, asked_of, run_page, run_screen
 from effective.runread import Location
-from effective.screens import Observation, Seen, shown
+from effective.screens import Observation, Screen, Seen, shown
+from effective.story_page import TOLD as TOLD_STORY
+from effective.story_page import (
+    StoryAsked,
+    story_asked,
+    story_page,
+    story_screen,
+    story_steps,
+)
+from effective.storyread import OUTCOMES, StoryRecord, StoryStepRecord, told
 from effective.telemetry import SpanSource, log_sink
 from effective.telemetry import event as log_event
 from effective.theme import EFFECTIVE, Theme, script
@@ -453,11 +462,40 @@ class Visit:
     named: Mapping[str, str]
     asked: Mapping[str, str]
     granting: Callable[[str], bool]
+    spans: SpanSource | None = None
+    """Where the deployment keeps its runs' spans, which `story` reads as `run story` does."""
 
     def may(self, verb: str, *others: str) -> bool:
         """Whether the server grants the person `verb`, and each of the `others`, so a page
         offers only what they may do; the server checks again when they do it."""
         return all(map(self.granting, (verb, *others)))
+
+    def story(
+        self,
+        register: Registration,
+        task: UUID,
+        *,
+        describe: Describe | None = None,
+        level: int = 3,
+        keys: bool = True,
+    ) -> Template | None:
+        """The steps of the run `task`, why each was done, and what came of it, as a list under
+        headings of `level`: for a system's own page, to a person who may read what came of them.
+        `None` for anyone else, and for a run whose story cannot be told. Without `keys`, it leaves
+        out the recorded steps, which the run's own page gives."""
+        if not self.may(TOLD_STORY) or not any(map(self.may, OUTCOMES)):
+            return None
+        found = told(
+            self.store, register, task, queue=self.queue, describe=describe, spans=self.spans
+        )
+        match found:
+            case [StoryRecord() as about, *steps] if steps:
+                listed = [one for one in steps if isinstance(one, StoryStepRecord)]
+                if not keys:
+                    listed = [one.model_copy(update={"keys": ()}) for one in listed]
+                return t"{story_steps(about, listed, level=level)}"
+            case _:
+                return None
 
     def to_run(self, task: str) -> str | None:
         """The address of the first of a run's pages (`effective.navigation.OF_A_RUN`) that the
@@ -1229,6 +1267,7 @@ def _own(one: Page, served: Served) -> Callable[[Request], Any]:
             named=dict(request.path_params),
             asked=dict(request.query_params),
             granting=partial(granted, served, who),
+            spans=served.spans,
         )
         try:
             told = await run_in_threadpool(one.show, visit)
@@ -1264,13 +1303,11 @@ def _reading(given: Mapping[str, list[str]]) -> Read:
     return read
 
 
-def _run_shown(
-    served: Served, who: SignedIn, asked: Asked, shell: Shell
-) -> tuple[int, dict[str, Any], str | None, Sequence[Record] | None]:
-    """The status, answer, and page of the run `asked` names, as `who` may read it, and what
-    `run show` answered, for a person granted it. When `run graph` answers with a graph, the page
-    draws it; when it refuses, the page is `None`, and the answer is the refusal, for `list_page`
-    to show."""
+def _screened[T](
+    served: Served, who: SignedIn, verb: str, screen: Screen[T]
+) -> tuple[int, T, Sequence[Record] | None]:
+    """What `screen` shows of what `who` may read, the status `verb` answered it with, and what
+    `run show` answered, for a person granted it."""
     status = 200
     read: Sequence[Record] | None = None
 
@@ -1278,18 +1315,52 @@ def _run_shown(
         nonlocal status, read
         given = _given(observation.options)
         answered, said = read_to(served, served.verbs[observation.verb], who, given)
-        if observation.verb == GRAPHED:
+        if observation.verb == verb:
             status = answered
         if observation.verb == "run show" and _has(served, who, "run show"):
             read = said["records"]
         return Seen(said["records"], said["refused"])
 
-    seen = shown(run_screen(asked, served.views), answers)
+    seen = shown(screen, answers)  # which sets the other two
+    return status, seen, read
+
+
+def _heads(
+    served: Served,
+    who: SignedIn,
+    verb: str,
+    task: str,
+    shell: Shell,
+    read: Sequence[Record] | None,
+) -> Heading:
+    """What stands over the page `verb` answers about the run `task`."""
+    (way, *_) = [one for one in OF_A_RUN if one.verb == verb]
+    return heading(shell.granted, served.verbs[verb], _run_named(way, task, served, who, read))
+
+
+type RunPage = tuple[int, dict[str, Any], str | None, Sequence[Record] | None]
+"""A page about one run: its status, its answer, the page, and what `run show` answered."""
+
+
+def _story_told(served: Served, who: SignedIn, asked: StoryAsked, shell: Shell) -> RunPage:
+    """The story of the run `asked` names, as `who` may read it. The page is `None` when
+    `run story` refuses, and the answer is the refusal, for `list_page` to show."""
+    status, seen, read = _screened(served, who, TOLD_STORY, story_screen(asked))
     if isinstance(seen, Seen):
         return status, _said(list(seen.records), seen.refused), None, read
-    (way, *_) = [one for one in OF_A_RUN if one.verb == GRAPHED]
-    about = _run_named(way, asked.task, served, who, read)
-    over = heading(shell.granted, served.verbs[GRAPHED], about)
+    over = _heads(served, who, TOLD_STORY, asked.task, shell, read)
+    return status, _said([], None), story_page(seen, shell, over), read
+
+
+def _run_shown(served: Served, who: SignedIn, asked: Asked, shell: Shell) -> RunPage:
+    """The status, answer, and page of the run `asked` names, as `who` may read it, and what
+    `run show` answered, for a person granted it. When `run graph` answers with a graph, the page
+    draws it; when it refuses, the page is `None`, and the answer is the refusal, for `list_page`
+    to show."""
+    status, seen, read = _screened(served, who, GRAPHED, run_screen(asked, served.views))
+    if isinstance(seen, Seen):
+        return status, _said(list(seen.records), seen.refused), None, read
+    over = _heads(served, who, GRAPHED, asked.task, shell, read)
     page = run_page(seen, served.layout, shell, over)
     return 409 if seen.refused else 200, _said([], None), page, read
 
@@ -1318,6 +1389,12 @@ def _paged(verb: Verb[Any], served: Served) -> Callable[[Request], Any]:
             )
             if drawn_page is not None:
                 return PageAnswer(drawn_page, status)
+        elif verb.name == TOLD_STORY and (story := story_asked(given)) is not None:
+            status, said, told, read = await run_in_threadpool(
+                _story_told, served, who, story, shell
+            )
+            if told is not None:
+                return PageAnswer(told, status)
         else:
             status, said = await _listed(served, verb, who, given)
             read = said["records"] if verb.name == "run show" else None

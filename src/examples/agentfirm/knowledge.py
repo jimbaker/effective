@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from effective import story
 from effective.api import Effect, claim_ledger, read_ledger, step
 from effective.domain import CallTool
 from effective.handlers.base import content_digest
@@ -19,6 +20,7 @@ from effective.keys import Index, Key, Name, compose_key
 from effective.ops import LedgerRow, Unretryable
 
 from .cases import Id
+from .words import listed
 
 ADOPTED = "knowledge-adopted"
 """The ledger kind of an adoption."""
@@ -79,6 +81,18 @@ def knowledge_key(books: str, pinned: Pinned) -> Key:
     return compose_key(t"knowledge:{Name(books)},height={Index(pinned.height):default=0}")
 
 
+def _loaded(knowledge: Knowledge, books: str, pinned: Pinned) -> story.Outcome:
+    if not knowledge.rules:
+        return story.Outcome(t"The firm had adopted no rule", standing="checked")
+    names = listed([rule.id for rule in knowledge.rules])
+    return story.Outcome(t"The rules in force: {names}", standing="checked")
+
+
+@story.step(
+    "Read the firm's rules",
+    reason="A run keeps to the rules it was admitted under, whatever is adopted after",
+    outcome=_loaded,
+)
 def load_knowledge(books: str, pinned: Pinned) -> Effect[Knowledge]:
     """The snapshot `pinned` names, as a recorded step, refused when its contents do not match."""
     call = CallTool(name="knowledge", args={"digest": pinned.digest}, result_schema=Knowledge)

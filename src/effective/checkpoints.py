@@ -19,12 +19,12 @@ Reads recorded state, imports no domain package, and holds no policy about what 
 
 import sqlite3
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from effective.engines.sqlite import read_json, read_only
+from effective.engines.sqlite import has_attempts, read_json, read_only
 from effective.handlers.base import TraceEntry
 from effective.keys import FramePosition, Key, unframed
 from effective.keys.frame import is_race_record_frame, split_frames
@@ -52,6 +52,9 @@ class Checkpoint:
 
     key: Key
     state: Any = None
+    attempt: int | None = field(default=None, compare=False)
+    """Which attempt of its run recorded it, from 1; `None` where the store does not say, as one
+    written before SQLite kept it does not. A checkpoint is the same one whichever recorded it."""
 
 
 def keys(checkpoints: Iterable[Checkpoint]) -> tuple[str, ...]:
@@ -244,14 +247,18 @@ def read_sqlite_conn(
     the await is the node a user is waiting on. Pass `exclude=()` for the raw sequence. It is a
     parameter because a projection assumed to be the other one mis-renders: a run parked on
     `review:r1` would project to two nodes and no await."""
+    attempt = t"attempt" if has_attempts(conn) else t"NULL"
     rows = conn.execute(
-        *bind(t"SELECT name, state FROM checkpoints WHERE task_id = {task_id} ORDER BY rowid")
+        *bind(
+            t"SELECT name, state, {attempt:q} FROM checkpoints "
+            t"WHERE task_id = {task_id} ORDER BY rowid"
+        )
     )
     return tuple(
         # `Key.parse` — the SQLite read boundary. The name is text in the column and becomes
         # an identity here, at the one named door, rather than by being assumed to be one.
-        Checkpoint(Key.parse(name), read_json(state) if state is not None else None)
-        for name, state in rows
+        Checkpoint(Key.parse(name), read_json(state) if state is not None else None, attempt)
+        for name, state, attempt in rows
         if not is_engine_internal(name, exclude)
     )
 

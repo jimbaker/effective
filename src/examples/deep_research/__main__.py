@@ -76,7 +76,8 @@ def researched(running: Running) -> Said:
     report = ended.report
     if running.format == "json":
         return RootModel[dict[str, Any]](report)
-    spent = summary(spans_of(deployed.root, str(ended.task)), asked.budget)
+    spans, charged = spans_of(deployed.root, str(ended.task)), report.get("charged", 0.0)
+    spent = summary(spans, asked.budget, charged)
     cells, stopped = answers(report["cells"]), STOPS[report["stopped"]]
     return Report(markdown(t"{cells}\n\n{stopped}\n\n{spent}"))
 

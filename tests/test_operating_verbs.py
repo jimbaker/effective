@@ -65,7 +65,13 @@ def test_each_verb_is_declared_once():
 def test_a_system_s_verbs_are_declared_only_with_its_registration():
     bare = {verb.name for verb in nouns.verbs()}
     mounted = {verb.name for verb in nouns.verbs(register_office)}
-    assert mounted - bare == {"run start", "workflow list", "workflow show", "worker start"}
+    assert mounted - bare == {
+        "run start",
+        "run story",
+        "workflow list",
+        "workflow show",
+        "worker start",
+    }
 
 
 def test_two_verbs_of_one_name_are_refused():

@@ -419,44 +419,17 @@ def _wanted(run: RunStatus) -> Run | None:
         return None
 
 
-@dataclass(frozen=True)
-class Round:
-    """One round of a search: what it searched the web for, how many of its searches found
-    nothing, the addresses of the pages it read, and how many it could not read. A round's ops run
-    side by side, so each is in the order of its text."""
-
-    searched: tuple[str, ...]
-    empty: int
-    read: tuple[str, ...]
-    unread: int
-
-
-def rounds(store: str, queue: str, task: UUID) -> list[Round]:
-    """The rounds the run `task` has recorded, in order."""
+def progress(store: str, queue: str, task: UUID) -> tuple[int, int]:
+    """The round the run `task` is on, from 1, and how many pages it has read."""
     with runread.opened(store, queue=queue) as reads:
         recorded = [(placed(one.key.display()), one.state) for one in reads.tape(task)]
-    ops: dict[int, list[tuple[str, Any]]] = {}
-    for at, state in recorded:
-        if at is not None and at[0] is not None:
-            ops.setdefault(at[0], []).append((at[1], state))
-    return [_round(ops[step]) for step in sorted(ops)]
-
-
-def _round(ops: Iterable[tuple[str, Any]]) -> Round:
-    queries, pages, unread = set[str](), set[str](), set[str]()
-    empty = 0
-    for op, state in ops:
-        match op, state:
-            case "search", {"hits": [{"query": str(query)}, *_]}:
-                queries.add(query)
-            case "search", _:
-                empty += 1
-            case "fetch", dict():
-                fetched = Fetched.model_validate(state)
-                (pages if readable(fetched) else unread).add(fetched.url)
-            case _:
-                continue
-    return Round(tuple(sorted(queries)), empty, tuple(sorted(pages)), len(unread - pages))
+    begun = [at[0] for at, _ in recorded if at is not None and at[0] is not None]
+    pages = (
+        Fetched.model_validate(state)
+        for at, state in recorded
+        if at is not None and at[1] == "fetch" and isinstance(state, dict)
+    )
+    return max(begun, default=0) + 1, len({page.url for page in pages if readable(page)})
 
 
 __all__ = [
@@ -464,7 +437,6 @@ __all__ = [
     "Asked",
     "Fact",
     "Question",
-    "Round",
     "Source",
     "Value",
     "answers",
@@ -473,8 +445,8 @@ __all__ = [
     "facts_id",
     "facts_named",
     "label",
+    "progress",
     "question_id",
-    "rounds",
     "shown",
     "slug",
 ]

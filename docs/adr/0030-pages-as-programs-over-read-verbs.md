@@ -39,7 +39,7 @@ the verb's.
 | choosing a node chooses its executions, and every view marks itself whole, partial, or empty | every view, since a node carries the keys it stands for | a view that leaves executions out: the page lists the chosen ones it does not draw |
 | a link to a group takes in what the run adds to it | a loop, and a phase, which keep their names | a merged group of like steps, which a later step can split; a link to one names its steps, up to `MOST_NAMED` |
 | groups do not overlap | the built-in views, and a system's own, which partition a run | a view that puts one execution in two groups |
-| an arrow says one step was recorded after another | every edge | what a step depended on, which the tape does not record |
+| an arrow says one step was recorded after another | the steps on the tape | the last arrow of a parked run, which leads to what it waits on; and what a step depended on, which the tape does not record |
 | the views of a run on one page agree | one observation, which reads one snapshot | two observations, between which a run can move on |
 
 ## Left for later

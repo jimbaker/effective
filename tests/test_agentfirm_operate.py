@@ -362,6 +362,31 @@ def test_an_invoice_s_page_tells_what_happened_in_order(deployed):
     assert places == sorted(places)
 
 
+@pytest.mark.parametrize(
+    ("more", "told"),
+    [
+        (("approval approve",), True),
+        (("run history",), True),
+        ((), False),
+    ],
+    ids=["who approves", "who reads the history", "neither"],
+)
+def test_an_invoice_s_page_tells_how_it_was_settled_to_who_may_read_it(deployed, more, told):
+    store = str(deployed / "firm.db")
+    resolve(store, "sla-cap")
+    needs = ("invoice list", "invoice show", "approval list", "run list", "run show")
+    reader = reading_as(store, (*needs, "run story", *more))
+    shown = read(reader, f"/invoices/{BOB}")
+    for came in (
+        "Claimed Proposed a credit of",
+        "The contract grants $12,000, 30% of the $40,000 it covers",
+        "Approved by controller",
+        "$18,000 is owed on INV-BOB-2026-09",
+    ):
+        assert (came in shown) is told
+    assert "/view/run/story?task=" in reader.get(f"/invoices/{BOB}").text
+
+
 def test_an_invoice_the_firm_does_not_hold_is_not_found(deployed):
     store = str(deployed / "firm.db")
     operating.store_init(store)

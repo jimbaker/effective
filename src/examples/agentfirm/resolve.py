@@ -19,6 +19,7 @@ from collections.abc import Callable
 from string.templatelib import Template
 from typing import assert_never
 
+from effective import story
 from effective.api import Effect
 from effective.channels import Field, Repair
 
@@ -29,6 +30,7 @@ from .knowledge import NO_RULES, Knowledge
 from .reconcile import reconcile
 from .settle import Decide, Decided, Result, Settlement, Undecided, request_of, settle_cash
 from .sla.contract import cents_of
+from .words import credit_memo, listed
 
 
 def proposal_brief(case: Case, broken: tuple[str, ...], knowledge: Knowledge) -> Template:
@@ -43,11 +45,27 @@ Evidence:
 {rationale}, and the ids of the documents you rely on {cites}"""
 
 
+def _proposed(answer: Proposal | Repair, case: Case, broken: tuple[str, ...]) -> story.Outcome:
+    match answer:
+        case Proposal(credit=credit, cites=cites):
+            said = t"Proposed {credit_memo(credit)}, citing {listed(cites)}"
+            return story.Outcome(said, standing="claimed")
+        case Repair(reason=reason):
+            return story.Outcome(t"No usable proposal: {reason}", standing="refused")
+        case unreachable:
+            assert_never(unreachable)
+
+
 def explainer(
     knowledge: Knowledge,
 ) -> Callable[[Case, tuple[str, ...]], Effect[Proposal | Repair]]:
     """The firm's model, asked to explain an exception with the firm's rules in hand."""
 
+    @story.step(
+        "Propose how to resolve the difference",
+        reason="The payment does not match its invoice, and the documents may say why",
+        outcome=_proposed,
+    )
     def explain(case: Case, broken: tuple[str, ...]) -> Effect[Proposal | Repair]:
         return asked("explain", proposal_brief(case, broken, knowledge), Proposal, Proposal)
 

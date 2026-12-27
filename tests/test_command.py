@@ -164,6 +164,18 @@ def test_records_reach_a_terminal_as_markdown_with_every_value(monkeypatch, foun
     assert not text.lstrip().startswith(("{", "["))
 
 
+@pytest.mark.parametrize(
+    ("tty", "format", "outlined"),
+    [(True, None, True), (False, "md", True), (False, None, False), (True, "jsonl", False)],
+    ids=["a terminal", "markdown to a pipe", "a pipe", "lines of JSON to a terminal"],
+)
+def test_records_with_an_outline_give_it_to_a_person_and_their_data_to_a_program(
+    monkeypatch, tty, format, outlined
+):
+    text = written(monkeypatch, Records(HOSTS, format, outline=t"**two hosts**"), tty=tty)
+    assert ("two hosts" in text, "a.example" in text) == (outlined, not outlined)
+
+
 def test_a_format_the_environment_names_that_no_command_writes_is_refused(monkeypatch, capsys):
     monkeypatch.setenv(FORMAT_VARIABLE, "yaml")
     assert run(lambda argv: Records(HOSTS), []) == 2

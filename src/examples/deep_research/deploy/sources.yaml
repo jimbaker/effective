@@ -1,0 +1,7 @@
+# Kestrel with two sources beside its web, over `kestrel.yaml`:
+#
+#   RESEARCH_CONFIG=deploy/kestrel.yaml:deploy/sources.yaml
+#
+# The mission registry is free and takes one question at a time. The telemetry archive charges for
+# each, out of the part of a question's budget set aside for it.
+sources: [registry, archive]

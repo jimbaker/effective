@@ -49,8 +49,15 @@ def _venv_bin(name: str) -> str | None:
 
 
 def _counted(ran: subprocess.CompletedProcess[str], violation: re.Pattern[str]) -> tuple[int, str]:
-    """A run's violations and its output. A tool that fails and names no violation could not check,
-    and counts as one, so that it never reads as clean."""
+    """A run's violations, and what it printed of them:
+
+    | the tool named | and exited | counts as    | with                                         |
+    |----------------|------------|--------------|----------------------------------------------|
+    | violations     | either way | that many    | its output                                   |
+    | none           | 0          | 0            | nothing                                      |
+    | none           | not 0      | 1: it could  | its errors, or its output where it wrote no  |
+    |                |            | not check    | errors                                       |
+    """
     n = len(violation.findall(ran.stdout))
     if n == 0 and ran.returncode != 0:
         return 1, (ran.stderr or ran.stdout).strip()

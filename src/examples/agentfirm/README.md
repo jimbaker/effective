@@ -121,6 +121,8 @@ invoice = Noun(
     "invoice", "list the firm's invoices, show one or its contract, and find those past due"
 )
 ...
+
+
 class Overdue(QueueOptions):
     """The invoices past due sought."""
 
@@ -264,8 +266,8 @@ ordered. From `uv run python examples/configured_firm.py`, which runs offline an
 ```text
 NO_CRITIC = cfg.over(DEPLOYMENT, cfg.given("critic", False), layer="no-critic")
 cfg.history(NO_CRITIC, 'critic') -> ('no-critic',)
-cfg.digest(DEPLOYMENT) -> d0ee233377a0c5cd
-cfg.digest(NO_CRITIC)  -> 24687672cd879165
+cfg.digest(DEPLOYMENT) -> fb749d33164f428d
+cfg.digest(NO_CRITIC)  -> 88e6eeaaed3d9513
 cfg.union(DEPLOYMENT, cfg.given("critic", False)) -> Conflict: critic is True in one part and False in another
 ```
 <!-- /output -->

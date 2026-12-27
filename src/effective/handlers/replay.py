@@ -60,6 +60,7 @@ from effective.ops import (
     refuse_a_park_in_a_race_branch,
     refuse_respawn_in_branch,
 )
+from effective.story import walked
 
 
 class ReplayMismatch(Exception):
@@ -151,6 +152,7 @@ class ReplayHandler:
                 )
             return result
 
+    @walked()
     def _drive(
         self,
         gen: Any,

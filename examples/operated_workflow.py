@@ -21,6 +21,7 @@ from effective import (
     call_tool,
     compose_key,
     engines,
+    story,
 )
 from effective import config as cfg
 from effective.api import claim_ledger
@@ -51,21 +52,63 @@ class Order(BaseModel):
     item: str
     count: PositiveInt
 
+    @property
+    def terms(self) -> dict[str, Any]:
+        """What is ordered, as the ledger, the policy, and the supplier are each told it."""
+        return {"item": self.item, "count": self.count}
+
 
 def ordering(wanted: Order) -> Effect[str]:
     """Order once for each order number: the first run to claim it says what is ordered, so a
     second run with other terms fails before anyone is asked to allow it."""
-    number, terms = Subject(wanted.run_id), {"item": wanted.item, "count": wanted.count}
-    request = LedgerRow(event_id=compose_key(t"requested:{number}"), kind="requested", **terms)
-    held = yield from claim_ledger(request)
-    if {name: held[name] for name in terms} != terms:
+    yield from claimed(wanted)
+    price = yield from priced(wanted)
+    yield from allowed(wanted, price)
+    return (yield from placed(wanted))
+
+
+@story.step(
+    "Take the order number",
+    reason="A number is good for one order, however often it is sent",
+    outcome=lambda _held, wanted: story.Outcome(
+        t"{wanted.run_id} is for {wanted.count} of {wanted.item}", standing="confirmed"
+    ),
+)
+def claimed(wanted: Order) -> Effect[None]:
+    event_id = compose_key(t"requested:{Subject(wanted.run_id)}")
+    held = yield from claim_ledger(LedgerRow(event_id=event_id, kind="requested", **wanted.terms))
+    if {name: held[name] for name in wanted.terms} != wanted.terms:
         raise ValueError(plain(t"order {wanted.run_id} is already for {held['item']}"))
-    price = yield from call_tool("quote", terms, int)
-    event_id = compose_key(t"supply:{number}")
-    yield from append_ledger(
-        LedgerRow(event_id=event_id, kind="order", price=price, proposed_by="supplies", **terms)
-    )
-    return (yield from call_tool("place", {"order": wanted.run_id, **terms}, str))
+
+
+@story.step(
+    "Ask the supplier's price",
+    reason="The price decides who may allow the order",
+    outcome=lambda price, wanted: story.Outcome(
+        t"${price} for {wanted.count} of {wanted.item}", standing="claimed"
+    ),
+)
+def priced(wanted: Order) -> Effect[int]:
+    return (yield from call_tool("quote", wanted.terms, int))
+
+
+@story.step("Get the order allowed", reason="A person answers for what is spent")
+def allowed(wanted: Order, price: int) -> Effect[None]:
+    """The policy `BUYING` holds this row until a person approves it."""
+    event_id = compose_key(t"supply:{Subject(wanted.run_id)}")
+    row = {"price": price, "proposed_by": "supplies", **wanted.terms}
+    yield from append_ledger(LedgerRow(event_id=event_id, kind="order", **row))
+
+
+@story.step(
+    "Place the order",
+    reason="What was allowed is what is bought",
+    outcome=lambda answer, _wanted: story.Outcome(
+        t"The supplier says: {answer}", standing="confirmed"
+    ),
+)
+def placed(wanted: Order) -> Effect[str]:
+    return (yield from call_tool("place", {"order": wanted.run_id, **wanted.terms}, str))
 
 
 BUYING = Governance(

@@ -66,6 +66,7 @@ from effective.ops import (
 )
 from effective.skills import Pin, activate_skill
 from effective.spawning import join_answer, spawn_child
+from effective.story import Loop, LoopKind, in_pass, looping
 
 
 def depth_frame(depth: int) -> Key:
@@ -681,6 +682,7 @@ def fixpoint[C](
     *,
     budget: int,
     converged: Callable[[C, C], bool] = operator.eq,
+    kind: LoopKind | None = None,
     run_id: str | None = None,
     grantor: Grantor | None = None,
 ) -> Effect[Settled[C]]:
@@ -690,7 +692,11 @@ def fixpoint[C](
     Each application is a ``descend`` level under ``d:{n}``, so the loop runs in constant stack
     and a grant extends it as it extends a descent. The ask for more levels is governed like a
     step: refused for its spend, it ends the loop ``"governed"``. A budget refusal inside a step
-    is caught whole or as a member of a group; any other refusal in the group is raised. Two
+    is caught whole or as a member of a group; any other refusal in the group is raised.
+
+    ``kind`` says why the loop takes another pass (``effective.story.LoopKind``). It describes the
+    loop to a reader: the run's story tells its issues by it, and the span of an op whose innermost
+    loop this is carries it, with the pass and the budget. Two
     ``fixpoint`` calls in one scope both start at ``d:0``, and the walk mints the second's repeated
     levels as occurrences, so its names depend on how far the first ran: give each its own
     ``scoped``.
@@ -700,15 +706,23 @@ def fixpoint[C](
     reads as convergence."""
     if run_id is not None and grantor is not None:
         raise ValueError("fixpoint: pass run_id OR grantor, not both")
-    ask = _GovernedGrant(run_id, grantor)
+    ask, loop = _GovernedGrant(run_id, grantor), Loop(kind, budget)
+    looping(loop)
 
     def settle(result: Settled[C]) -> Answered[Settled[C]]:
+        match result:
+            case Converged():
+                loop.ended = "converged"
+            case Unconverged(cause=cause):
+                loop.ended = cause
+            case unreachable:
+                assert_never(unreachable)
         return Answered(result)
 
     def judge(value: C, level: Level) -> Effect[Answered[Settled[C]] | Deeper[C]]:
         if level.final:
             return settle(Unconverged(value, "governed" if ask.refused else "levels"))
-        match (yield from within_budget(partial(step, value))):
+        match (yield from within_budget(partial(in_pass, loop, partial(step, value)))):
             case None:
                 return settle(Unconverged(value, "governed"))
             case (stepped,) if converged(value, stepped):

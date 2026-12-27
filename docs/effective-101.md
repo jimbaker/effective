@@ -581,6 +581,21 @@ descent.
 | `fixpoint(initial, step, budget=...)` | `step` applied to the value so far | `Converged` when `converged(value, step(value))`; `Unconverged` with its cause: `"levels"` when the budget and every grant run out, `"governed"` when a step or the ask for more levels is refused for its spend |
 | `mutual(start, roles, budget=...)` | the role a `Hand` names, under `d:{n};state:{role}` | when a role answers; a role handing off at its final level raises `DescendedPastBudget` |
 
+Give a `fixpoint` the `kind` that says why it takes another pass:
+
+| another pass runs because | `kind` | a loop that goes well takes | its run's story escalates it when |
+|---|---|---|---|
+| the last try failed | `"retry"` | one pass | three tries in a row fail, or its budget runs out |
+| the last pass changed something | `"reconcile"` | two passes or more, the last to confirm | its budget runs out |
+| the awaited event is still to come | `"watch"` | as many passes as the wait lasts | its budget runs out |
+| of anything else | leave it out | as many as the work takes | three tries in a row fail, or its budget runs out |
+
+The kind describes the loop; `budget`, `converged`, and any grants decide how it runs. The span of a
+call carries the kind of the innermost loop around it, where that loop declares one, with the pass and
+the budget the loop began with. A pass that makes no traced call leaves no span. Give each budget a name. For a call that can fail, three tries in all is a
+good first value: it is the default of the
+[AWS SDKs' `standard` mode](https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html).
+
 Two calls of either in one scope both start at `d:0`; where the second places the same op under
 the same frames as the first, the walk numbers it as a second occurrence (`#2`), so its names
 depend on how far the first ran. Give each its own

@@ -17,6 +17,7 @@ from effective.operating import OutsideView
 OPS = {
     ("tool", "search"): "search",
     ("tool", "fetch"): "fetch",
+    ("tool", "ask_source"): "ask",
     ("llm", "read"): "read",
     ("llm", "judge"): "judge",
     ("llm", "group"): "group",

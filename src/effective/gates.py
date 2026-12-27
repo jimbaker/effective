@@ -61,6 +61,7 @@ GATES: tuple[Gate, ...] = (
             "layers",
             "schemas",
             "channels",
+            "story-words",
             "deps",
             "ledger-reads",
             "sql-templates",

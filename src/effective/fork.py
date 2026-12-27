@@ -119,6 +119,7 @@ from effective.spawning import (
     spawn_child,
     stopped_at,
 )
+from effective.story import walked
 
 # --- the `at` index convention --------------------------------------------------------------
 #
@@ -328,6 +329,7 @@ class ForkPointDivergence(ReplayMismatch):
         return f"fork point {self.at}: {self.placed!r} != {self.recorded!r}"
 
 
+@walked()
 def fork_at[T](
     program: Callable[[], Effect[T]],
     trace: list[TraceEntry],
@@ -487,6 +489,7 @@ def _live_loop(
                             assert_never(unreachable)  # pragma: no cover - proven dead
 
 
+@walked()
 def live_drive(
     gen: Any,
     send: Any,
@@ -682,6 +685,7 @@ def trip_at(
             assert_never(unreachable)  # pragma: no cover - proven dead
 
 
+@walked()
 def measured_drive[T](
     program: Callable[[], Effect[T]],
     budget: MeasuredBudget,

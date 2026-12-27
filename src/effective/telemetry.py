@@ -39,6 +39,8 @@ from effective.cost import Billed, Usage, told
 from effective.domain import AskLLM, AsksModel, CallTool, DomainOp, Identity, Judge
 from effective.keys import Key
 from effective.layers import DomainLayer, current_placement, domain_layer, reuse_watch
+from effective.story import Loop, under
+from effective.story import turn as loop_turn
 
 type Conversion = Literal["r", "s", "a"]
 """The conversions PEP 750 admits after `!` in an interpolation — the alphabet `_convert` keys."""
@@ -283,6 +285,11 @@ class Span:
     # call a second worker made again apart from the first worker's, since each counts its
     # attempts from 0.
     execution: str = ""
+    story: tuple[tuple[str, str], ...] = ()
+    """The steps the op ran under, outermost first, each with its reason (`effective.story`)."""
+    loop: tuple[str, int, int] | None = None
+    """The innermost loop the op ran in, where it says its kind: the kind, which pass, from 1, and
+    the budget of passes the loop began with (`effective.story.LoopKind`)."""
     answerer: Identity | None = None
     """Who a model call was put to, as the code that produced the answer reports it (`cost.tell`):
     the caller asked, or for a kept answer the model that gave it; on an error span, who was
@@ -332,8 +339,19 @@ _REUSED = (
     "effective.reused.completion_tokens",
 )
 """The fields a measurement reads: whether an answer was reused, and what it took when asked."""
-_TYPED = frozenset((*_MEASURED, *_REUSED, "effective.iteration"))
+_TYPED = frozenset(
+    (
+        *_MEASURED,
+        *_REUSED,
+        "effective.iteration",
+        "effective.attempt",
+        "effective.loop.pass",
+        "effective.loop.budget",
+    )
+)
 """The attributes a span's writer gives as a number or a boolean."""
+_LISTS = frozenset(("effective.story", "effective.story.reasons"))
+"""The attributes a span's writer gives as a list of texts."""
 
 
 def measured_only(sink: Sink, *, key: bytes | None = None) -> Sink:
@@ -341,7 +359,8 @@ def measured_only(sink: Sink, *, key: bytes | None = None) -> Sink:
 
     A span keeps what a measurement reads and what the program, not the data, names: its kind,
     placed key, run, turn, execution, and attempt; its status, severity, duration, and parent;
-    the tool or agent it ran and the source line it ran at; the type of an error; and, where
+    the tool or agent it ran, the source line it ran at, and the steps it ran under; the type of an
+    error; and, where
     they are numbers or booleans, the usage `_MEASURED` names and the fields `_REUSED` names. Its
     messages, other fields, and error text are dropped, and its name is rebuilt
     (`_program_name`), since an event's name is its rendered message. An operation's name is
@@ -377,6 +396,8 @@ def measured_only(sink: Sink, *, key: bytes | None = None) -> Sink:
                 key=span.key,
                 attempt=span.attempt,
                 execution=span.execution,
+                story=span.story,
+                loop=span.loop,
             )
         )
 
@@ -495,6 +516,16 @@ def genai_attributes(span: Span) -> dict[str, Any]:
     if span.key is not None:
         # Flattened ONCE, here at the sink boundary, and never into a name, message or id.
         attrs["effective.key"] = span.key.stored()
+    if span.execution:
+        attrs["effective.execution"] = span.execution
+        attrs["effective.attempt"] = span.attempt
+    if span.story:
+        attrs["effective.story"] = [does for does, _reason in span.story]
+        attrs["effective.story.reasons"] = [reason for _does, reason in span.story]
+    if span.loop is not None:
+        kind, at, budget = span.loop
+        attrs["effective.loop.kind"] = kind
+        attrs["effective.loop.pass"], attrs["effective.loop.budget"] = at, budget
     if span.code is not None:
         attrs.update(span.code.attributes())
     attrs.update({name: _capped_field(value) for name, value in span.fields.items()})
@@ -550,15 +581,33 @@ def _any_value(value: Any) -> dict[str, Any]:
 
 def label_value(key: str, label: str) -> dict[str, Any]:
     """An attribute a store kept as text, as Cloud Trace's labels keep every one, as the OTLP value
-    the writer gave it: a number or a boolean, read from its JSON spelling, for an attribute the
-    writer types (the measured usage attributes and `effective.iteration`), and text for any
-    other, each encoded as `_any_value` encodes the writer's."""
-    if key in _TYPED:
+    the writer gave it, encoded as `_any_value` encodes the writer's.
+
+    | the attribute                       | its label, read as JSON | the value         |
+    |-------------------------------------|-------------------------|-------------------|
+    | one the writer types (`_TYPED`)     | a number or a boolean   | that              |
+    | a list of texts (`_LISTS`)          | a list                  | that              |
+    | one of these                        | anything else           | the label as text |
+    | any other                           | not read                | the label as text |"""
+    if key in _TYPED | _LISTS:
         with suppress(ValueError):
             match json.loads(label):
-                case bool() | int() | float() as typed:
+                case bool() | int() | float() as typed if key in _TYPED:
                     return _any_value(typed)
+                case list() as texts if key in _LISTS:
+                    return _any_value(texts)
     return _any_value(label)
+
+
+def lists_as_labels(attributes: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """A span's OTLP attributes for a store that keeps each as text: a list as its JSON, which
+    `label_value` reads back."""
+    return [
+        {**one, "value": _any_value(json.dumps(_from_any(one["value"]), ensure_ascii=False))}
+        if one["key"] in _LISTS
+        else one
+        for one in attributes
+    ]
 
 
 def _key_values(attrs: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -1128,6 +1177,49 @@ def span_measurements(
     return _fold_measurements(_scoped_rows(text, source, session_id))
 
 
+@dataclass(frozen=True)
+class SpanCall:
+    """One call a recorded step made, as its span tells it."""
+
+    key: str
+    """The step, as the tape stores its key."""
+    execution: str | None
+    """The claim that made it; `None` for a span written before spans named one."""
+    reused: bool
+    """Whether its answer came from a store of answers."""
+    story: tuple[tuple[str, str], ...]
+    """The steps of the workflow's story it ran under, outermost first, each with its reason."""
+
+
+def span_calls(text: str, *, session_id: str, source: str) -> tuple[SpanCall, ...]:
+    """The calls the run `session_id` made, in the order they began, from a span file's text."""
+    rows = [
+        row
+        for row in _span_rows(text, source)
+        if _session_of(row) == session_id
+        and isinstance(row.get("attributes", {}).get("effective.key"), str)
+    ]
+    return tuple(
+        _call_of(row["attributes"])
+        for row in sorted(rows, key=lambda row: row["startTimeUnixNano"])
+    )
+
+
+def _call_of(attributes: Mapping[str, Any]) -> SpanCall:
+    match attributes:
+        case {"effective.story": [*steps], "effective.story.reasons": [*reasons]}:
+            story = tuple(zip(map(str, steps), map(str, reasons), strict=False))
+        case _:
+            story = ()
+    execution = attributes.get("effective.execution")
+    return SpanCall(
+        key=attributes["effective.key"],
+        execution=None if execution is None else str(execution),
+        reused=attributes.get("effective.reused") is True,
+        story=story,
+    )
+
+
 def sidecar_spans(path: str | Path, *, session_id: str | None = None) -> list[dict[str, Any]]:
     """The span rows of one run in a sidecar, as the sink wrote them, for a projection to fold.
 
@@ -1486,7 +1578,13 @@ def traced(
         where = span.key.stored() if span.key is not None else f"{span.name}/{span.iteration}"
         attempt = spanned.get(where, 0)
         spanned[where] = attempt + 1
-        sink(replace(span, attempt=attempt, execution=executing))
+        around = tuple((step.does, step.reason) for step in under())
+        match loop_turn():
+            case (Loop(kind=str() as kind, budget=budget), at):
+                loop = (kind, at, budget)
+            case _:
+                loop = None
+        sink(replace(span, attempt=attempt, execution=executing, story=around, loop=loop))
 
     @domain_layer
     def run(op: DomainOp[Any]) -> Generator[DomainOp[Any], Any, Any]:

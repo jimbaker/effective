@@ -41,6 +41,7 @@ from typing import Any, assert_never
 
 from pydantic import BaseModel
 
+from effective import story
 from effective.api import Effect, claim_ledger, read_ledger, scoped
 from effective.keys import Index, Key, Name, Subject, compose_key
 from effective.ops import LedgerRow, Named
@@ -65,6 +66,7 @@ from ..saga import (
     Unlanded,
     saga,
 )
+from ..words import figure
 from .claim import Credit, StaleCredit, committed, credit_of
 from .contract import Cents, amount, cents_of
 
@@ -201,12 +203,29 @@ def plan_of(credit: Credit, day: str) -> list[Planned]:
     return [post, apply]
 
 
+def _recorded(answer: Credit | StaleCredit, credit: Credit) -> story.Outcome:
+    match answer:
+        case Credit():
+            said = t"{figure(credit.amount)} for {credit.customer} is on the firm's record"
+            return story.Outcome(said, standing="confirmed")
+        case StaleCredit():
+            said = t"Another credit was recorded first, so this one is worked out again"
+            return story.Outcome(said, standing="refused")
+        case unreachable:
+            assert_never(unreachable)
+
+
 def admitting(
     day: str, evidence: Mapping[str, str] | None = None
 ) -> Callable[[Credit], Effect[Credit | StaleCredit]]:
     """The commit that claims a credit's revision with `evidence` and the plan that posts it dated
     `day`, for whoever approves it."""
 
+    @story.step(
+        "Get the credit approved and on record",
+        reason="The firm gives up money only on the word of someone with the authority",
+        outcome=_recorded,
+    )
     def commit(credit: Credit) -> Effect[Credit | StaleCredit]:
         plan = {"plan": str(planned(plan_of(credit, day))), "dated": day}
         return committed(credit, {**(evidence or {}), **plan})
@@ -311,6 +330,28 @@ def holder(credit: Credit, token: str) -> Effect[InFlight | None]:
     return InFlight(generation=generation, executor=str(held["executor"]))
 
 
+def _landed(
+    answer: CreditPosted | Unposted | InFlight, credit: Credit, *, executor: str, token: str
+) -> story.Outcome:
+    match answer:
+        case CreditPosted(memo=memo):
+            said = (
+                t"{figure(credit.amount)} posted as entry {memo} and applied to {credit.invoice}"
+            )
+            return story.Outcome(said, standing="confirmed")
+        case Unposted(reason=reason):
+            return story.Outcome(t"The books refused it: {reason}", standing="refused")
+        case InFlight():
+            return story.Outcome(t"Another run is posting it, so this one posts nothing")
+        case unreachable:
+            assert_never(unreachable)
+
+
+@story.step(
+    "Post the credit to the books",
+    reason="The customer has the credit only once the books show it",
+    outcome=_landed,
+)
 def posted(
     credit: Credit, *, executor: str, token: str
 ) -> Effect[CreditPosted | Unposted | InFlight]:

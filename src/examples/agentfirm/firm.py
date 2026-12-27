@@ -31,6 +31,7 @@ from typing import assert_never
 
 from pydantic import BaseModel
 
+from effective import story
 from effective.api import Effect, gather, scoped
 from effective.combinators import Settled, fixpoint
 from effective.keys import Name, compose_key
@@ -56,6 +57,7 @@ from .settle import Settled as SettledCash
 from .settle import Settlement as Process
 from .sla.claim import Credit
 from .sla.contract import Cents
+from .words import listed, spoken
 
 
 class Last(StrEnum):
@@ -130,6 +132,12 @@ class TwoCases(ValueError):
         return f"the books hold two cases for invoice {self.invoice}"
 
 
+def _after(books: Books, before: Books) -> story.Outcome:
+    if not books.open:
+        return story.Outcome(t"Every case is closed", standing="confirmed")
+    return story.Outcome(t"Still open: {listed(sorted(books.open))}", standing="confirmed")
+
+
 def firm(
     books: str,
     cases: Sequence[Case],
@@ -148,6 +156,11 @@ def firm(
             raise TwoCases(case.invoice.id)
         named[case.invoice.id] = case
 
+    @story.step(
+        "Go over the open cases",
+        reason="A case that could not move may move now that the books have changed",
+        outcome=_after,
+    )
     def passed(before: Books) -> Effect[Books]:
         steps = [
             partial(advance, named[id], critic=critic, settlement=settlement, knowledge=knowledge)
@@ -165,10 +178,32 @@ def firm(
         return before == after.model_copy(update={"passes": before.passes}) and not movable
 
     first = Books(passes=0, open={id: None for id in named})
-    loop = partial(fixpoint, first, passed, budget=budget, converged=settled)
+    loop = partial(fixpoint, first, passed, budget=budget, converged=settled, kind="reconcile")
     return (yield from scoped(compose_key(t"firm:{Name(books)}"), loop))
 
 
+def _left(
+    left: Open | Closed,
+    case: Case,
+    *,
+    critic: bool,
+    settlement: Process,
+    knowledge: Knowledge,
+) -> story.Outcome:
+    match left:
+        case Closed():
+            return story.Outcome(t"{left.case} is closed", standing="confirmed")
+        case Open(last=why):
+            return story.Outcome(t"{left.case} stays open: {spoken(why)}", standing="refused")
+        case unreachable:
+            assert_never(unreachable)
+
+
+@story.step(
+    "Take one case as far as it will go",
+    reason="Each case moves on its own, so one that is stuck holds up no other",
+    outcome=_left,
+)
 def advance(
     case: Case, *, critic: bool, settlement: Process, knowledge: Knowledge = NO_RULES
 ) -> Effect[Open | Closed]:

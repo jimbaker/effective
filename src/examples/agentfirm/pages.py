@@ -4,7 +4,7 @@
 |--------------------|-------------------------------------------------------------------------|
 | `/`                | what needs a decision, what failed, what is owed, and each invoice      |
 | `/approvals`       | each request, why it is asked, the contract behind it, and the decision |
-| `/invoices/{id}`   | one invoice's figures, and what has happened to it                      |
+| `/invoices/{id}`   | one invoice's figures, what has happened to it, and how it was settled  |
 
 Each reads the run store through `accounts`. The operating pages show the same work by its runs,
 and an invoice's page links to them.
@@ -26,17 +26,15 @@ from .accounts import (
     Stage,
     Wanted,
     asked_again,
-    day,
-    dollars,
     invoice_of,
     reading,
     reviewing,
-    spoken,
     wanted,
 )
 from .cases import Case, Document
-from .deployment import described
+from .deployment import described, production
 from .sla.contract import cents_of
+from .words import day, dollars, figure, spoken
 
 APPROVALS, INVOICES = "/approvals", "/invoices"
 WAITING = "waiting"
@@ -76,7 +74,7 @@ def home(visit: Visit) -> Template:
             visit.to("view/run/list", state=RunState.FAILED),
             urgent=bool(failed),
         ),
-        Tile(_figure(sum(one.owed for one in still_open)), "still owed"),
+        Tile(figure(sum(one.owed for one in still_open)), "still owed"),
         Tile(str(len(still_open)), "open invoice" if len(still_open) == 1 else "open invoices"),
     ]
     return t"""{tiles(figures)}
@@ -144,11 +142,6 @@ def _amounts(one: Account) -> tuple[int, int, int, int]:
 
 def _amount(held: int) -> Template:
     return t'<td class="amount">{dollars(held)}</td>'
-
-
-def _figure(held: int) -> str:
-    """An amount as a tile shows it, whose width holds no cents that say nothing."""
-    return dollars(held).removesuffix(".00")
 
 
 HOME_CSS = ".amount { text-align: right; }"
@@ -316,11 +309,25 @@ def invoice(visit: Visit) -> Titled:
     counted += [one for one in extra if one[0]]
     runs = [_operated(visit, run) for run in account.runs]
     body = t"""<p>{account.invoice}: {account.standing}.</p>
-    {tiles([Tile(_figure(amount), counts) for amount, counts in counted])}
+    {tiles([Tile(figure(amount), counts) for amount, counts in counted])}
     <section><h2>What has happened</h2>{phase_path(_passed(account))}</section>
+    {_step_by_step(visit, account)}
     <section><h2>For an operator</h2><ul>{runs}</ul></section>
     {_every(visit)}"""
     return Titled(account.name, body)
+
+
+def _step_by_step(visit: Visit, account: Account) -> Template | str:
+    """The story of the first run that settled the invoice, for a person who may read what came of
+    it. Where several did, one for each payment, the others' stories are on their own pages."""
+    settled = (run for run in reversed(account.runs) if run.task_name == "resolve")
+    if (run := next(settled, None)) is None:
+        return ""
+    if (steps := visit.story(production, run.task_id, describe=described)) is None:
+        return ""
+    return t"""<section><h2>How it was settled</h2><details>
+    <summary>Each step, why it was done, and what came of it</summary>
+    {steps}</details></section>"""
 
 
 def _every(visit: Visit) -> Template | str:
@@ -360,9 +367,11 @@ INVOICE_CSS = """
 
 
 def _operated(visit: Visit, run: RunStatus) -> Template:
-    """A link to the run's page, which leads a person whose roles allow it to all it recorded."""
+    """A link to the run's story, or to the first of its pages that a person may open. Each leads
+    one whose roles allow it to all the run recorded."""
     what = {"resolve": "A settlement", "collect": "A collector"}.get(run.task_name, run.task_name)
-    at = visit.to_run(str(run.task_id))
+    task = str(run.task_id)
+    at = visit.to("view/run/story", task=task) if visit.may("run story") else visit.to_run(task)
     return t"<li><a href={at}>{what}, {run.state}</a></li>"
 
 

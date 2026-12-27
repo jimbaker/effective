@@ -1,4 +1,4 @@
-<svg class="ev-g" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 347 816" width="347" height="816" data-graph-id="01a2a9f6-d3c1-73ff-aab6-0a99655a3769">
+<svg class="ev-g" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 347 816" width="347" height="816" data-graph-id="01a2b428-ff8f-7702-8b38-ca76b10b043e">
 
       <style>.ev-g:root { color-scheme: light dark; }
 .ev-g {
@@ -71,25 +71,25 @@
       <title>open the case</title>
       <rect x="97.5" y="16" width="152" height="56" rx="6"></rect>
       <text x="111.5" y="42">open the case</text>
-      <text class="ev-g-detail" x="111.5" y="58">85µs</text>
+      <text class="ev-g-detail" x="111.5" y="58">34µs</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="apply cash">
       <title>apply cash</title>
       <rect x="97.5" y="120" width="152" height="56" rx="6"></rect>
       <text x="111.5" y="146">apply cash</text>
-      <text class="ev-g-detail" x="111.5" y="162">5.7ms</text>
+      <text class="ev-g-detail" x="111.5" y="162">3.8ms</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="start the collector">
       <title>start the collector</title>
       <rect x="79" y="224" width="189" height="56" rx="6"></rect>
       <text x="93" y="250">start the collector</text>
-      <text class="ev-g-detail" x="93" y="266">744µs</text>
+      <text class="ev-g-detail" x="93" y="266">266µs</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="propose and review a credit">
       <title>propose and review a credit</title>
       <rect x="48" y="328" width="251" height="56" rx="6"></rect>
       <text x="62" y="354">propose and review a credit</text>
-      <text class="ev-g-detail" x="62" y="370">$0.0100 · 173µs</text>
+      <text class="ev-g-detail" x="62" y="370">$0.0100 · 47µs</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="approve">
       <title>approve</title>
@@ -101,19 +101,19 @@
       <title>post</title>
       <rect x="97.5" y="536" width="152" height="56" rx="6"></rect>
       <text x="111.5" y="562">post</text>
-      <text class="ev-g-detail" x="111.5" y="578">6.6ms</text>
+      <text class="ev-g-detail" x="111.5" y="578">4.4ms</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="record what is owed">
       <title>record what is owed</title>
       <rect x="73" y="640" width="201" height="56" rx="6"></rect>
       <text x="87" y="666">record what is owed</text>
-      <text class="ev-g-detail" x="87" y="682">1.3ms</text>
+      <text class="ev-g-detail" x="87" y="682">970µs</text>
 
     </g><g class="ev-g-node ev-g-node--phase ev-g-node--committed" data-node-id="close the case, replace the collector">
       <title>close the case, replace the collector</title>
       <rect x="16" y="744" width="315" height="56" rx="6"></rect>
       <text x="30" y="770">close the case, replace the collector</text>
-      <text class="ev-g-detail" x="30" y="786">532µs</text>
+      <text class="ev-g-detail" x="30" y="786">349µs</text>
 
     </g></g>
     </svg>

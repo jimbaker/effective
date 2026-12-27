@@ -25,14 +25,18 @@ import hashlib
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime
 from functools import partial
+from math import inf
 from string.templatelib import Template
+from types import MappingProxyType
 from typing import Any, Literal, assert_never
 
 from pydantic import BaseModel, ConfigDict
 
+from effective import story
 from effective.api import Effect, ask_llm, call_tool, gather, judge
 from effective.channels import Field, render
 from effective.domain import NoulAnswer
@@ -48,11 +52,22 @@ from effective.interpreters.web import (
 )
 from effective.judgment import Noul
 from effective.keys import Key, Name, Subject, compose_key
+from effective.markdown import plain
 from effective.query import HOST, search_query
 from effective.search import Round, Step, everything, frontier
 from examples.deep_research.grouping import grouped
 from examples.deep_research.judging import Support, canonical, judge_claim, stated
 from examples.deep_research.sites import site
+from examples.deep_research.sources import (
+    WEB,
+    DataSource,
+    Records,
+    TooOften,
+    consulted,
+    dollars,
+    waited,
+)
+from examples.deep_research.words import fact, listed
 
 PAGES = 3
 """Pages read per lead, from the top of its search."""
@@ -105,16 +120,22 @@ class Worth(BaseModel):
 @dataclass(frozen=True)
 class Lead:
     """A web search, rendered by `search_query`, and the cell it is for. One query aimed at two
-    cells is two leads, read for two different cells; the search behind them is paid for once."""
+    cells is two leads, read for two different cells; the search behind them is paid for once. A
+    lead that names another `source` puts its query to that one."""
 
     cell: str
     query: str
+    source: str = WEB
+    after: datetime | None = field(default=None, compare=False)
+    """When its source can be asked again, once the source has said it was asked too often."""
 
     @property
     def key(self) -> Key:
         """`lead:{cell},{digest}`, the digest of the query, so two leads share a key only when they
         are one lead."""
-        digest = "sha256-" + hashlib.sha256(self.query.encode()).hexdigest()[:DIGEST]
+        named = b"" if self.source == WEB else self.source.encode() + b"\n"
+        asked = hashlib.sha256(named + self.query.encode())
+        digest = "sha256-" + asked.hexdigest()[:DIGEST]
         return compose_key(t"lead:{Name(self.cell)},{Subject(digest)}")
 
 
@@ -159,6 +180,8 @@ class Finding:
     proposed: tuple[Proposed, ...] = ()
     refused: bool = False
     """Whether a budget refused judging a claim this finding proposed."""
+    again: datetime | None = None
+    """When the lead's source can be asked, if it was asked too often to answer."""
 
 
 @dataclass(frozen=True)
@@ -181,11 +204,21 @@ class Evidence:
     refused: bool = False
     """Whether a budget refused scoring the leads the last step found, or judging a claim it
     read."""
+    sources: Mapping[str, DataSource] = field(default_factory=dict)
+    """The sources beside the web, by name."""
+    left: float = 0.0
+    """What is left of the dollars set aside for sources that charge."""
+    passed: tuple[Lead, ...] = ()
+    """The leads the last step dropped, their chance not worth their price."""
 
 
 type Stop = Literal["settled", "steps", "leads", "budget"]
 """Why a run stopped: every cell settled, the steps ran out, no lead was left to act on, or a
 budget refused a step."""
+
+
+NO_SOURCES: Mapping[str, DataSource] = MappingProxyType({})
+"""The sources of a run that asks only the web."""
 
 
 type Pick = Callable[[Sequence[Lead], Evidence], Sequence[int]]
@@ -200,6 +233,8 @@ def research(
     second_source: bool = True,
     until_settled: bool = True,
     reconcile: bool = False,
+    sources: Sequence[DataSource] = (),
+    aside: float = 0.0,
 ) -> Effect[dict[str, Any]]:
     """Research `question` until every cell is settled, `steps` or the leads run out, or a budget
     refuses a call. Refused while acting (a search, a fetch or a read), the report holds the
@@ -218,26 +253,63 @@ def research(
     |                       | that its quote states its value, for the main subject, |
     |                       | under the value in the judgment's canonical form; and  |
     |                       | a cell still contested at the end has its values       |
-    |                       | grouped (`one_spelling`), unless a budget stopped it   |"""
+    |                       | grouped (`one_spelling`), unless a budget stopped it   |
+    | `sources`             | what may be asked beside the web, each about any cell  |
+    | `aside`               | the dollars those that charge may be paid, together    |"""
     for cell in cells:
         compose_key(t"cell:{Name(cell)}")
-    seeds = [Lead(cell, search_query(t"{question} {asks}")) for cell, asks in cells.items()]
-    start = Evidence(question, cells, tried=frozenset(seeds), queued=len(seeds))
+    seeds = [seed(question, cells, cell) for cell in cells]
+    named = {source.name: source for source in sources}
+    start = Evidence(
+        question, cells, tried=frozenset(seeds), queued=len(seeds), sources=named, left=aside
+    )
     evidence = yield from frontier(
         seeds,
-        partial(act, question, cells, reconcile=reconcile),
+        partial(act, question, cells, reconcile=reconcile, sources=named),
         partial(into_evidence, second_source=second_source, until_settled=until_settled),
         initial=start,
         steps=steps,
-        pick=pick or worth_most,
+        pick=choosing(pick or worth_most),
         key=lambda lead: lead.key,
         children=lambda finding: finding.leads,
-        score=worth,
+        score=partial(worth, sources=named),
     )
     stop = stopped(evidence, steps, until_settled=until_settled)
     if reconcile and stop != "budget":
         evidence = yield from one_spelling(evidence)
         stop = stopped(evidence, steps, until_settled=until_settled)
+    return answered(evidence, stop)
+
+
+def seed(question: str, cells: Mapping[str, str], cell: str) -> Lead:
+    """The web search a cell starts from."""
+    return Lead(cell, search_query(t"{question} {cells[cell]}"))
+
+
+def _ended(result: dict[str, Any], evidence: Evidence, stop: Stop) -> story.Outcome:
+    cells = result["cells"]
+    found_first = sorted(cells.items(), key=lambda cell: cell[1] is None)
+    said = "; ".join(
+        plain(t"{fact(name)}: {found['value'] if found else 'not settled'}")
+        for name, found in found_first
+    )
+    return story.Outcome(t"{ENDS[stop]}. {said}", standing="checked")
+
+
+ENDS: Mapping[Stop, str] = {
+    "settled": "Every fact is settled",
+    "steps": "It had looked as often as it was allowed",
+    "leads": "It had nowhere left to look",
+    "budget": "A limit on what it may spend stopped it",
+}
+
+
+@story.step(
+    "Stop, and give the answer",
+    reason="What the sites agree on ends the search, not a model that says it is done",
+    outcome=_ended,
+)
+def answered(evidence: Evidence, stop: Stop) -> dict[str, Any]:
     return {
         "cells": report(evidence),
         "claims": [_shown(p) for p in evidence.proposed],
@@ -269,10 +341,16 @@ def one_spelling(evidence: Evidence) -> Effect[Evidence]:
 
 
 def stopped(evidence: Evidence, steps: int, *, until_settled: bool = True) -> Stop:
-    """Why the search that left `evidence` stopped. A search stops when its merge says every cell
-    is settled, when its queue is empty, when its steps run out, or when a budget refuses a step;
-    a refusal while the step's leads are acted on hands back the evidence before the step, with
-    leads queued and steps left, so it is the case the counts leave."""
+    """Why the search that left `evidence` stopped, by the first of these that holds.
+
+    | what the evidence shows                                     | why it stopped |
+    |-------------------------------------------------------------|----------------|
+    | a limit refused a score, a judgment, or a grouping          | `budget`       |
+    | every cell is settled, and the search was to stop there     | `settled`      |
+    | no lead is left                                             | `leads`        |
+    | it took every step it was allowed                           | `steps`        |
+    | leads and steps are left: a limit refused a step while its  | `budget`       |
+    | leads were acted on, which gives back the evidence before   |                |"""
     if evidence.refused:
         return "budget"
     if until_settled and settled_cells(evidence) == set(evidence.cells):
@@ -289,22 +367,129 @@ def _shown(proposed: Proposed) -> dict[str, Any]:
     return {**asdict(proposed), "support": support}
 
 
+def _stated(claims: Sequence[Cited]) -> str:
+    """What pages say of each fact: the values, and the sites that state each."""
+    said = dict[str, dict[str, dict[str, None]]]()
+    for claim in claims:
+        said.setdefault(claim.cell, {}).setdefault(claim.value, {})[claim.site] = None
+    return "; ".join(plain(t"{fact(cell)}: {_valued(values)}") for cell, values in said.items())
+
+
+def _valued(values: Mapping[str, Iterable[str]]) -> str:
+    """Each value with the sites that state it: `2029 (blog.example) or 2031 (news.example)`."""
+    return " or ".join(plain(t"{value} ({_named_or_counted(by)})") for value, by in values.items())
+
+
+def _named_or_counted(sites: Iterable[str]) -> str:
+    """Sites in a sentence: by name while they are few, and then how many."""
+    named = list(sites)
+    return listed(named) if len(named) <= SITES else plain(t"{len(named)} sites")
+
+
+def _looked(
+    finding: Finding,
+    question: str,
+    cells: Any,
+    lead: Lead,
+    *,
+    sources: Mapping[str, DataSource],
+    **_: Any,
+) -> story.Outcome:
+    if finding.again is not None:
+        source = sources[lead.source]
+        return story.Outcome(t"{source.called} was asked too often, so “{lead.query}” waits")
+    if lead.source == WEB:
+        asked, nothing, found = plain(t"“{lead.query}”"), "found no page that answers", "found"
+    else:
+        asked = plain(t"{sources[lead.source].called}, asked for “{lead.query}”")
+        nothing, found = "states no answer", "states"
+    if not finding.claims:
+        return story.Outcome(t"{asked} {nothing}")
+    return story.Outcome(t"{asked} {found} {_stated(finding.claims)}", standing="claimed")
+
+
+def _asking(source: DataSource, lead: Lead) -> str:
+    return plain(t"asking {source.called} for “{lead.query}”")
+
+
+def _to_open(urls: Sequence[str], searched: Searched) -> story.Outcome:
+    if not urls:
+        return story.Outcome(t"It found nothing")
+    found = len({hit.url for hit in searched.hits})
+    of = plain(t"the first {len(urls)} of {found}") if len(urls) < found else "all"
+    return story.Outcome(t"{listed(dict.fromkeys(map(site, urls)))}, {of} that it found")
+
+
+@story.step(
+    "Choose which pages to open",
+    reason="A search puts its likeliest pages first, and a model is paid to read each one opened",
+    outcome=_to_open,
+)
+def first_found(searched: Searched) -> list[str]:
+    return list(dict.fromkeys(hit.url for hit in searched.hits))[:PAGES]
+
+
+def _opened(fetched: Fetched, url: str) -> story.Outcome:
+    if readable(fetched):
+        return story.Outcome(t"{url}")
+    return story.Outcome(t"{url} could not be read", standing="refused")
+
+
+@story.step(
+    "Open a page",
+    reason="A fact is quoted from its page, not from a search's summary of it",
+    outcome=_opened,
+)
+def fetched_page(url: str) -> Effect[Fetched]:
+    return call_tool(FETCH_TOOL, {"url": url, "main": True}, Fetched)
+
+
+@story.step(
+    "Search, and read what it finds",
+    reason="Only a page's own words can state a fact",
+    outcome=_looked,
+)
 def act(
-    question: str, cells: Mapping[str, str], lead: Lead, *, reconcile: bool = False
+    question: str,
+    cells: Mapping[str, str],
+    lead: Lead,
+    *,
+    reconcile: bool = False,
+    sources: Mapping[str, DataSource] = NO_SOURCES,
 ) -> Effect[Finding]:
-    searched = yield from call_tool(SEARCH_TOOL, {"queries": [lead.query]}, Searched)
-    urls = list(dict.fromkeys(hit.url for hit in searched.hits))[:PAGES]
-    fetching = [
-        partial(call_tool, FETCH_TOOL, {"url": url, "main": True}, Fetched) for url in urls
-    ]
-    pages = [page for page in (yield from gather(fetching)) if readable(page)]
+    if lead.source == WEB:
+        fetching = yield from found_on_the_web(lead.query)
+    else:
+        source = sources[lead.source]
+        if lead.after is not None:
+            yield from waited(source, lead.after)
+        reply = yield from consulted(source, lead.query)
+        match reply.outcome:
+            case TooOften(again=again):
+                return Finding((), (), again=again)
+            case Records(pages=held):
+                fetching = held
+            case unreachable:
+                assert_never(unreachable)
+    pages = [page for page in fetching if readable(page)]
     reads = yield from gather(
         [partial(read, question, cells, lead, page, reconcile=reconcile) for page in pages]
     )
     claims = tuple(claim for found in reads for claim in found.claims)
-    leads = tuple(dict.fromkeys(lead for found in reads for lead in found.leads))
+    # A cell's first search is where asking each other source about it is proposed, once.
+    elsewhere = sources if lead == seed(question, cells, lead.cell) else ()
+    suggested = (new for found in reads for new in found.leads)
+    leads = tuple(
+        dict.fromkeys((*suggested, *(Lead(lead.cell, lead.query, name) for name in elsewhere)))
+    )
     proposed = tuple(dict.fromkeys(p for found in reads for p in found.proposed))
     return Finding(claims, leads, proposed, refused=any(found.refused for found in reads))
+
+
+def found_on_the_web(query: str) -> Effect[list[Fetched]]:
+    searched = yield from call_tool(SEARCH_TOOL, {"queries": [query]}, Searched)
+    urls = first_found(searched)
+    return (yield from gather([partial(fetched_page, url) for url in urls]))
 
 
 def readable(fetched: Fetched) -> bool:
@@ -317,6 +502,24 @@ def readable(fetched: Fetched) -> bool:
             assert_never(unreachable)
 
 
+def _read(
+    finding: Finding, question: str, cells: Any, lead: Any, fetched: Fetched, **_: Any
+) -> story.Outcome:
+    queries = listed(dict.fromkeys(plain(t"“{found.query}”") for found in finding.leads))
+    leads_to = plain(t". It suggests a search for {queries}") if queries else ""
+    if finding.claims:
+        return story.Outcome(t"{_stated(finding.claims)}{leads_to}", standing="claimed")
+    if finding.proposed:
+        said = plain(t"What it said of {fetched.url} did not hold")
+        return story.Outcome(t"{said}{leads_to}", standing="refused")
+    return story.Outcome(t"Nothing on {fetched.url} answers{leads_to}")
+
+
+@story.step(
+    "Have a model read the page",
+    reason="It says what the page states, and quotes the words that state it",
+    outcome=_read,
+)
 def read(
     question: str,
     cells: Mapping[str, str],
@@ -379,6 +582,26 @@ def _judged(
     return tuple(after), any(s is None for s in judged)
 
 
+def _supported(
+    support: Support | None, question: str, cells: Any, claim: Mapping[str, Any]
+) -> story.Outcome:
+    said = plain(t"{fact(claim['cell'])}: {claim['value']}")
+    match support:
+        case None:
+            return story.Outcome(t"{said}. Not judged, as a limit was reached", standing="refused")
+        case Support(reason=why) if stated(support):
+            return story.Outcome(t"{said}. The words say so: {why}", standing="checked")
+        case Support(reason=why):
+            return story.Outcome(t"{said}. The words do not say so: {why}", standing="refused")
+        case unreachable:
+            assert_never(unreachable)
+
+
+@story.step(
+    "Have a second model judge the quote",
+    reason="Words can hold a value and not answer the question",
+    outcome=_supported,
+)
 def _judgment(
     question: str, cells: Mapping[str, str], claim: Mapping[str, Any]
 ) -> Effect[Support | None]:
@@ -432,8 +655,33 @@ Suggest web searches that could state a cell this page leaves open, or contradic
 {leads}"""
 
 
-def worth(lead: Lead) -> Effect[float]:
+def _likely(settles: float, lead: Lead, sources: Mapping[str, DataSource]) -> story.Outcome:
+    asked = plain(t"“{lead.query}”")
+    if lead.source != WEB:
+        asked = _asking(sources[lead.source], lead)
+    return story.Outcome(
+        t"{settles:.0%} likely to settle {fact(lead.cell)}: {asked}", standing="claimed"
+    )
+
+
+@story.step(
+    "Judge what a search would be worth",
+    reason="A page suggests more searches than there is money for",
+    outcome=_likely,
+)
+def worth(lead: Lead, sources: Mapping[str, DataSource] = NO_SOURCES) -> Effect[float]:
     query, cell = lead.query, lead.cell
+    if lead.source != WEB:
+        source = sources[lead.source]
+        called, holds = source.called, source.holds
+        settles = Noul(true="its answer states the value", false="it does not")
+        judged = yield from judge(
+            "worth",
+            t"""Research needs the value of {cell}, and proposes asking {called} for {query}.
+It holds {holds}. Will its answer state the value of the cell? {settles}""",
+            Worth,
+        )
+        return judged.settles.p
     settles = Noul(true="its top results state the value", false="they do not")
     judged = yield from judge(
         "worth",
@@ -452,14 +700,153 @@ PICKS: dict[str, Pick] = {}
 """Each way a step picks its leads, by the name a run's settings give it."""
 
 
+def gain(lead: Lead, evidence: Evidence) -> float:
+    """What a lead is worth, less the share of the money left for sources that asking it costs."""
+    worth = evidence.worth.get(lead, UNSCORED)
+    price = _price(lead, evidence)
+    if not price:
+        return worth
+    return worth - (price / evidence.left if evidence.left > 0 else inf)
+
+
+def _price(lead: Lead, evidence: Evidence) -> float:
+    return 0.0 if lead.source == WEB else evidence.sources[lead.source].price
+
+
 def worth_most(queue: Sequence[Lead], evidence: Evidence) -> Sequence[int]:
-    ranked = sorted(range(len(queue)), key=lambda i: -evidence.worth.get(queue[i], UNSCORED))
+    ranked = sorted(range(len(queue)), key=lambda i: -gain(queue[i], evidence))
     return ranked[:PICKED]
+
+
+def askable(queue: Sequence[Lead], evidence: Evidence) -> list[int]:
+    """The positions a round may pick from. It goes through the leads that are ready, the best
+    first, by these rows. It goes through the resting ones, whose source said "too often", only
+    when it may pick none of those.
+
+    | the lead                                                  | the round may pick it |
+    |-----------------------------------------------------------|-----------------------|
+    | searches the web                                          | yes                   |
+    | asks a source that takes one at a time and has one, or    | no                    |
+    | costs more than is left                                   |                       |
+    | asks any other source                                     | yes: its price is     |
+    |                                                           | taken from what is    |
+    |                                                           | left, and its source  |
+    |                                                           | has one               |"""
+
+    def affordable(positions: Iterable[int]) -> list[int]:
+        found = list[int]()
+        left, taken = evidence.left, set[str]()
+        for i in sorted(positions, key=lambda i: -gain(queue[i], evidence)):
+            if queue[i].source != WEB:
+                source = evidence.sources[queue[i].source]
+                if source.name in taken or source.price > left:
+                    continue
+                if source.one_at_a_time:
+                    taken.add(source.name)
+                left -= source.price
+            found.append(i)
+        return sorted(found)
+
+    ready = [i for i, lead in enumerate(queue) if lead.after is None]
+    resting = [i for i, lead in enumerate(queue) if lead.after is not None]
+    return affordable(ready) or affordable(resting)
 
 
 PICKS |= {"worth": worth_most, "in order": in_order, "everything": everything}
 
 
+def _standing(evidence: Evidence, cell: str) -> str:
+    """Where a fact stands, in words."""
+    quoted = _sites(evidence, cell)
+    if (value := _settled(quoted)) is not None:
+        return plain(t"settled at {value}, by {_named_or_counted(sorted(quoted[value]))}")
+    match sorted((value, sorted(sites)) for value, sites in quoted.items()):
+        case []:
+            return "no page has stated it"
+        case [(value, sites)]:
+            return plain(t"only {listed(sites)} says {value}")
+        case values:
+            return plain(t"sites disagree, {_valued(dict(values))}")
+
+
+def _standings(evidence: Evidence, cells: Iterable[str]) -> str:
+    return "; ".join(plain(t"{fact(cell)}: {_standing(evidence, cell)}") for cell in cells)
+
+
+def _chosen(picked: Sequence[int], queue: Sequence[Lead], evidence: Evidence) -> story.Outcome:
+    made: dict[str, list[Lead]] = defaultdict(list)
+    for lead in (queue[i] for i in picked):
+        made[lead.cell].append(lead)
+    waits = len(queue) - len(picked)
+    later = plain(t". {waits} more left for later") if waits else ""
+    if not evidence.steps:
+        return story.Outcome(t"{listed(map(fact, made))}, as nothing is read yet{later}")
+    each = "; ".join(
+        plain(t"{fact(cell)}, as {_standing(evidence, cell)}: {_to_ask(leads, evidence)}")
+        for cell, leads in made.items()
+    )
+    return story.Outcome(t"{each}{later}")
+
+
+def _to_ask(leads: Sequence[Lead], evidence: Evidence) -> str:
+    """The searches of the web a round makes for a fact, and what it asks other sources."""
+    searches = [_priced(lead, evidence) for lead in leads if lead.source == WEB]
+    asks = [
+        plain(t"ask {evidence.sources[lead.source].called} for {_priced(lead, evidence)}")
+        for lead in leads
+        if lead.source != WEB
+    ]
+    return listed([*([plain(t"search for {listed(searches)}")] if searches else []), *asks])
+
+
+def _priced(lead: Lead, evidence: Evidence) -> str:
+    """A search, and what it was judged to be worth when a model judged it: one the evidence calls
+    for is worth what the rules say (`REFUTING`, `SECOND_SOURCE`)."""
+    judged = evidence.worth.get(lead)
+    if (price := _price(lead, evidence)) and judged is not None:
+        of = plain(t"{dollars(price)} of the {dollars(evidence.left)} left for records")
+        return plain(t"“{lead.query}” ({of}, judged {judged:.0%} likely to settle it)")
+    if lead.after is not None:
+        return plain(t"“{lead.query}” once it can be asked again, as nothing else is left")
+    if judged is None or judged in (REFUTING, SECOND_SOURCE):
+        return plain(t"“{lead.query}”")
+    return plain(t"“{lead.query}” (judged {judged:.0%} likely to settle it)")
+
+
+def choosing(pick: Pick) -> Pick:
+    """`pick`, over the leads a round may ask, told as the step that begins the round."""
+
+    def picked(queue: Sequence[Lead], evidence: Evidence) -> Sequence[int]:
+        open_to = askable(queue, evidence)
+        return [open_to[i] for i in pick([queue[i] for i in open_to], evidence)]
+
+    return story.step(
+        "Choose where to look",
+        reason="Each search costs money, and may settle nothing",
+        outcome=_chosen,
+    )(picked)
+
+
+def _weighed(after: Step[Lead, Evidence], step: Any, **_: Any) -> story.Outcome:
+    evidence = after.value
+    stands = _standings(evidence, evidence.cells)
+    passed = "".join(plain(t". {_not_worth(lead, evidence)}") for lead in evidence.passed)
+    return story.Outcome(t"{stands}{passed}", standing="checked")
+
+
+def _not_worth(lead: Lead, evidence: Evidence) -> str:
+    source, worth = evidence.sources[lead.source], evidence.worth.get(lead, UNSCORED)
+    return plain(
+        t"Not worth {dollars(source.price)} of the {dollars(evidence.left)} left: "
+        t"{_asking(source, lead)}, judged {worth:.0%} likely to settle {fact(lead.cell)}"
+    )
+
+
+@story.step(
+    "Weigh what the pages say",
+    reason="A fact is settled when two sites or more give one value, and fewer give any other",
+    outcome=_weighed,
+)
 def into_evidence(
     step: Round[Lead, Finding, Evidence], *, second_source: bool = True, until_settled: bool = True
 ) -> Step[Lead, Evidence]:
@@ -468,7 +855,9 @@ def into_evidence(
     new = (p for _, finding in step.expanded for p in finding.proposed)
     proposed = tuple(dict.fromkeys((*before.proposed, *new)))
     worth = {**before.worth, **dict(step.scored)}
-    evidence = replace(before, cited=cited, worth=worth, proposed=proposed)
+    answered = [lead for lead, finding in step.expanded if finding.again is None]
+    left = before.left - sum(_price(lead, before) for lead in answered)
+    evidence = replace(before, cited=cited, worth=worth, proposed=proposed, left=left)
     question, asks = before.question, before.cells
     refuting = [
         Lead(cell, search_query(t"{question} {asks[cell]} {values:either}"))
@@ -481,14 +870,30 @@ def into_evidence(
     ]
     worth |= dict.fromkeys(refuting, REFUTING)
     worth |= dict.fromkeys(second_sources, SECOND_SOURCE)
-    candidates = [*step.rest, *(lead for lead, _ in step.scored), *refuting, *second_sources]
+    # A source rests for every lead that asks it, those found this round among them.
+    resting = {
+        **{lead.source: lead.after for lead in step.rest if lead.after is not None},
+        **{x.source: finding.again for x, finding in step.expanded if x.source != WEB},
+    }
+
+    def rested(leads: Iterable[Lead]) -> list[Lead]:
+        return [replace(lead, after=resting.get(lead.source)) for lead in leads]
+
+    put_back = [lead for lead, finding in step.expanded if finding.again is not None]
+    kept = rested((*step.rest, *put_back))
+    found_now = rested(lead for lead, _ in step.scored)
+    candidates = [*kept, *found_now, *refuting, *second_sources]
     settled = settled_cells(evidence) if until_settled else set()
     queue: list[Lead] = []
+    passed: list[Lead] = []
     tried = set(before.tried)
+    judged = replace(evidence, worth=worth)
     for lead in candidates:
-        if lead.cell in settled or (lead in tried and lead not in step.rest):
+        if lead.cell in settled or (lead in tried and lead not in kept):
             continue
-        if lead not in queue:
+        if _price(lead, evidence) and gain(lead, judged) <= 0:
+            passed.append(lead)
+        elif lead not in queue:
             queue.append(lead)
         tried.add(lead)
     found = any(finding.leads for _, finding in step.expanded)
@@ -499,6 +904,7 @@ def into_evidence(
         tried=frozenset(tried),
         steps=before.steps + 1,
         queued=len(queue),
+        passed=tuple(passed),
         refused=unjudged or (found and not step.scored),
     )
     return Step(queue, evidence, done=unjudged or (until_settled and settled == set(before.cells)))

@@ -4,7 +4,7 @@
 |-------------------|----------------------------------------------------------------------------|
 | `/`               | what is being researched, what needs attention, and each question answered |
 | `/ask`            | a form for a question, and then what it would research and may spend       |
-| `/questions/{id}` | one question's answers, the pages that state them, and what was read       |
+| `/questions/{id}` | one question's answers, the pages that state them, and how it was found    |
 | `/compare/{id}`   | every subject asked for the same facts, a subject a row                    |
 
 Each reads the run store through `answers`. A question is started, and stopped, by the verbs the
@@ -18,7 +18,7 @@ from string.templatelib import Template
 
 from effective.markdown import plain
 from effective.operating_api import NotFound, Page, Titled, Visit
-from effective.page_parts import Passed, Tile, phase_path, read_again, tiles
+from effective.page_parts import Tile, read_again, tiles
 from effective.runs import RunState, RunStatus
 from examples.deep_research import kestrel
 from examples.deep_research.answers import (
@@ -27,27 +27,27 @@ from examples.deep_research.answers import (
     Comparison,
     Fact,
     Question,
-    Round,
     Source,
     Value,
     answers,
     comparison,
     facts_id,
     label,
+    progress,
     question_id,
-    rounds,
     said,
     series,
     shown,
     slug,
 )
-from examples.deep_research.deployment import Deployment, deployment
+from examples.deep_research.deployment import Deployment, deployment, production
 from examples.deep_research.settings import BUDGET, CELL, Research
+from examples.deep_research.sources import set_aside
 
 ASK, QUESTIONS, COMPARE = "/ask", "/questions", "/compare"
 READS = ("question list", "question show", "run list", "run show")
-"""The verbs a person's roles must grant to read the answers. A search's rounds are shown to one
-granted `run history` too."""
+"""The verbs a person's roles must grant to read the answers. How a search went is told to one who
+may read its story too (`Visit.story`)."""
 COMPARES = (*READS, "question compare")
 """The verbs the comparison needs: it lays out every answer to the same facts."""
 ASKS = (*READS, "question request", "run start")
@@ -242,13 +242,14 @@ def ask(visit: Visit) -> Template:
     except Unclear as refused:
         questions, unclear = [], refused
     above = _review(visit, deployed, questions) if questions else t""
-    return t"""{_fiction(visit) if deployed.world == "kestrel" else ""}{above}
+    return t"""{_fiction(visit, deployed) if deployed.world == "kestrel" else ""}{above}
     {_form(visit, "Change it" if questions else "Your question", unclear)}"""
 
 
-def _fiction(visit: Visit) -> Template:
+def _fiction(visit: Visit, deployed: Deployment) -> Template:
     """That a demonstration answers from a small fictional web, and a question it can answer."""
-    typed = {"subjects": "\n".join(kestrel.PROBES), "facts": _typed(kestrel.FACTS)}
+    facts = kestrel.FACTS | (kestrel.ORBIT if deployed.sources else {})
+    typed = {"subjects": "\n".join(kestrel.PROBES), "facts": _typed(facts)}
     return t"""<p class="note">This is a demonstration. It searches a small made-up web about two
     space probes, at made-up prices. <a href={visit.to(ASK, **typed)}>Fill in an
     example</a>.</p>"""
@@ -316,10 +317,25 @@ def _review(visit: Visit, deployed: Deployment, questions: Sequence[Research]) -
     return t"""<article class="card review"><h2>Ready to start</h2>
     <p>Research <b>{series([one.question for one in questions])}</b> for:</p><ul>{wanted}</ul>
     <p>It is allowed <b>{most}</b>{each}. Once that is spent it asks for nothing more, though
-    answers already on their way can add a little. It stops sooner if two sites agree on every
-    fact. Nothing has been spent yet.</p>
+    answers already on their way can add a little.{_for_records(deployed, first.budget)}
+    It stops sooner if, on every fact, two sites agree and fewer say anything else. Nothing has
+    been spent yet.</p>
     <form method="post" action={visit.to("view/run/start")}>{records}
     <input type="hidden" name="back" value={back}><button>Start</button></form></article>"""
+
+
+def _for_records(deployed: Deployment, budget: float) -> Template:
+    """How much of a question's limit may buy records, when a source of its deployment charges."""
+    if not (aside := set_aside(budget, deployed.beside_the_web)):
+        return t""
+    prices = series(
+        [
+            plain(t"{source.called}, at {_dollars(source.price)} each")
+            for source in deployed.beside_the_web
+            if source.price
+        ]
+    )
+    return t""" Up to {_dollars(aside)} of a question's limit may buy records from {prices}."""
 
 
 # --- one question -------------------------------------------------------------------------
@@ -393,24 +409,23 @@ def _progress(visit: Visit, one: Asked) -> str:
         return "waiting for its turn to start."
     if not visit.may("run history"):
         return "under way."
-    done = rounds(visit.store, visit.queue, one.run.task_id)
-    read = len({url for each in done for url in each.read})
+    at, read = progress(visit.store, visit.queue, one.run.task_id)
     pages = "page" if read == 1 else "pages"
-    at, most = max(len(done), 1), one.wanted.steps
-    return plain(t"on round {at} of at most {most}, with {read} {pages} read so far.")
+    return plain(t"on round {at} of at most {one.wanted.steps}, with {read} {pages} read so far.")
 
 
 def _told(visit: Visit, one: Asked) -> Template:
-    """What a finished run found, why it stopped, and what it spent; and, for a person granted
-    `run history`, what it searched for and read."""
+    """What a finished run found, why it stopped, and what it spent; and, for a person who may
+    read it, the story of its search."""
     if one.report is None:
         return t""
-    read = t""
-    if visit.may("run history"):
-        looked = rounds(visit.store, visit.queue, one.run.task_id)
-        found = [_passed(n, each) for n, each in enumerate(looked, 1)]
-        read = t"""<details><summary>What it read, round by
-        round</summary>{phase_path(found)}</details>"""
+    steps = visit.story(production, one.run.task_id, keys=False)
+    read = (
+        t"""<details><summary>Each step, why it was done, and what came of it</summary>
+        {steps}</details>"""
+        if steps is not None
+        else ""
+    )
     figures = [
         Tile(plain(t"{one.found} of {len(one.facts)}"), "facts found"),
         Tile(_dollars(one.report["cost"]), plain(t"spent of {_dollars(one.wanted.budget)}")),
@@ -465,19 +480,6 @@ def _page(source: Source, named: str | None = None) -> Template:
     """A page by its site, linked when a browser may open its address."""
     said = named or source.site
     return t'<a href={source.href} rel="noopener noreferrer" target="_blank">{said}</a>'
-
-
-def _passed(n: int, each: Round) -> Passed:
-    """The search's round `n`: what it searched for, and the pages it read."""
-    searched = [t"<li>Searched for <q>{query}</q></li>" for query in each.searched]
-    if each.empty:
-        many = "One search" if each.empty == 1 else plain(t"{each.empty} searches")
-        searched.append(t"<li>{many} found nothing.</li>")
-    if each.unread:
-        many = "One page" if each.unread == 1 else plain(t"{each.unread} pages")
-        searched.append(t"<li>{many} could not be read.</li>")
-    pages = [t"<li>Read {_page(Source(url, ''), url)}</li>" for url in each.read]
-    return Passed(plain(t"Round {n}"), t"<ul>{searched}{pages}</ul>")
 
 
 def allowed_again(one: Asked) -> tuple[float, int]:

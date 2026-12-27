@@ -103,7 +103,7 @@ approvals, policies, workers. Follow the case through them:
 | `ops` | under `Admin`, open `Workers` and start one | the ready case runs until it needs approval |
 | `controller` | under `Admin`, open `Approvals` and inspect the credit request | the $12,000 credit, invoice, recipient, and supporting terms |
 | `controller` | approve that credit request | the server starts a worker to continue the run |
-| `auditor` | under `Runs`, open the run, then its graph, details, history, and ledger | the completed resolution and the collector's remaining $18,000 write-off request |
+| `auditor` | under `Runs`, open the run, then its graph, story, details, history, and ledger | the completed resolution and the collector's remaining $18,000 write-off request |
 
 Log out to log in as someone else. The local login asks no password and is
 restricted to this machine; hosted authentication is covered below. The auditor can read
@@ -168,6 +168,7 @@ Start by identifying what prevents the next useful action:
 | what needs human judgment? | `approval list` | read the terms and evidence of the particular request |
 | what needs more resources? | `budget show` | inspect the waiting run and the budget axis it exhausted |
 | what happened before this point? | `run history TASK_ID`, `run graph TASK_ID` | read recorded execution, including the current wait where available |
+| what was each part of the work for, and what came of it? | `run story TASK_ID`, with `--view happy-path` or `--view issues` | read the workflow's own account of the run: what worked, or its issues and what resolved each ([an example](#tell-a-run-as-a-story)) |
 | what decisions were recorded? | `ledger show RUN_ID` | use the run record's `run_id`, which can differ from its task id |
 | what workflows can this application run? | `workflow list`, `workflow show NAME` | inspect registration and governance |
 
@@ -235,8 +236,8 @@ A deployment gives people only the roles its workflows have a use for:
 
 An `admin` holds every other role's verbs, and a manager reads all an auditor does; the rest overlap
 without containing one another. A manager sets limits and grants budgets, and an approver decides
-requests, so the person who sets a limit does not also approve under it. A person with two jobs is
-given both roles: `ops` operates the runs and reads what the auditor does.
+requests, so neither of those roles alone both sets a limit and approves under it. A person with two
+jobs is given both roles: `ops` operates the runs and reads what the auditor does.
 
 Each system's deployment gives its own roles, so a person may do more in one than in another. The
 `controller` decides credits in the firm and asks questions in deep research, where `ops`, who
@@ -244,8 +245,8 @@ operates the firm, has no role.
 
 The `admin` role grants the verbs, and the workflow says whose decision counts: the firm accepts an
 approval from a person `approvers` names, whose limit covers the credit and who did not propose it.
-It asks again after any other, and a store whose policy names approvers refuses one from anyone
-else.
+It asks again after an approval from anyone else, and a store whose policy names approvers refuses to
+record a decision by someone it does not name.
 
 The CLI takes an asserted identity in `--by`; it relies on access to the store and the host's trust
 boundary. The web API supplies `by` from authentication and refuses a caller-supplied override.
@@ -313,21 +314,36 @@ refused when the commands are built. The `cycles` view and `run compare` fold ke
 which a checkout builds with `just key-registry` (`just test` builds it first) and an installed
 copy does not ship yet; without it, each refuses and says so. The server answers with the view's records.
 
-A run's page draws the same views. It opens with the phases of the application's own view, when one
-draws the run, and under them the graph with its loops folded, or step by step without the key map.
-In a wide window the phases are one row, with an arrow to the next where the run went there; a
-narrow one wraps them and draws no arrows. Choose a phase or a step, and each view marks what it
-holds of the choice, while a panel shows the time and cost of those steps and, for someone who may
-read `run history`, what each recorded, for the first 20 of them; the list under the graph has every
-step. Drag a graph that is larger than its frame to move around it. Shift-click adds a step that is
-not chosen, and takes out one that is. The address holds the choice, so a link to a phase can be
-sent, and it takes in the steps the run records there later. In a browser that runs scripts, and for
-a person who may read `run show`, the page of an unfinished run reads it again every five seconds,
-until they choose Pause updates:
+A run's page draws the same views. It opens with the phases of the first of the application's views that
+draws the run, where one does. In a wide window they are one row, with an arrow to the next where the
+run went there; a narrow one wraps them and draws no arrows. Under them is one graph:
+
+| the page's address | the graph drawn |
+|---|---|
+| names a view that draws the run | that view |
+| names any other | none: the page says why |
+| names none, and the key map is at hand | the run with its loops folded |
+| names none, and there is no key map | the run step by step |
+
+Choose a phase or a step, and each view marks what it holds of the choice. A panel shows the time and
+cost of the chosen steps, and to someone who may read `run history`, what the first 20 of them recorded.
+The list under the graph has every step.
+
+| you | the choice becomes |
+|---|---|
+| click a node | that node alone |
+| click the node that is the whole choice | nothing |
+| Shift-click a node none of whose steps, or only some, are chosen | what it was, and the rest of the node |
+| Shift-click a node chosen whole | what it was, without the node |
+
+The address holds the choice, so a link to a phase can be sent, and it takes in the steps the run records
+there later. Drag a graph that is larger than its frame to move around it. In a browser that runs
+scripts, and for a person who may read `run show`, the page of an unfinished run reads it again every
+five seconds, until they choose Pause updates:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/operating/run-graph-dark.png">
-  <img alt="The page of the settled run, with its phases as a strip across the top and links to its graph, details, history, and ledger. The Phases view draws eight boxes top to bottom, with measured times where spans exist, no time on the approval wait, and the scripted model cost on the propose-and-review phase." src="images/operating/run-graph-light.png" width="720">
+  <img alt="The page of the settled run, with its phases as a strip across the top and links to its graph, story, details, history, and ledger. The Phases view draws eight boxes top to bottom, with measured times where spans exist, no time on the approval wait, and the scripted model cost on the propose-and-review phase." src="images/operating/run-graph-light.png" width="720">
 </picture>
 
 Each phase sums the measured spans of its ops. The models in this walkthrough are scripted, the
@@ -573,7 +589,7 @@ inputs and outputs once, and the CLI and HTTP adapters execute those same verbs.
 |---|---|
 | operating verbs | each name has one declaration; duplicate declarations are refused |
 | a verb's help | the function's docstring is the verb's help, and each options field's docstring (`use_attribute_docstrings`, as `QueueOptions` sets) or `Field(description=...)` is its option's; a verb without a docstring raises `Undocumented`, and an option without a description `Undescribed`, when it is declared |
-| a verb's page | a verb that reads fills its form from the query (`visit.to("view/run/list", state="failed")`); one that acts opens a form on `GET` with the id its link names filled in, such as the run to cancel, and nothing else; a page of the application's that offers an act on one item posts a form with the item in hidden inputs |
+| a verb's page | a verb that reads fills its form from the query (`visit.to("view/run/list", state="failed")`); one that acts on the rows of a list leads to that list, where the person is granted it; any other that acts opens a form on `GET` with the id its link names filled in, such as the run to cancel, and nothing else; a page of the application's that offers an act on one item posts a form with the item in hidden inputs |
 | record pipelines | the receiving verb validates the records and current conditions |
 | web operations | the host supplies identity, store, queue, and grants; workflow policies still apply |
 | projections | views derive from execution records; changing a view does not change the workflow |
@@ -585,23 +601,24 @@ own deployment
 ### What the operating pages need from you
 
 The operating pages come from the application's registration, so most of what they show takes no
-code. Two things only the application can say: what each run is about, and which phases its work
-goes through.
+code. What each run is about, which phases its work goes through, and what each part of it is for are
+the application's to say.
 
 | the pages | what you supply |
 |---|---|
 | list workflows, runs, approvals, queues, and the ledger, each with the actions the person's roles grant | nothing |
-| lead to each of those from the list of kinds, and from a run in its list to its graph, details, history, and ledger | nothing |
+| lead to each of those from the list of kinds, and from a run in its list to its graph, story, details, history, and ledger | nothing |
 | offer the states, workflows, and views as menus, and leave out a column no record fills | nothing |
 | draw each run's graph, from top to bottom | nothing, with `serve`; `layout=` with `server`, `hosted`, or `api` |
 | measure each step of the graph, in time and dollars | `spans`, the deployment's telemetry |
 | say what each run is about, in the list and on its graph | `describe`, for runs |
 | say what each approval asks for | `describe`, for approvals |
 | show a run's phases by name above its graph | `views` |
+| tell what each part of a run was for and what came of it | `story.step` on the workflow's functions |
 
 [`examples/operated_workflow.py`](../examples/operated_workflow.py) is a complete system to copy from.
 It prices an order, asks a person to allow it, and places it, with a supplier in the same file, so it
-needs no key and no service. Read that file beside this section: the four parts below are its own,
+needs no key and no service. Read that file beside this section: the parts below are its own,
 and it holds the workflow, its approval policy, and its imports as well.
 
 **1. Register each workflow.** The commands and the server both call this function, on either engine:
@@ -685,13 +702,26 @@ def phases(graph: RunGraph) -> RunGraph:
 VIEWS = {"phases": phases}
 ```
 
-A run's page shows the phases of the first of your views that draws it, in the order `VIEWS` lists
-them, and none when each raises `OutsideView`. Any other exception from a view is a defect in it, and
-fails the page. Name a phase for what it holds, and keep a step in the same phase as the run goes on:
+A run's page tries your views in the order `VIEWS` lists them:
+
+| your view | a run's page |
+|---|---|
+| draws some of the run | shows its phases, if it is the first to |
+| draws none of it, or raises `OutsideView` | goes on to the next |
+| raises `MapUnbuilt`, as one that folds keys does without the key map | says so, and goes on to the next |
+| raises anything else | fails: the view has a defect |
+
+Name a phase for what it holds, and keep a step in the same phase as the run goes on:
 a person's link to a phase names it.
 The command line draws step by step unless `--view` names a view.
 
-**4. Compose the commands and the server:**
+**4. Say what each part of the work is for.** Put `story.step` on each function whose work a reader
+should follow. The run's Story page and `run story` then show each call, why the workflow made it, and
+what came of it.
+[Tell a run as a story](#tell-a-run-as-a-story) shows how the orders workflow does this, in the code and
+on the page.
+
+**5. Compose the commands and the server:**
 
 <!-- source: examples/operated_workflow.py -->
 ```python
@@ -722,6 +752,7 @@ supplies approval list --store orders.db | supplies approval approve - --by lead
 supplies worker start --store orders.db --until-empty
 supplies run list --store orders.db               # order 12 of filter, completed
 supplies run graph TASK_ID --view phases --store orders.db
+supplies run story TASK_ID --store orders.db
 supplies serve --store orders.db
 ```
 
@@ -768,8 +799,14 @@ opens them in a dialog over the page, which keeps what was typed elsewhere. With
 opens them as a page. Once the act is done, the application's page it was sent from says so.
 The command line and the JSON routes, such as `/approval/approve`, act at once.
 
-Your deployment chooses which acts ask. `operating.confirm` names the acts to ask about
-and those to do at once, your own nouns' among them, and leaves the others as they are:
+Your deployment chooses which acts ask, your own nouns' among them:
+
+| the act | its page |
+|---|---|
+| is under `ask` in `operating.confirm` | asks first |
+| is under `skip` there | acts at one press |
+| is under neither, and is declared with `@noun.verb(..., confirms=True)`, as `approval approve` is | asks first |
+| is any other | acts at one press |
 
 ```yaml
 operating:
@@ -778,9 +815,8 @@ operating:
     skip: [approval reject]
 ```
 
-An act of your own asks unless a deployment says otherwise when you declare it with
-`@noun.verb(..., confirms=True)`. A server refuses to start when `confirm` names an act it does not offer,
-or a verb that only reads. Without the question, one press approves a payment or grants
+A server refuses to start when `confirm` names an act under both lists, an act it does not offer, or a verb
+that only reads. Without the question, one press approves a payment or grants
 more budget, so turn it off only for an act that can be undone.
 
 `effective.page_parts` has what most such pages show: `tiles` for figures to
@@ -826,14 +862,14 @@ line, they also say:
 
 | on the page | is also |
 |---|---|
-| a node of a run's graph | a link whose name gives its steps, state, time, and cost, and the first few nodes it follows and leads to, unless those are its neighbors in the order of the run |
+| a node of a run's graph that stands for twenty steps or fewer, or is a loop or a phase | a link whose name gives its steps, state, time, and cost, and the first few nodes it follows and leads to, unless those are its neighbors in the order of the run |
 | the graph | a sentence before it: how large it is, where the run branches, and which nodes wait or failed |
 | the lines between nodes | the "leads to" column of the graph's table: each node, how many times the run went there, and whether the two only ran side by side. It folds under the drawing, comes first for a person who sets **Table first**, and stands alone where there is no drawing |
 | a box that chooses a row | named for the row's record |
 | what is current or chosen | underlined or outlined, so that it stands out in forced colors |
 | what is about to be decided | in a dialog named for the question. The keyboard starts on **Go back**, which returns it to the button that was pressed |
-| that a decision is recorded, or refused | in a note, which a screen reader reads out when the answer is shown in place |
-| a run that starts to wait, or ends, while its page is open | in a status message, which a screen reader reads out when the page finds it |
+| that a decision is recorded, or refused | in a note, which is announced to a screen reader when the answer is shown in place |
+| a run that starts to wait, or ends, while its page is open | in a status message, which is announced to a screen reader when the page finds it |
 
 **Display**, at the top of each page, holds what a person chooses for one browser: a run's graph as a
 drawing or as a table first, pages that update themselves or only when asked, their spacing, and
@@ -843,7 +879,8 @@ follows the browser's own settings for contrast and motion.
 A page of your own that shows work under way calls `read_again` from
 [`page_parts.py`](../src/effective/page_parts.py) near its top. It then updates itself, and can be
 paused, as the operating pages can. Give the element that says how the work stands a
-`data-standing` attribute with that in words, and a screen reader hears it when it changes.
+`data-standing` attribute with that in words, and a change to it is put in a status message for a screen
+reader. The first such element in `main` is the one watched.
 
 ### Give the pages the application's look
 
@@ -884,6 +921,223 @@ them into a run. [`examples/configured_research.py`](../examples/configured_rese
 composes [deep research's settings](../src/examples/deep_research/settings.py) with the facts asked
 of every subject, and fills in each subject as a layer of its own. Run it offline with
 `uv run python examples/configured_research.py`.
+
+## Tell a run as a story
+
+A story is a numbered account of a run in the workflow's own words. Each call of a function declared
+with `story.step` is a step of the story. The step's name says what the function does, its reason
+says why, and its outcome says what came of it.
+
+A recorded step, which the graph draws, is one operation whose answer the run kept on its tape. A step
+of the story can hold several recorded steps, or none when its function is plain Python.
+
+| to | do this |
+|---|---|
+| [define it](#define-it) | put `story.step` on the functions of your workflow |
+| [read it](#read-it) | run `run story TASK_ID`, or open the run's Story page |
+| see [what it looks like](#what-it-looks-like) | read one order's story, on a terminal and on its page |
+
+### Define it
+
+Give `story.step` a name and, if you like, a `reason` and an `outcome`. The `outcome` is a function that
+returns a `story.Outcome`: a sentence, and an optional `standing` that says how far to rely on it. This step
+of [`examples/operated_workflow.py`](../examples/operated_workflow.py) asks a supplier's price, so
+its outcome is what the supplier claims:
+
+<!-- source: examples/operated_workflow.py -->
+```python
+@story.step(
+    "Ask the supplier's price",
+    reason="The price decides who may allow the order",
+    outcome=lambda price, wanted: story.Outcome(
+        t"${price} for {wanted.count} of {wanted.item}", standing="claimed"
+    ),
+)
+def priced(wanted: Order) -> Effect[int]:
+    return (yield from call_tool("quote", wanted.terms, int))
+```
+
+| in the code | in the story |
+|---|---|
+| `"Ask the supplier's price"` | the step's name, after its number |
+| `reason=` | `Why: The price decides who may allow the order` |
+| `outcome=`, called with the function's result and then its inputs | `$480 for 12 of filter` |
+| `standing=` | `Claimed` |
+
+Choose the `standing` by what supports the outcome:
+
+| `standing` | what supports the outcome |
+|---|---|
+| `claimed` | someone said it, such as a model, a customer, or a supplier |
+| `checked` | code or a second party held it against a rule or a document |
+| `decided` | a person with the authority chose it |
+| `confirmed` | the system where the work took place has a record of it, as the books have of a payment |
+| `refused` | a rule, a check, or a person turned it away |
+| left out | the story does not say |
+
+- Give each part of the work a function of its own. A loop's body, a branch, and plain code can each
+  be a step. A step contains the steps it calls: `2.1` is the first step inside step `2`.
+- Leave `outcome` out of a step that only asks a person. The story already shows who decided a request
+  for approval, and what error a step raised.
+- Write the name and the reason as string literals, and put the run's data in the outcome. Some readers
+  may see a step's name and reason without [its outcome](#who-may-read-an-outcome).
+
+### Read it
+
+Every system that registers its workflows has the command and the page, and each offers three views of
+a story:
+
+| view | shows |
+|---|---|
+| `story`, unless you choose another | every step |
+| `happy-path` | the steps left after taking out those that went wrong, those that undo or repair others, and everything inside them, with the numbers of the steps taken out |
+| `issues` | each [issue](#what-counts-as-an-issue), the steps it arose in, and what resolved it or came next |
+
+[The orders example](#what-the-operating-pages-need-from-you) defines `supplies` and places an order.
+`TASK_ID` is the run's id in `supplies run list --store orders.db`:
+
+```sh
+supplies run story TASK_ID --store orders.db
+supplies run story TASK_ID --store orders.db --view happy-path
+supplies run story TASK_ID --store orders.db --view issues
+```
+
+A terminal shows an outline. A pipe receives a line of JSON about the story, and then one for each
+step. `--format md` and `--format jsonl` choose between them.
+
+To read the story on its page, log in as `lead`, open `Runs`, choose the order, and open `Story`. For the
+agent firm, the command is `firm run story`, and for deep research, `deep-research run story`.
+
+### What it looks like
+
+On a terminal, `supplies run story TASK_ID --store orders.db` prints:
+
+```text
+order TASK_ID: completed
+
+ • 1 Take the order number
+   Why: A number is good for one order, however often it is sent
+   Confirmed: o-1 is for 12 of filter
+ • 2 Ask the supplier's price
+   Why: The price decides who may allow the order
+   Claimed: $480 for 12 of filter
+ • 3 Get the order allowed
+   Why: A person answers for what is spent
+   Approved by lead (approve-order)
+ • 4 Place the order
+   Why: What was allowed is what is bought
+   Confirmed: The supplier says: placed o-1
+```
+
+The Story page shows the same steps, with a link to each view above them. The supplier's claim has a
+dashed border, and the two confirmed outcomes have solid ones. A refusal, an error, or a failure would
+have a double border. Open `Recorded steps` to see the keys of what the run recorded during that step:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/operating/order-story-dark.png">
+  <img alt="The Story page of an order of 12 filters, completed, with buttons for the Story, Happy path, and Issues views. Four numbered steps each give their reason: the order number is confirmed; the supplier's price of $480 is claimed, in a dashed box; the order is approved by lead; and the supplier's word that o-1 is placed is confirmed." src="images/operating/order-story-light.png" width="720">
+</picture>
+
+### What happened during a step
+
+A run can stop when its worker does, or wait for a person or an event. A later attempt then takes the run
+up again: it reads back what the run recorded, and goes on from there. A deployment can also keep a cache,
+which stores a call's answer to use again. The story notes each of these under the step where it happened,
+or under the next step when it happened between steps:
+
+| the story says that | the evidence is in |
+|---|---|
+| the run was taken up again after it stopped | the store |
+| the run was taken up again after a wait | the deployment's telemetry |
+| a call was made again | the deployment's telemetry |
+| an answer came from the cache | the deployment's telemetry |
+
+Without telemetry, the story leaves out the last three.
+
+### How a story is rebuilt
+
+The tape holds the answers to a run's recorded steps, and the story is worked out from them each time
+someone reads it. Effective runs the workflow again and gives it each answer from the tape, so no model,
+tool, or person is asked again. As each declared function returns, Effective calls its `outcome`, if it has
+one, with the function's result and inputs.
+
+You can therefore declare steps, or reword them, after a run was recorded, and its story uses the new
+words. A larger change to the workflow can leave it unable to use the old record:
+
+| when it is run again, the workflow | the story shows |
+|---|---|
+| follows the record | each step the run reached, how it ended or where it stopped, its outcome if it has one, and what a waiting run waits for |
+| departs from the record, since the workflow has changed | that the workflow has changed |
+| cannot start, such as on a host that lacks one of its settings | that the workflow could not be run here |
+
+In the last two cases the outcomes cannot be worked out. If the run's telemetry named its steps, the story
+lists their names and reasons as they were then.
+[ADR-0032](adr/0032-a-run-told-as-a-story.md) gives the reasons for this design, and what it costs.
+
+### Who may read an outcome
+
+An outcome can hold the run's data, so the Story page shows it only to a person who may read that data:
+
+| the person's roles grant | the Story page shows |
+|---|---|
+| `run story`, and `run history` or `approval approve` | the outcomes, and all three views, whenever the story can be rebuilt |
+| `run story`, and neither of those | the `story` view without outcomes: each step's name and reason, how it ended, and what happened during it |
+| anything without `run story` | a refusal |
+
+The command line relies on access to the store, so whoever can run `run story` there reads the outcomes.
+
+### Show a story on your own page
+
+In the `show` function of [a page you add](#add-the-applications-own-pages), call
+`visit.story(register, task)` with the function that registers your workflows and the run's task id. It
+returns the story's steps as a template to place in the page.
+
+It returns `None` when the person may not read outcomes, when the store holds no such run, or when the
+story has no steps. Leave that part of the page out.
+[Deep research's question page](../src/examples/deep_research/pages.py) shows a search in this way.
+
+### What counts as an issue
+
+A step went wrong when it was refused, raised an error, or failed. Its issue covers that step and the tries
+that followed it. The next try is the first later step with the same name that is at the same level or has
+the same inputs. Two steps are at the same level when one step calls them both, or when no step calls
+either. Steps in different branches of parallel work are separate, even under one name.
+
+Some steps undo or repair others, such as one that reverses a posting. Declare such a step with
+`story.step(..., resolves=True)`. The first row that applies to the last try that went wrong says how the
+issue reads:
+
+| what happened | the issue reads |
+|---|---|
+| a person was asked in that try, and said no | Resolved |
+| a repair inside that try went as it should | Resolved |
+| the next try went as it should | Resolved |
+| the next try is still under way, and a step around the one that went wrong ended as it should | Went on without it |
+| the next try is still under way | Unresolved |
+| a later repair at the same level, and in no other branch, went as it should | Resolved |
+| a step around that try ended as it should | Went on without it |
+| anything else | Unresolved |
+
+A step that did not go wrong has an issue too when the run stopped in it, when one of its calls was made
+again, or when it made a repair that no other issue mentions. Each of these reads Resolved.
+
+### When an issue is escalated
+
+An escalated issue needs a person to look at it. The story adds `escalated` to how the issue reads, such as
+`Resolved, escalated`, and Effective sends no notice.
+
+A `fixpoint` loop repeats its work until the result settles or a limit stops it, and each repetition is a
+pass. Its optional [`kind`](effective-101.md#512-loops-in-constant-stack-fixpoint-and-mutual) says why it
+takes another pass: a `retry` follows a failure, a `reconcile` follows a change, and a `watch` waits for an
+event. A `reconcile` or a `watch` can take several passes when all goes well, so the tries of each pass are
+counted apart:
+
+| the story counts | it escalates the issue when |
+|---|---|
+| tries that went wrong outside a loop, or in a loop whose `kind` is `retry` or not given | there are three in the issue |
+| tries that went wrong in a `reconcile` or `watch` loop | there are three in one pass |
+| calls that got no answer, as the deployment's telemetry shows | there are three for the same call |
+| passes of a loop that a declared step contains, or whose last pass contains one | the loop stops before its result settles, at its limit of passes or of spending |
 
 ## Host a deployment
 

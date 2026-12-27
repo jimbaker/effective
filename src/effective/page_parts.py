@@ -28,8 +28,8 @@ def read_again(here: str) -> Template:
     first: it ends a reading under way, and holds off the next until it is answered.
 
     Place it near the top of the page. The script shows its buttons, which pause the page in this
-    browser until a person resumes it, and read it once while it is paused. When what an element's
-    `data-standing` says has changed on the page read again, a screen reader is told."""
+    browser until a person resumes it, and read it once while it is paused. When what the first
+    `data-standing` in `main` says has changed on the page read again, a status message says so."""
     return t"""<div data-refresh hx-get={here} hx-trigger="every 5s" hx-push-url="false"
     hx-sync="closest main:abort"><button type="button" id="pause" hidden>Pause updates</button>
     <button type="button" id="update-now" hidden>Update now</button></div>"""

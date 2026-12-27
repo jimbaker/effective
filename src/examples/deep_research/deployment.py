@@ -17,6 +17,7 @@ over `DEPLOYMENT`, or `deploy/local.yaml` when it names none:
 | `model`     | the `claude -p` model that reads each page                                    |
 | `reconcile` | the OpenAI model that judges each claim's quote and groups spellings, or      |
 |             | `null` for the quote check alone                                              |
+| `sources`   | what a run may ask beside the web, by name; Kestrel's are `kestrel.SOURCES`   |
 | `keys`      | each service's key, a `SecretRef` resolved through `operating.stores`         |
 | `operating` | the people who operate it, and what each role may do                          |
 
@@ -29,10 +30,10 @@ import os
 from collections.abc import Mapping
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Literal, assert_never
+from typing import Any, Literal, Self, assert_never
 
 from openai import OpenAI
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from typesafe_sdk import TypeSafeClient
 
 from effective import config as cfg
@@ -69,6 +70,7 @@ from effective.telemetry import otlp_jsonl_sink, sidecar_spans, traced
 from examples.deep_research import kestrel, reconciler, runner
 from examples.deep_research.questions import question
 from examples.deep_research.settings import Reconciler, Research
+from examples.deep_research.sources import DataSource
 
 CONFIG = "RESEARCH_CONFIG"
 """The environment variable that names a deployment's YAML files."""
@@ -96,6 +98,7 @@ DEPLOYMENT = cfg.union(
     cfg.given("tokens.openai", 1_000_000),
     cfg.given("model", "haiku"),
     cfg.given("reconcile", None, cfg.optional(cfg.STR)),
+    cfg.given("sources", [], cfg.list_of(cfg.STR)),
     cfg.given("keys.jev", _opens("jev", "judge"), cfg.SECRET),
     cfg.given("keys.tavily", _opens("tavily", "search"), cfg.SECRET),
     cfg.given("keys.brave", _opens("brave", "search"), cfg.SECRET),
@@ -139,6 +142,17 @@ class Tokens(BaseModel):
     openai: int
 
 
+class UnknownSources(ValueError):
+    """A deployment that names sources its world does not answer."""
+
+    def __init__(self, world: str, names: list[str]) -> None:
+        super().__init__(world, names)
+        self.world, self.names = world, names
+
+    def __str__(self) -> str:
+        return f"the world {self.world} has no source named " + " or ".join(self.names)
+
+
 class Deployment(BaseModel):
     """`DEPLOYMENT` resolved."""
 
@@ -151,8 +165,22 @@ class Deployment(BaseModel):
     tokens: Tokens
     model: str
     reconcile: Reconciler | None
+    sources: list[str]
     keys: Keys
     operating: Operators
+
+    @model_validator(mode="after")
+    def _known_sources(self) -> Self:
+        """Refuse a source the world does not answer: the open web's world has none."""
+        known = kestrel.SOURCES if self.world == "kestrel" else {}
+        if unknown := [name for name in self.sources if name not in known]:
+            raise UnknownSources(self.world, unknown)
+        return self
+
+    @property
+    def beside_the_web(self) -> list[DataSource]:
+        """The sources a run may ask beside the web."""
+        return [kestrel.SOURCES[name] for name in self.sources]
 
     @property
     def root(self) -> Path:
@@ -208,9 +236,12 @@ class Deployment(BaseModel):
 
     def requested(self, asked: Research) -> RunRequestRecord:
         """The request to run `asked` as this deployment answers it: whether a second model judges
-        its claims, which decides the ops it runs, is the deployment's to say."""
+        its claims, and what it may ask beside the web, which decide the ops it runs, are the
+        deployment's to say."""
         answered_by = [cfg.given(name, service) for name, service in self.services.items()]
-        return runner.requested(asked, self.reconcile, cfg.union(*answered_by))
+        return runner.requested(
+            asked, self.reconcile, cfg.union(*answered_by), self.beside_the_web
+        )
 
     @property
     def services(self) -> dict[str, str]:
@@ -256,6 +287,7 @@ def live(deployed: Deployment, session: str) -> MeteredInterpreter:
         TokenBudget(root / "jev-spend", deployed.tokens.jev),
         estimate=JUDGE_TOKENS,
     )
+    # Pages are kept under each of these names, so a changed name asks for every page again.
     answered: dict[Answerable, str] = {AskLLM: model, Judge: jev.model, FETCH_TOOL: "httpx"}
     models: dict[str, LLMCall] = {}
     if reconciling is not None:
@@ -339,9 +371,8 @@ def registration(deployed: Deployment) -> Registration:
             deployed.check_keys()
             hold_store(engine, deployed.world)
             deployed.root.mkdir(parents=True, exist_ok=True)
-        runner.registration(
-            deployed.answer, {**deployed.services, "reconcile": deployed.reconcile}
-        )(engine)
+        chosen = {"reconcile": deployed.reconcile, "sources": deployed.sources}
+        runner.registration(deployed.answer, {**deployed.services, **chosen})(engine)
 
     return register_on
 

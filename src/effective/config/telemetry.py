@@ -66,6 +66,7 @@ from effective.telemetry import (
     span_measurements,
     traced,
 )
+from effective.viewing import is_viewing_body
 
 
 class SinkConfig(BaseModel, ABC):
@@ -269,8 +270,9 @@ class Spans:
 def claim_traced(spans: Spans | None, task_id: str) -> Iterator[tuple[DomainLayer[Any], ...]]:
     """The domain layers one claim of `task_id` runs under: one that traces each op to the sink
     `spans` gives the claim, with the task's id as its session, or none when there are no
-    `spans`. A claim that resumes the task traces under a layer of its own."""
-    if spans is None:
+    `spans`. A claim that resumes the task traces under a layer of its own. A body run to
+    view a run (`effective.viewing.viewing_body`) claims nothing, so it has none."""
+    if spans is None or is_viewing_body():
         yield ()
         return
     with spans.claimed(task_id) as sink:

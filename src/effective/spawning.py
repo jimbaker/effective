@@ -90,9 +90,13 @@ def answer_parent(ctx: Any, params: Mapping[str, Any], payload: Any) -> None:
     parent's `join_child` validates it back into its schema."""
     done_event = Key.parse(str(params[DONE_EVENT_PARAM]))
     ctx.step(
-        compose_key(t"emit;{done_event:domain=address}"),
-        lambda: deliver(ctx, done_event, payload) or {"emitted": True},
+        answer_step(done_event), lambda: deliver(ctx, done_event, payload) or {"emitted": True}
     )
+
+
+def answer_step(done_event: Key) -> Key:
+    """The step a child answers its parent in, once its workflow has ended."""
+    return compose_key(t"emit;{done_event:domain=address}")
 
 
 class Returned(BaseModel):

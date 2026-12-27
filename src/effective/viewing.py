@@ -45,16 +45,32 @@ leave the engines untouched. `SteeringCtx` substitutes a value the run has not c
 this one refuses to let a value be computed at all.
 """
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any, Never
+from uuid import UUID
 
+from effective.checkpoints import is_engine_internal
 from effective.cost import RecordedFormat
-from effective.handlers.base import TaskContext, framed_refusal_record, served_refusal
+from effective.engines import clock_in_force
+from effective.handlers.base import (
+    Attempt,
+    TaskContext,
+    framed_refusal_record,
+    owned,
+    served_refusal,
+)
 from effective.keys import Key
-from effective.ops import WaitOutcome, settled_wait
+from effective.ops import LedgerRow, WaitOutcome, leaves, settled_wait
+from effective.permission import UNPINNED, Governing, Unpinned, declaring
+from effective.story import recorded
 
-DELEGATED: frozenset[str] = frozenset({"peek_event", "concurrent_safe", "event_rename", "task_id"})
+DELEGATED: frozenset[str] = frozenset(
+    {"attempt", "concurrent_safe", "event_rename", "peek_event", "task_id"}
+)
 """Ctx members a viewer may reach unchanged — every one a READ.
 
 An ALLOWLIST, and the shape is the argument. The obvious spelling is `__getattr__` delegating
@@ -266,3 +282,176 @@ class ViewingCtx:
             f"{item!r} is not delegated by a viewing ctx: only {sorted(DELEGATED)} pass through, "
             f"because a member that is not a read may write to a run this process does not own"
         )
+
+
+# ── a run viewed through the body its system registered ─────────────────────
+
+_VIEWING_BODY: ContextVar[bool] = ContextVar("effective_viewing_body", default=False)
+
+
+@contextmanager
+def viewing_body() -> Iterator[None]:
+    """Run a registered body to view a run. Inside it the body's ledger holds nothing
+    (`effective.engines.ledger`), its claim leaves no span (`claim_traced`), and its handler ends
+    the body with `Viewed` where its workflow ends.
+
+    | what the body does                                       | for a viewer         |
+    |----------------------------------------------------------|----------------------|
+    | before its workflow begins                               | done again           |
+    | an op of its workflow                                    | read from the record |
+    | after its workflow                                       | left out             |
+    | in a `finally` or a context manager around its workflow  | done again           |"""
+    token = _VIEWING_BODY.set(True)
+    try:
+        yield
+    finally:
+        _VIEWING_BODY.reset(token)
+
+
+def is_viewing_body() -> bool:
+    """Whether the body now running is run to view a run (`viewing_body`)."""
+    return _VIEWING_BODY.get()
+
+
+class Viewed(BaseException):
+    """A viewed body's workflow has ended: what it returned, or the error it raised.
+
+    A `BaseException`, so a body that handles its workflow's errors does not handle this one."""
+
+    def __init__(self, result: Any = None, error: Exception | None = None) -> None:
+        super().__init__(result, error)
+        self.result, self.error = result, error
+
+    @property
+    def limits(self) -> tuple[ViewingLimit, ...]:
+        """Where the record stopped the walk: one limit, or one for each branch it stopped."""
+        if self.error is None:
+            return ()
+        return tuple(leaf for leaf in leaves(self.error) if isinstance(leaf, ViewingLimit))
+
+
+class LedgerOutsideAStep(ViewingLimit):
+    """A viewed body reached for the ledger itself, where no step records what it does."""
+
+    def __init__(self, event_id: Key) -> None:
+        super().__init__(event_id)
+        self.event_id = event_id
+
+    def __str__(self) -> str:
+        return f"a viewer may not reach the ledger row {self.event_id.display()!r} itself"
+
+
+class ViewedLedger:
+    """The ledger a viewed body is given: its handler writes none, and a body that writes one
+    itself is refused."""
+
+    def append(self, row: LedgerRow, *, writer: Any = None, fence: Any = None) -> Never:
+        raise LedgerOutsideAStep(row.event_id)
+
+    def read(self, event_id: Key) -> Never:
+        raise LedgerOutsideAStep(event_id)
+
+
+class StoredCtx:
+    """A `TaskContext` that answers from what a store's reader returned, and holds no store.
+
+    `ViewingCtx` stands over it, so a step the tape lacks is refused before it is asked here.
+
+    An event may have been delivered after its run was `cancelled`, and then nothing read it. So,
+    of a cancelled run, a delivered event is taken for an answer by the first of these that holds:
+
+    | the event                                                           | is an answer |
+    |---------------------------------------------------------------------|--------------|
+    | is awaited while the tape holds a later step                        | yes          |
+    | is awaited before `last_wait`, the one the run was cancelled at     | yes          |
+    | is that one, or is awaited after it, or the store names none        | no           |"""
+
+    concurrent_safe = False
+    """Branches are read one after another: nothing is waited for."""
+
+    def __init__(
+        self,
+        task_id: UUID,
+        params: Mapping[str, Any],
+        tape: Mapping[Key, Any],
+        delivery: Callable[[str], tuple[bool, Any]],
+        *,
+        cancelled: bool = False,
+        last_wait: str | None = None,
+    ) -> None:
+        self.task_id = task_id
+        self.attempt = Attempt(number=1, limit=None)
+        """The first, whichever attempt recorded a step: the reading starts where the run did."""
+        self._params = MappingProxyType(dict(params))
+        self._tape = tape
+        self._delivery = delivery
+        self._cancelled = cancelled
+        self._ahead = last_wait
+        """The event a cancelled run ended waiting on, until the reading reaches it."""
+        self._read: set[Key] = set()
+
+    @property
+    def unread(self) -> tuple[str, ...]:
+        """The steps the tape holds that nothing has asked for, less the engine's own rows."""
+        names = (key.stored() for key in self._tape if key not in self._read)
+        return tuple(name for name in names if not is_engine_internal(name))
+
+    def step(self, name: Key, thunk: Callable[[], Any], /) -> Any:
+        found, state = self.peek_step(name)
+        # A race branch's served refusal is raised by its thunk (`ViewingCtx.step`).
+        return state if found else thunk()
+
+    def peek_step(self, name: Key, /) -> tuple[bool, Any]:
+        if name not in self._tape:
+            return False, None
+        if name not in self._read:
+            self._read.add(name)
+            recorded(name)
+        return True, owned(self._tape[name])
+
+    def peek_event(self, name: Key, /) -> tuple[bool, Any]:
+        if self._cancelled and not self.unread:
+            if self._ahead == name.stored():
+                self._ahead = None
+            if self._ahead is None:
+                return False, None
+        return self._delivery(name.stored())
+
+    def await_event(self, name: Key, /) -> Any:
+        raise ReachedThePark(name)
+
+    def await_until(self, name: Key, deadline: float, decided: Key, /) -> Never:
+        raise ReachedThePark(name)
+
+    def sleep_until(self, when: datetime, /, *, name: Key) -> None:
+        raise ReachedThePark(name)
+
+    def clock(self) -> float:
+        return clock_in_force()()
+
+    def recorded_format(self) -> RecordedFormat:
+        return RecordedFormat.from_params(self._params)
+
+    def recorded_params(self) -> Mapping[str, Any]:
+        return self._params
+
+
+class ViewingEngine:
+    """An engine for a registration to register on, which keeps each workflow's body by name and
+    runs none."""
+
+    def __init__(self) -> None:
+        self.bodies: dict[str, Callable[[dict[str, Any], Any], Any]] = {}
+
+    def register_task(
+        self,
+        name: str,
+        *,
+        default_max_attempts: int | None = None,
+        governance: Governing | Unpinned = UNPINNED,
+    ) -> Callable[[Any], Any]:
+        def keep(body: Any) -> Any:
+            self.bodies[name] = declaring(governance, body)
+            return body
+
+        return keep

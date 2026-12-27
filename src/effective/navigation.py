@@ -88,6 +88,7 @@ class Opens:
 
 OF_A_RUN = (
     Opens("Graph", "run graph", "task", "task_id"),
+    Opens("Story", "run story", "task", "task_id"),
     Opens("Details", "run show", "task", "task_id"),
     Opens("History", "run history", "task", "task_id"),
     Opens("Ledger", "ledger show", "run", "run_id"),
@@ -215,9 +216,18 @@ def sections(granted: Sequence[Verb[Any]]) -> tuple[Section, ...]:
 
 
 def _verbs_of(granted: Sequence[Verb[Any]], noun: str) -> list[Verb[Any]]:
-    """The verbs of a noun with a place in its section, in the section's order. A page about one
-    thing has a place there, as a form that asks for its id, unless the person is granted the
-    noun's `list`, whose rows lead to it."""
+    """The verbs of a noun with a place in its section, in the section's order:
+
+    | the verb                                    | has a place                                  |
+    |---------------------------------------------|----------------------------------------------|
+    | opens one thing by its id                   | as a form that asks for the id, unless a     |
+    |                                             | `list` they are granted holds an id that     |
+    |                                             | opens a page of the section                  |
+    | any other, with a button on a granted page  | none: its button is there                    |
+    | (`rows_of`)                                 |                                              |
+    | any other                                   | always                                       |
+
+    The list is the noun's own, or `run list` for a noun about runs (`ABOUT_RUNS`)."""
     ways = {one.verb: one.field for one in opened(granted, noun)}
     verbs = [verb for verb in granted if verb.noun == noun]
     of = "run" if noun in ABOUT_RUNS else noun

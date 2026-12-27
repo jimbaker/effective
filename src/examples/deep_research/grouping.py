@@ -8,11 +8,14 @@ from typing import assert_never
 
 from pydantic import BaseModel
 
+from effective import story
 from effective.api import Effect, ask_llm, scoped
 from effective.channels import Field, render
 from effective.combinators import Converged, Settled, Unconverged, fixpoint
 from effective.keys import Name, compose_key
+from effective.markdown import plain
 from examples.deep_research.judging import RECONCILER, canonical
+from examples.deep_research.words import fact, listed
 
 ROUNDS = 3
 """Rounds a cell's grouping may take to settle."""
@@ -81,6 +84,26 @@ def regroup(question: str, cell: str, asks: str, groups: Groups) -> Effect[Group
     return tuple(sorted(after))
 
 
+def _one_name(
+    result: tuple[dict[str, str], bool], question: str, cell: str, *_: object
+) -> story.Outcome:
+    names, refused = result
+    if refused:
+        return story.Outcome(
+            t"{fact(cell)}: not compared, as a limit was reached", standing="refused"
+        )
+    alike = {name: [v for v, n in names.items() if n == name] for name in names.values()}
+    said = "; ".join(plain(t"{listed(same)} are one") for same in alike.values() if len(same) > 1)
+    return story.Outcome(
+        t"{fact(cell)}: {said or 'no two values were found to name one thing'}", standing="checked"
+    )
+
+
+@story.step(
+    "Ask whether two values name one thing",
+    reason="One name spelled two ways is not a disagreement",
+    outcome=_one_name,
+)
 def grouped(
     question: str, cell: str, asks: str, values: Sequence[str]
 ) -> Effect[tuple[dict[str, str], bool]]:
@@ -94,6 +117,7 @@ def grouped(
             partial(regroup, question, cell, asks),
             budget=ROUNDS,
             converged=_same_partition,
+            kind="reconcile",
         ),
     )
     match settled:

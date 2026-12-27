@@ -58,10 +58,11 @@ a later supervisor, or a person, has to take up.
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
-from typing import Annotated, assert_never
+from typing import Annotated, Any, assert_never
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from effective import story
 from effective.api import Effect, claim_ledger, read_ledger, scoped
 from effective.combinators import Converged, Unconverged, fixpoint
 from effective.govern import Refusal, Refused, Unbound
@@ -86,6 +87,7 @@ from ..erp.port import (
 )
 from ..saga import Landed, Outcome, Rejected
 from ..sla.contract import Cents, amount, cents_of
+from ..words import day, figure, spoken
 from . import notices
 from .disputes import unresolved
 from .events import OfferAnswer, Remittance, midnight, offer_event, remit_event, world_event_until
@@ -238,12 +240,45 @@ def collect(
             partial(_watched, invoice=invoice, supervision=supervision),
             budget=supervision.watches,
             converged=lambda _before, after: _stopped(after),
+            kind="watch",
         )
         ended = yield from scoped(compose_key(t"collect:{Subject(id)}"), loop)
     yield from notices.closed(id, episode, number, supervision.deliveries)
     return _collected(ended)
 
 
+def _stands(watch: Watch, *_given: Any) -> story.Outcome:
+    """Where the debt stands after a step that answers with the watch."""
+    debt = watch.obligation
+    owed, office = figure(debt.owed), spoken(debt.office)
+    if watch.held:
+        return story.Outcome(t"Left alone: a claim on {debt.subject} is open", standing="checked")
+    match debt.state:
+        case State.OPEN:
+            said = t"{owed} is owed by {day(debt.due)}, and {office} answers for it"
+            return story.Outcome(said, standing="confirmed")
+        case State.OFFERED:
+            to, by = spoken(debt.offered_to), day(debt.respond_by)
+            said = t"{owed} is overdue, and offered to {to} until {by}"
+            return story.Outcome(said, standing="confirmed")
+        case State.WRITING_OFF:
+            return story.Outcome(t"{owed} is being written off", standing="decided")
+        case State.DISCHARGED:
+            return story.Outcome(t"Nothing is owed", standing="confirmed")
+        case State.WRITTEN_OFF:
+            return story.Outcome(t"The debt is written off", standing="confirmed")
+        case State.BREACHED:
+            said = t"{owed} is still owed, and {office} must decide what to do: {debt.note}"
+            return story.Outcome(said, standing="refused")
+        case unreachable:
+            assert_never(unreachable)
+
+
+@story.step(
+    "Watch the debt",
+    reason="It is watched until it is settled, disputed, or watched by another run",
+    outcome=_stands,
+)
 def _watched(watch: Watch, invoice: str, supervision: Supervision) -> Effect[Watch]:
     yield from notices.delivered(watch.obligation.id, supervision.deliveries)
     match watch.obligation.state:
@@ -306,6 +341,11 @@ def _moved(
     )
 
 
+@story.step(
+    "Wait for the office to take it on",
+    reason="An overdue debt moves up until someone answers for it",
+    outcome=_stands,
+)
 def _offer(watch: Watch, supervision: Supervision) -> Effect[Watch]:
     obligation = watch.obligation
     match obligation.offered_to, obligation.respond_by:
@@ -333,6 +373,11 @@ def _offer(watch: Watch, supervision: Supervision) -> Effect[Watch]:
             assert_never(unreachable)
 
 
+@story.step(
+    "Wait for the payment, and act when it is late",
+    reason="The customer has until the due date, and someone must answer for it after",
+    outcome=_stands,
+)
 def _owed(watch: Watch, invoice: str, supervision: Supervision) -> Effect[Watch]:
     obligation = watch.obligation
     remit = remit_event(invoice, watch.remitted)
@@ -385,6 +430,11 @@ def above(ladder: tuple[str, ...], office: str, declined: tuple[str, ...] = ()) 
     return next((up for up in ladder[at:] if up not in declined), None)
 
 
+@story.step(
+    "Apply what the customer sent",
+    reason="What is still owed is what the payment leaves",
+    outcome=_stands,
+)
 def _remitted(watch: Watch, invoice: str, remittance: Remittance) -> Effect[Watch]:
     obligation, payment = watch.obligation, remittance.payment
     fact = Named(compose_key(t"collect:{Subject(invoice)},{Subject(payment)}"))
@@ -424,6 +474,17 @@ def _proposed(obligation: Obligation, invoice: str) -> LedgerRow:
     )
 
 
+def _moved_on(changed: Watch | None, watch: Watch, invoice: str) -> story.Outcome:
+    if changed is None:
+        return story.Outcome(t"The debt is as it was", standing="checked")
+    return story.Outcome(t"It has changed, so it is not written off", standing="refused")
+
+
+@story.step(
+    "Check that the debt is still as it was",
+    reason="It may have been paid or disputed since it was last read",
+    outcome=_moved_on,
+)
 def _changed(watch: Watch, invoice: str) -> Effect[Watch | None]:
     """The watch a write-off of the watch's revision gives way to, read again before the
     request and after the approval; `None` when nothing changed:
@@ -457,6 +518,11 @@ def _changed(watch: Watch, invoice: str) -> Effect[Watch | None]:
     )
 
 
+@story.step(
+    "Ask to give the debt up",
+    reason="No office is left to offer it to, and only an approver can forgive it",
+    outcome=_stands,
+)
 def _written_off(watch: Watch, invoice: str) -> Effect[Watch]:
     """The obligation's write-off, asked of its approver and landed as a `writing-off` revision
     only while nothing `_changed` reads has changed since the watch read its revision: the
@@ -556,6 +622,11 @@ def _left(watch: Watch, entry: str, step: str, reason: str) -> Effect[Watch]:
     return moved.model_copy(update={"stranded": True})
 
 
+@story.step(
+    "Write the debt off in the books",
+    reason="It is forgiven only once the books show nothing owed",
+    outcome=_stands,
+)
 def _posted(watch: Watch, invoice: str) -> Effect[Watch]:
     """The write-off of the watch's `writing-off` revision: its memo posted and applied, and kept
     only when the memo has nothing left to match and the invoice owes nothing; otherwise taken
@@ -588,6 +659,12 @@ def _posted(watch: Watch, invoice: str) -> Effect[Watch]:
     return (yield from _undone(watch, invoice, entry, {"memo": entry, "left": str(left)}))
 
 
+@story.step(
+    "Take the write-off back",
+    reason="It no longer matched what was owed",
+    outcome=_stands,
+    resolves=True,
+)
 def _undone(watch: Watch, invoice: str, entry: str, detail: dict[str, str]) -> Effect[Watch]:
     """The write-off memo `entry` unapplied and reversed under the `writing-off` revision's keys,
     and the revision taken back; a step the ERP refuses leaves the memo standing (`_left`)."""
@@ -617,6 +694,12 @@ def _closed(watch: Watch, invoice: str, detail: dict[str, str]) -> Effect[Watch]
     return (yield from _moved(watch, back))
 
 
+@story.step(
+    "Take back a write-off another collector left",
+    reason="Its collector ended before it was finished",
+    outcome=_stands,
+    resolves=True,
+)
 def _taken_back(watch: Watch, invoice: str) -> Effect[Watch]:
     """A `writing-off` revision another supervisor left, taken back whatever it had done: held
     again by a revision of this supervisor's own, its memo key retired, a memo that stands
@@ -637,6 +720,12 @@ def _taken_back(watch: Watch, invoice: str) -> Effect[Watch]:
     return (yield from _cleared(watch, invoice))
 
 
+@story.step(
+    "Make sure no write-off is left behind",
+    reason="A refused write-off may still have reached the books",
+    outcome=_stands,
+    resolves=True,
+)
 def _cleared(watch: Watch, invoice: str) -> Effect[Watch]:
     """The watch's `writing-off` revision taken back once its memo key is retired, so no post
     lands under the key after: the memo the key names unapplied and reversed if it stands."""

@@ -1,8 +1,8 @@
 """Check a tree's locks, settings, environments, and commands for a package no one has reviewed.
 
-For the files, it accepts a few forms and refuses every other. It asks no server, so a tree gives
-the same answer every time. Whether a locked release has a published advisory is a question for a
-server, and `uv audit` asks it.
+For the files below, it accepts a few forms and refuses every other. It asks no server, so a tree
+gives the same answer every time. Whether a locked release has a published advisory is a question
+for a server, and `uv audit` asks it.
 
 | file                                | accepted                                                 |
 |-------------------------------------|----------------------------------------------------------|
@@ -15,7 +15,8 @@ server, and `uv audit` asks it.
 | `package.json`, `package-lock.json` | both, and agreeing; each package from npm with a sha512  |
 | `requirements*.txt`                 | one version of each package, with a sha256               |
 | a script's `# /// script` header    | no dependencies                                          |
-| the `.venv` beside a `uv.lock`      | the packages and versions in the lock                    |
+| the `.venv` beside a `uv.lock`      | no package, and no version, that the lock does not name; |
+|                                     | one the lock names may be missing                        |
 | another manager's lock or settings  | none                                                     |
 
 Commands are read from justfiles, shell scripts, container files, workflows, npm's scripts, and
@@ -27,7 +28,7 @@ program can install what it likes in a way no reader of its text would see.
 | `uvx`, `uv tool run`, `uv tool install` | first `NAME@1.2.3`, or `--from NAME==1.2.3`         |
 | `uv run`, `uv sync`                     | without `--with`, another index, or `--no-binary`   |
 | `pip install`, `uv pip install`         | with `--require-hashes`, from `requirements*.txt`   |
-| `npm`                                   | `npm ci --ignore-scripts`, or what installs nothing |
+| `npm`                                   | `npm ci --ignore-scripts`, or one of `_NPM_RUNS`    |
 | `npx`, `pipx`, and the like             | none                                                |
 
 A package in `REFUSED` is refused in each file and command.

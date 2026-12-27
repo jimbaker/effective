@@ -274,10 +274,15 @@ class NoDriver(ValueError):
 def ledger(engine: SqliteApp | AbsurdEngine, run_id: str | None) -> Iterator[LedgerWriter]:
     """The ledger writer for `run_id` on `engine`'s store, open for the length of a `with`. A task
     body opens one for each execution, so a Postgres writer's connection closes when the execution
-    completes, parks, or raises; a SQLite writer shares the engine's connection and its lock."""
+    completes, parks, or raises; a SQLite writer shares the engine's connection and its lock. A
+    body run to view a run (`effective.viewing.viewing_body`) is given one that refuses."""
     from effective.engines.absurd import AbsurdEngine
     from effective.engines.sqlite import SqliteApp, SqliteLedger
+    from effective.viewing import ViewedLedger, is_viewing_body
 
+    if is_viewing_body():
+        yield ViewedLedger()
+        return
     match engine:
         case SqliteApp():
             yield SqliteLedger(engine.conn, run_id, engine.write_lock)

@@ -104,6 +104,7 @@ from effective.ops import (
     step_name_text,
 )
 from effective.permission import Refused
+from effective.story import Place, held_at, walked
 
 RECORDED_TASK = "recording"
 """The task every placement in one recording writes under: a recording is one run's walk."""
@@ -137,6 +138,8 @@ class Suspended[T]:
     whose arms would all miss it."""
     chain: ChainPosition = field(default_factory=ChainPosition.current, kw_only=True)
     """The chain position the run parked at, which the resumed walk holds while it continues."""
+    place: Place = field(default_factory=Place.current, kw_only=True)
+    """The steps the run parked in, which the resumed walk is in again."""
 
     def resume(self, event: Any, *, name: Key | None = None) -> T | Suspended[T]:
         # Pass `name` to assert WHICH event this delivers. The recorder binds POSITIONALLY
@@ -164,7 +167,7 @@ class Suspended[T]:
     def _continue(self, sent: Any, throw: BaseException | None = None) -> T | Suspended[T]:
         """Drive the parked generator on, at the chain position it parked at, under this
         release's features: a recorder is its own run, whatever walk resumes it."""
-        with chain_held(self.chain), holding(RELEASE):
+        with chain_held(self.chain), held_at(self.place), holding(RELEASE):
             return self.handler._drive(self.gen, sent, throw=throw)
 
 
@@ -504,6 +507,7 @@ class RecordingHandler:
                     # Passing `op` re-widens the type and the proof disappears silently.
                     assert_never(unreachable)
 
+    @walked()
     def _drive(self, gen: Any, send_value: Any, throw: BaseException | None = None) -> Any:
         while True:
             try:

@@ -199,7 +199,6 @@ def test_an_include_as_a_key_is_refused(tmp_path):
         file_layer(BASE, paths["a.yaml"])
 
 
-
 class Stored(BaseModel):
     store: str
 

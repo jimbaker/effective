@@ -126,7 +126,7 @@ class Closed:
         answered: dict[Answerable, str] = {
             AskLLM: self.reader,
             Judge: JEV_MODEL,
-            FETCH_TOOL: "httpx",
+            FETCH_TOOL: "httpx",  # the name `deployment` keeps pages under
         }
         store = ReadOnly(FileStore(self.root / "ops"))
         return MeteredInterpreter(llm=read, tools=tool, judge=judge, cache=Cache(store, answered))

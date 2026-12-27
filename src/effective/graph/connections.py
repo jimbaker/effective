@@ -7,10 +7,19 @@
 | a node with several lines out, or in | `branches`, `joins`                                    |
 | a node's lines, and what each says   | `after`, and `before` for the lines that lead to it    |
 | a loop's line back to its own node   | a line among both, whose `key` is the node's own       |
-| branches that ran side by side       | `besides`: a node, and those it ran beside              |
+| branches that ran side by side       | `besides`: a node, and those it ran beside             |
 
-The nodes come in the order the run reached them. `departs` and `arrives` leave out a node whose
-only line goes once to the next, or comes once from the one before: a list in order says as much.
+The nodes come in the order the run reached them, so a list of them already says what most lines
+do. `departs` and `arrives` hold those that say more, and leave the lines between branches that
+ran side by side to `besides`:
+
+| the lines                                  | from a node: `departs` | to a node: `arrives` |
+|--------------------------------------------|------------------------|----------------------|
+| one, gone along once, to the next node     | leaves it out          |                      |
+| one, gone along once, from the node before |                        | leaves it out        |
+| none, at the last node                     | leaves it out          | leaves it out        |
+| none, at any other                         | gives no lines         | leaves it out        |
+| any others                                 | gives them all         | gives them all       |
 """
 
 from collections import defaultdict
@@ -59,8 +68,7 @@ class Connections:
 
     @cached_property
     def departs(self) -> Lines:
-        """The lines from each node that leads elsewhere than once to the next, with none for a
-        node that leads nowhere though others come after it."""
+        """The lines from each node that the order of the nodes does not already say."""
         following = dict(pairwise(self.nodes))
         return {
             key: lines
@@ -71,7 +79,7 @@ class Connections:
 
     @cached_property
     def arrives(self) -> Lines:
-        """The lines to each node that is reached otherwise than once from the one before it."""
+        """The lines to each node that the order of the nodes does not already say."""
         earlier = {later: before for before, later in pairwise(self.nodes)}
         return {
             key: lines

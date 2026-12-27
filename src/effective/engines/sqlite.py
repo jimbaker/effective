@@ -372,6 +372,9 @@ CREATE TABLE IF NOT EXISTS checkpoints (
   task_id UUID NOT NULL,
   name TEXT NOT NULL,
   state TEXT,
+  -- The attempt that recorded it, which Absurd keeps as the run that owns the row. Null where no
+  -- claim wrote it, and in a store written before the column.
+  attempt INTEGER,
   PRIMARY KEY (task_id, name)
 );
 -- Delivery is BROADCAST: keyed by name within a queue, matching the reference engine's
@@ -512,6 +515,21 @@ def _add_queues(conn: sqlite3.Connection) -> None:
         if "root_scope" in tables:
             for statement in _statements(_ROOTS_QUEUED):
                 conn.execute(statement)
+
+
+def has_attempts(conn: sqlite3.Connection) -> bool:
+    """Whether the store `conn` opens keeps which attempt recorded each checkpoint."""
+    return "attempt" in {row[1] for row in conn.execute("PRAGMA table_info(checkpoints)")}
+
+
+def _add_attempts(conn: sqlite3.Connection) -> None:
+    """Keep the attempt of each checkpoint recorded from now on. Which attempt recorded the ones a
+    store holds already is not known, and stays null."""
+    if has_attempts(conn):
+        return
+    with immediate(conn):
+        if not has_attempts(conn):  # another worker opening the store may have added it
+            conn.execute("ALTER TABLE checkpoints ADD COLUMN attempt INTEGER")
 
 
 def _statements(script: str) -> list[str]:
@@ -857,13 +875,14 @@ class SqliteTaskContext:
             task_id, state, claimed_as = self.task_id, json.dumps(result), self.claimed_as
             written = self.conn.execute(
                 *bind(
-                    t"INSERT INTO checkpoints (task_id, name, state) "
-                    t"SELECT {task_id}, {name}, {state} "
+                    t"INSERT INTO checkpoints (task_id, name, state, attempt) "
+                    t"SELECT {task_id}, {name}, {state}, {claimed_as} "
                     t"WHERE CASE WHEN {claimed_as} IS NULL THEN NOT EXISTS (SELECT 1 FROM tasks "
                     t"WHERE task_id={task_id} AND state IN ('failed', 'cancelled')) "
                     t"ELSE EXISTS (SELECT 1 FROM tasks WHERE task_id={task_id} "
                     t"AND attempt={claimed_as} AND state='running') END "
-                    t"ON CONFLICT(task_id, name) DO UPDATE SET state=excluded.state"
+                    t"ON CONFLICT(task_id, name) DO UPDATE "
+                    t"SET state=excluded.state, attempt=excluded.attempt"
                 )
             ).rowcount
             if written and claimed_as is not None:
@@ -917,8 +936,8 @@ class SqliteTaskContext:
                 return json.loads(handed)
             written = self.conn.execute(
                 *bind(
-                    t"INSERT INTO checkpoints (task_id, name, state) "
-                    t"SELECT {task_id}, {name}, {state} "
+                    t"INSERT INTO checkpoints (task_id, name, state, attempt) "
+                    t"SELECT {task_id}, {name}, {state}, {claimed_as} "
                     t"WHERE CASE WHEN {claimed_as} IS NULL THEN NOT EXISTS (SELECT 1 FROM tasks "
                     t"WHERE task_id={task_id} AND state IN ('failed', 'cancelled')) "
                     t"ELSE EXISTS (SELECT 1 FROM tasks WHERE task_id={task_id} "
@@ -1314,6 +1333,7 @@ class SqliteApp:
             if not _is_fresh_store(self.conn) and not has_queues(self.conn):
                 _add_queues(self.conn)
             self.conn.executescript(_SCHEMA)
+            _add_attempts(self.conn)
             self.conn.executescript(_QUEUE_INDEX)
             if not self.legacy_store:
                 self.conn.executescript(_IDEMPOTENCY_INDEX)
@@ -1514,11 +1534,14 @@ class SqliteApp:
         finds it cancelled and changes nothing; an event the attempt emits is not fenced.
 
         A task already cancelled is delivered again, which the first delivery on its done event
-        absorbs, so a cancel interrupted before its delivery completes on its retry."""
+        absorbs, so a cancel interrupted before its delivery completes on its retry.
+
+        The event it was waiting on stays in `waiting_event`, as the reference engine keeps the
+        run's `wake_event`, so a reader can tell the events it read from one that came later."""
         with self.write_lock:
             self.conn.execute(
                 *bind(
-                    t"UPDATE tasks SET state='cancelled', claimed_by=NULL, waiting_event=NULL "
+                    t"UPDATE tasks SET state='cancelled', claimed_by=NULL "
                     t"WHERE task_id={task_id} AND queue={self.queue} "
                     t"AND state NOT IN ('completed', 'failed', 'cancelled')"
                 )

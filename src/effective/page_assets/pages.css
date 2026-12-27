@@ -98,6 +98,8 @@
   td pre { margin: var(--space-2) 0 0; padding: 0; white-space: pre-wrap; background: none; }
   main:has(form.htmx-request) form { opacity: .6; pointer-events: none; }
   details { margin-block: var(--space-4); border-radius: var(--radius-medium); }
+  details:not([open]) > summary { border-bottom: 0; } /* a shut one inside an open one */
+  details:not([open]) > summary::after { transform: none; }
   main > section details > :is(ul, ol, p) { padding: var(--space-3) var(--space-4); margin: 0; }
   main > section details > :is(ul, ol) { padding-inline-start: var(--space-8); }
   .rows { overflow-x: auto; position: relative; }
@@ -185,6 +187,33 @@
   }
   .waiting, .failed { color: var(--warning); font-weight: 600; font-size: var(--text-7); }
   .failed { color: var(--danger); }
+  .story { list-style: none; padding: 0; margin: 0; max-width: 52rem; overflow-wrap: anywhere; }
+  .story > li { margin: 0; padding-block: var(--space-4); border-top: 1px solid var(--border); }
+  .story > li > * { margin-block: 0 var(--space-2); }
+  .story .story { margin-block: var(--space-3) 0; padding-inline-start: var(--space-5); border-inline-start: 1px solid var(--border); }
+  .story :is(h2, h3, h4, h5) { font-size: var(--text-5); font-weight: 600; }
+  .story .story :is(h2, h3, h4, h5) { font-size: var(--text-6); }
+  .story :is(h2, h3, h4, h5) > span:first-child { color: var(--muted-foreground); font-variant-numeric: tabular-nums; margin-inline-end: var(--space-1); }
+  .story .reason, .story .decided { color: var(--muted-foreground); font-size: var(--text-7); }
+  .story .came { padding: var(--space-2) var(--space-3); border: 1.5px solid var(--muted-foreground); border-radius: var(--radius-medium); background: var(--card); }
+  .story .came b { margin-inline-end: var(--space-2); font-size: inherit; white-space: nowrap; }
+  .story .came svg { width: 1em; height: 1em; margin-inline-end: var(--space-1); vertical-align: -.125em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .story .happened { padding-block-start: var(--space-2); border-block-start: 1.5px dashed var(--muted-foreground); font-size: var(--text-7); }
+  .story .happened + .happened { padding-block-start: 0; border: 0; }
+  .story .happened svg { width: 1em; height: 1em; margin-inline-end: var(--space-2); vertical-align: -.125em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .story .claimed { border-style: dashed; }
+  .story .came.waiting { border-color: var(--warning); color: inherit; font-weight: 400; font-size: inherit; }
+  .story .waiting b { color: var(--warning); }
+  .story .came:is(.refused, .raised, .failed) { border: 4px double var(--danger); color: inherit; font-weight: 400; font-size: inherit; background: var(--card); }
+  .story :is(.refused, .raised, .failed) b { color: var(--danger); }
+  .story dl { display: grid; gap: var(--space-1) var(--space-6); font-size: var(--text-7); }
+  .story dl > div { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+  .story dt { color: var(--muted-foreground); }
+  .story dd { margin: 0; }
+  .story details { border: 0; margin-block: 0; }
+  .story details > :is(summary, ul, p) { font-size: var(--text-7); }
+  .story summary { padding: var(--space-1) 0; }
+  details:not(.inside) > .story { padding-inline: var(--space-4); }
   .path { list-style: none; padding: 0 0 0 var(--space-6); margin: 0; border-inline-start: 2px solid var(--border); }
   .path > li { position: relative; margin: 0 0 var(--space-6); overflow-wrap: anywhere; }
   .path > li::before { content: ""; position: absolute; inset-inline-start: calc(-1 * var(--space-6) - 6px); top: .4rem; width: 10px; height: 10px; border-radius: 50%; background: var(--primary); }

@@ -19,10 +19,12 @@ from typing import assert_never
 
 from pydantic import BaseModel
 
+from effective import story
 from effective.api import Effect, call_tool, gather, select
 from effective.channels import Field, Repair
 from effective.combinators import Converged, Unconverged, fixpoint, recurse, route
 from effective.judgment import NO_MATCH
+from effective.markdown import plain
 
 from .asking import asked
 
@@ -59,20 +61,42 @@ class Radar(BaseModel):
 
 
 def radar(since: str) -> Effect[Radar]:
-    tickets = yield from call_tool("tickets", {"since": since}, list[str])
+    tickets = yield from taken(since)
     if not tickets:
         return Radar(themes={}, settled=True, routed={})
-    counted = yield from recurse(tickets, pages, observe, merged)
-    match (yield from fixpoint(counted, consolidate, budget=ROUNDS, converged=same_names)):
-        case Converged(value=themes):
-            settled = True
-        case Unconverged(value=themes):
-            settled = False
-        case unreachable:
-            assert_never(unreachable)
-    owners = {kind: partial(file, kind) for kind in KINDS} | {NO_MATCH: partial(file, "triage")}
-    sent = yield from gather([partial(route, name, kind_of, owners) for name in themes])
-    return Radar(themes=themes, settled=settled, routed=dict(zip(themes, sent, strict=True)))
+    end = yield from settle((yield from count(tickets)))
+    boards = yield from gather([partial(send, name) for name in end.value])
+    return Radar(
+        themes=end.value,
+        settled=isinstance(end, Converged),
+        routed=dict(zip(end.value, boards, strict=True)),
+    )
+
+
+def many(n: int, thing: str) -> str:
+    return plain(t"{n or 'No'} {thing}{'' if n < 2 else 's'}")
+
+
+@story.step(
+    "Take the customers' tickets",
+    reason="The radar counts what customers wrote, not what a team remembers",
+    outcome=lambda tickets, since: story.Outcome(
+        t"{many(len(tickets), 'ticket')} since {since}", standing="confirmed"
+    ),
+)
+def taken(since: str) -> Effect[list[str]]:
+    return (yield from call_tool("tickets", {"since": since}, list[str]))
+
+
+@story.step(
+    "Read what the tickets raise",
+    reason="There can be more tickets than one prompt holds, so they are read a page at a time",
+    outcome=lambda themes, tickets: story.Outcome(
+        t"{many(len(themes), 'theme')} in {many(len(tickets), 'ticket')}", standing="claimed"
+    ),
+)
+def count(tickets: Sequence[str]) -> Effect[Themes]:
+    return (yield from recurse(tickets, pages, observe, merged))
 
 
 def pages(tickets: Sequence[str]) -> Effect[Sequence[Sequence[str]]]:
@@ -80,6 +104,12 @@ def pages(tickets: Sequence[str]) -> Effect[Sequence[Sequence[str]]]:
     return [tickets[i : i + PAGE] for i in range(0, len(tickets), PAGE)]
 
 
+def raised(themes: Themes, page: Sequence[str]) -> story.Outcome:
+    names = ", ".join(themes) or "no theme"
+    return story.Outcome(t"{many(len(page), 'ticket')}: {names}", standing="claimed")
+
+
+@story.step("Read a page of tickets", outcome=raised)
 def observe(page: Sequence[str]) -> Effect[Themes]:
     tickets = [t"- {ticket:data}\n" for ticket in page]
     themes = Field(dict[str, int])
@@ -102,6 +132,48 @@ def merged(counts: Sequence[Themes]) -> Effect[Themes]:
     return dict(total)
 
 
+def ended(end: Converged[Themes] | Unconverged[Themes], _counted: Themes) -> story.Outcome:
+    themes = many(len(end.value), "theme")
+    match end:
+        case Converged():
+            return story.Outcome(
+                t"{themes}, and another pass changes none of them", standing="checked"
+            )
+        case Unconverged():
+            return story.Outcome(
+                t"Still changing after {ROUNDS} passes, with {themes}", standing="claimed"
+            )
+        case unreachable:
+            assert_never(unreachable)
+
+
+@story.step(
+    "Settle the themes",
+    reason="Two pages can give one problem two names, and it would be counted as two",
+    outcome=ended,
+)
+def settle(counted: Themes) -> Effect[Converged[Themes] | Unconverged[Themes]]:
+    return (
+        yield from fixpoint(
+            counted, consolidate, budget=ROUNDS, converged=same_names, kind="reconcile"
+        )
+    )
+
+
+def became(after: Themes, before: Themes) -> story.Outcome:
+    themes = many(len(after), "theme")
+    if same_names(before, after):
+        return story.Outcome(t"Every theme kept its name", standing="claimed")
+    if len(after) == len(before):
+        return story.Outcome(t"{themes}, under another name", standing="claimed")
+    return story.Outcome(t"{many(len(before), 'theme')} became {len(after)}", standing="claimed")
+
+
+@story.step(
+    "Merge the themes that name one problem",
+    reason="A merge can bring two more alike, so it is done until a pass keeps every name",
+    outcome=became,
+)
 def consolidate(current: Themes) -> Effect[Themes]:
     listed = [t"- {name:data}: {tickets}\n" for name, tickets in current.items()]
     themes = Field(dict[str, int])
@@ -118,6 +190,18 @@ def consolidate(current: Themes) -> Effect[Themes]:
 
 def same_names(before: Themes, after: Themes) -> bool:
     return before.keys() == after.keys()
+
+
+@story.step(
+    "Send a theme to the team that owns it",
+    reason="A team works from its own board",
+    outcome=lambda board, theme: story.Outcome(
+        t"{theme} is on the {board} board", standing="confirmed"
+    ),
+)
+def send(theme: str) -> Effect[str]:
+    owners = {kind: partial(file, kind) for kind in KINDS} | {NO_MATCH: partial(file, "triage")}
+    return (yield from route(theme, kind_of, owners))
 
 
 def kind_of(theme: str) -> Effect[str]:

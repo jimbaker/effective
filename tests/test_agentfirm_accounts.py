@@ -13,10 +13,11 @@ import pytest
 from effective.ledgerread import StoredRow
 from effective.markdown import plain
 from effective.runs import RunState, RunStatus
-from examples.agentfirm.accounts import Account, Stage, accounts, dollars, wanted
+from examples.agentfirm.accounts import Account, Stage, accounts, wanted
 from examples.agentfirm.cases import SLA_CAP, Case
 from examples.agentfirm.qtc.obligation import Obligation, opened
 from examples.agentfirm.settle import AR
+from examples.agentfirm.words import dollars
 
 BOB = SLA_CAP.invoice.id
 RUN, OTHER = UUID(int=1), UUID(int=2)

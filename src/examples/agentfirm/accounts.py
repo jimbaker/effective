@@ -42,8 +42,9 @@ from .qtc.notices import LOGGED
 from .qtc.obligation import OBLIGATION, Obligation, State, chains
 from .settle import ATTEMPT_ENDED, DECISION, ENDED, OPENED
 from .sla.claim import CREDIT
-from .sla.contract import Cents, amount, cents_of
+from .sla.contract import Cents, cents_of
 from .sla.posting import POSTED
+from .words import day, dollars, spoken, written
 
 
 class Stage(StrEnum):
@@ -679,27 +680,6 @@ def case_of(run: RunStatus) -> Case | None:
             return None
 
 
-def dollars(cents: Cents) -> str:
-    return plain(t"${amount(cents):,.2f}")
-
-
-def written(on: str) -> str:
-    """A recorded date as a person writes it, or as it was recorded when it is not a date."""
-    try:
-        return day(date.fromisoformat(on))
-    except ValueError:
-        return on
-
-
-def day(on: date | None) -> str:
-    return "no date" if on is None else plain(t"{on:%B} {on.day}, {on.year}")
-
-
-def spoken(name: str | None) -> str:
-    """An office's or an ending's name, without the hyphens a key needs."""
-    return "no one" if name is None else name.replace("-", " ")
-
-
 __all__ = [
     "Account",
     "Stage",
@@ -708,10 +688,7 @@ __all__ = [
     "accounts",
     "asked_again",
     "case_of",
-    "day",
-    "dollars",
     "invoice_of",
     "reviewing",
-    "spoken",
     "wanted",
 ]

@@ -3,15 +3,18 @@ run by the commands that page gives, on either engine."""
 
 import io
 import json
+import re
 import runpy
+import sys
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from _office import office_store
 from fastapi.testclient import TestClient
+from test_agentfirm_story import unsaid
 
-from effective import operating
+from effective import operating, runread, storyread
 from effective.command import run as run_command
 from effective.ops import FORMAT_PARAM, GOVERNANCE_PARAM, ROOT_PARAM
 from effective.runs import RunState, RunStatus
@@ -20,6 +23,7 @@ EXAMPLE = Path(__file__).parent.parent / "examples" / "operated_workflow.py"
 system = runpy.run_path(str(EXAMPLE))
 
 HERE = "http://127.0.0.1:8000"
+GUIDE = Path(__file__).parent.parent / "docs" / "operating.md"
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -65,6 +69,71 @@ def test_an_order_is_priced_allowed_and_placed_and_every_page_says_what_it_is(
         assert "order 12 of filter" in client.get("/view/run/list").text
         graph = client.get("/view/run/graph", params={"task": listed["task_id"]}).text
     assert "get it allowed" in graph
+
+
+ASKED = ("Get the order allowed", "A person answers for what is spent")
+
+
+@pytest.mark.parametrize(
+    ("answer", "last", "issues"),
+    [
+        ("approve", ("Place the order", "done", "confirmed", "The supplier says: placed o-1"), []),
+        ("reject", (ASKED[0], "raised", None, None), [ASKED[0]]),
+    ],
+)
+def test_an_order_s_story_says_why_each_part_was_done_and_who_allowed_it(
+    store, answer, last, issues
+):
+    _engine, url, queue = store
+    register = system["register"]
+    params = {"run_id": "o-1", "item": "filter", "count": 12}
+    operating.start(url, register, "order", params, queue=queue)
+    operating.work(url, register, queue=queue, until_empty=True)
+    operating.decide(url, operating.approvals(url, queue=queue), answer, by="lead", queue=queue)
+    operating.work(url, register, queue=queue, until_empty=True)
+    (run,) = operating.runs(url, queue=queue)
+    with runread.opened(url, queue=queue) as reads:
+        assert unsaid(storyread.reading(reads, register, run.task_id).parts) == []
+
+    def told(view):
+        found = storyread.told(url, register, run.task_id, queue=queue, view=view)
+        assert found is not None
+        return found[1:]
+
+    number, price, asked, *_ = steps = told("story")
+    assert [(one.step, one.standing, one.outcome) for one in (number, price)] == [
+        ("Take the order number", "confirmed", "o-1 is for 12 of filter"),
+        ("Ask the supplier's price", "claimed", "$480 for 12 of filter"),
+    ]
+    assert (asked.step, asked.reason) == ASKED
+    assert [(one.by, one.answer) for one in asked.decided] == [("lead", answer)]
+    end = steps[-1]
+    assert (end.step, end.ended, end.standing, end.outcome) == last
+    assert [one.step for one in told("issues")] == issues
+
+
+class Terminal(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def test_the_guide_shows_an_order_s_story_as_a_terminal_prints_it(store, monkeypatch):
+    _engine, url, queue = store
+    register = system["register"]
+    params = {"run_id": "o-1", "item": "filter", "count": 12}
+    operating.start(url, register, "order", params, queue=queue)
+    operating.work(url, register, queue=queue, until_empty=True)
+    operating.decide(url, operating.approvals(url, queue=queue), "approve", by="lead", queue=queue)
+    operating.work(url, register, queue=queue, until_empty=True)
+    (run,) = operating.runs(url, queue=queue)
+    monkeypatch.delenv("EFFECTIVE_FORMAT", raising=False)
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setattr(sys, "stdout", drawn := Terminal())
+    asked = ["run", "story", str(run.task_id), "--store", url, "--queue", queue]
+    assert run_command(system["program"](), asked) == 0
+    printed = re.sub(r"\x1b\[[\d;]*m", "", drawn.getvalue()).replace(str(run.task_id), "TASK_ID")
+    (shown,) = re.findall(r"```text\n(order TASK_ID: .*?)\n```", GUIDE.read_text("utf-8"), re.S)
+    assert [line.rstrip() for line in printed.strip().splitlines()] == shown.splitlines()
 
 
 @pytest.mark.parametrize(

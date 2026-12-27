@@ -23,11 +23,14 @@ from typing import Any, assert_never
 
 from pydantic import BaseModel
 
+from effective import story
 from effective.api import Effect, scoped
 from effective.combinators import Converged, Grantor, Unconverged, fixpoint
 from effective.govern import BudgetRefused
 from effective.keys import Name, compose_key
 from effective.ops import Unretryable
+
+from .words import listed
 
 RETRIES = 3
 """Times a retriable leg is asked, without a grant, before the saga stops with it unlanded."""
@@ -180,7 +183,13 @@ def _retried(leg: Leg, landed: Mapping[str, Any]) -> Effect[Outcome]:
         return _Tried(tried.attempts + 1, outcome)
 
     loop = partial(
-        fixpoint, _Tried(0), again, budget=RETRIES, converged=_settled, grantor=leg.grantor
+        fixpoint,
+        _Tried(0),
+        again,
+        budget=RETRIES,
+        converged=_settled,
+        grantor=leg.grantor,
+        kind="retry",
     )
     match (yield from scoped(compose_key(t"retry:{Name(leg.name)}"), loop)):
         case Converged(value=_Tried(ended=ended)) | Unconverged(value=_Tried(ended=ended)):
@@ -198,6 +207,18 @@ def _retried(leg: Leg, landed: Mapping[str, Any]) -> Effect[Outcome]:
             assert_never(unreachable)
 
 
+def _undid(undone: list[str], legs: Sequence[Leg], landed: dict[str, Any]) -> story.Outcome:
+    if not undone:
+        return story.Outcome(t"Nothing had landed, so there was nothing to undo")
+    return story.Outcome(t"Undid {listed(undone)}", standing="confirmed")
+
+
+@story.step(
+    "Undo what had landed",
+    reason="Part of a change left standing would misstate the books",
+    outcome=_undid,
+    resolves=True,
+)
 def _compensate(legs: Sequence[Leg], landed: dict[str, Any]) -> Effect[list[str]]:
     """Undo each landed compensable leg, latest first."""
     undone = []

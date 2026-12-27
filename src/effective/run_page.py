@@ -10,9 +10,10 @@
 |               | takes it out                                                                   |
 
 The address holds what a person asked for: the run, the view, and what they chose
-(`effective.graph.selection`), so a page can be reloaded, sent, or gone back to. Each phase, node,
-and step is a link, so the page works with no script; the script shows a link's page in place,
-keeps the graph where it was scrolled to, and reads the run again while it is unfinished.
+(`effective.graph.selection`), so a page can be reloaded, sent, or gone back to. Each phase and
+step, and each node that a link can name (`gestured`), is a link, so the page works with no
+script; the script shows a link's page in place, keeps the graph where it was scrolled to, and
+reads the run again while it is unfinished.
 
 The run is read once, and every view is drawn from that one reading. What the steps recorded is a
 second reading, of the run's history, shown to a person who may read it.

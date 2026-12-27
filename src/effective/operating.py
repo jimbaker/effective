@@ -8,7 +8,7 @@ directly, a live read would answer again at each replay with whatever the store 
 record is a pydantic model, and its `kind` field identifies it in a mixed stream. Each verb is
 declared once, as a `Verb` in the registry, `effective.nouns.verbs`, which every surface that
 offers the verbs reads: the command line's groups are built from it (`entries`). This table is
-theirs:
+theirs, and `told` is `effective.storyread`'s:
 
 | command                           | function          | reads from `-`   | records           |
 |-----------------------------------|-------------------|------------------|-------------------|
@@ -18,6 +18,8 @@ theirs:
 | `run graph TASK|- [--view]...`    | `run_graph`       | `run`            | `graph`, `node`,  |
 |                                   |                   |                  | `edge`,           |
 |                                   |                   |                  | `diagnostic`      |
+| `run story TASK [--view]`         | `told`            |                  | `story`,          |
+|                                   |                   |                  | `story-step`      |
 | `run compare [-] [--config]...`   | `compare`         | `run`            | `compared`,       |
 |                                   |                   |                  | `diagnostic`      |
 | `run cancel TASK`                 | `cancel`          |                  | `run`             |
@@ -39,9 +41,9 @@ theirs:
 | `workflow show NAME`              | `workflows`       |                  | `workflow`        |
 | `worker start [--until-empty]`    | `work`            |                  | `worker`          |
 
-`run start`, `workflow list|show`, and `worker start` act on a system's workflows, so `effective`
-has none of them: a system's command line mounts `effective.nouns.commands(register)`, where
-`register` registers its workflows on an engine, and gains them.
+`run start`, `run story`, `workflow list|show`, and `worker start` act on a system's workflows, so
+`effective` has none of them: a system's command line mounts `effective.nouns.commands(register)`,
+where `register` registers its workflows on an engine, and gains them.
 
 The command line speaks the operator's words where the code keeps its own: a run the engine calls
 parked is `waiting`, the root's governance is the store's `policy`, and a run's tape is its
@@ -2036,18 +2038,19 @@ def records_in[R: BaseModel](model: type[R], lines: Iterable[str]) -> list[R] | 
 class Surface:
     """What a command line or a server gives a verb it offers.
 
-    | member     | gives                                                                       |
-    |------------|-----------------------------------------------------------------------------|
-    | `stream`   | the text a verb reads its records from when its input is named `-`: standard |
-    |            | input, or a request's body                                                  |
-    | `stopping` | a stop, held for as long as a verb that runs until stopped runs: the surface |
-    |            | that owns the process decides what stops it, and no verb takes its signals  |
-    | `opened`   | a file a verb's input names, on the user's own machine only                 |
-    | `spans`    | the source of a run's spans where the deployment keeps them, for a verb that |
-    |            | measures a run and whose input names no span file                           |
-    | `views`    | the views `run graph` draws, by name                                        |
-    | `granted`  | whether the person asking may use a verb, so that a refusal tells them      |
-    |            | nothing only that verb shows; no one may, unless the surface says so        |
+    | member     | gives                                                                      |
+    |------------|----------------------------------------------------------------------------|
+    | `stream`   | the text a verb reads its records from when its input is named `-`:        |
+    |            | standard input, or a request's body                                        |
+    | `stopping` | a stop, held for as long as a verb that runs until stopped runs: the       |
+    |            | surface that owns the process decides what stops it, and no verb takes its |
+    |            | signals                                                                    |
+    | `opened`   | a file a verb's input names, on the user's own machine only                |
+    | `spans`    | the source of a run's spans where the deployment keeps them, for a verb    |
+    |            | that measures a run and whose input names no span file                     |
+    | `views`    | the views `run graph` draws, by name                                       |
+    | `granted`  | whether the person asking may use a verb, so that a refusal tells them     |
+    |            | nothing only that verb shows; no one may, unless the surface says so       |
     """
 
     stream: Callable[[], str]

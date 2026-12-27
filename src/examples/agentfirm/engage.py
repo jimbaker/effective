@@ -16,6 +16,7 @@ from typing import assert_never
 
 from pydantic import BaseModel
 
+from effective import story
 from effective.api import Effect, ask_llm, scoped
 from effective.channels import Field, Gated, Repair, render
 from effective.combinators import Converged, Unconverged, fixpoint
@@ -24,6 +25,7 @@ from effective.keys import Name, compose_key
 
 from .cases import WITHIN, Case
 from .knowledge import NO_RULES, Knowledge
+from .words import credit_memo
 
 REPAIRS = 2
 """Re-prompts after the first critique before a refusal stands."""
@@ -127,6 +129,18 @@ def _answered[S](_last: _Asked[S], asked: _Asked[S]) -> bool:
             assert_never(unreachable)
 
 
+def _held_up[S](asked: _Asked[S], _last: _Asked[S]) -> story.Outcome:
+    match asked.answer:
+        case Repair(reason=reason):
+            return story.Outcome(t"Sent back: {reason}", standing="refused")
+        case _Resolved():
+            return story.Outcome(t"The answer keeps to its evidence", standing="checked")
+        case BudgetRefused():
+            return story.Outcome(t"The budget refused the spend", standing="refused")
+        case unreachable:
+            assert_never(unreachable)
+
+
 def asked[S: BaseModel](
     name: str, template: Template, output: type[S], wire: type[BaseModel]
 ) -> Effect[S | Repair]:
@@ -135,6 +149,11 @@ def asked[S: BaseModel](
     is the schema the model answers in, which is how `World` routes the ask. A refused spend
     ends the loop and is raised again."""
 
+    @story.step(
+        "Ask the model",
+        reason="An answer its evidence does not support goes back with what is wrong",
+        outcome=_held_up,
+    )
     def again(last: _Asked[S]) -> Effect[_Asked[S]]:
         match last:
             case _Asked(answer=Repair(reason=reason)) if last.asks:
@@ -153,7 +172,9 @@ def asked[S: BaseModel](
             case resolved:
                 return _Asked(last.asks + 1, _Resolved(resolved))
 
-    loop = partial(fixpoint, _Asked[S](0), again, budget=1 + REPAIRS, converged=_answered)
+    loop = partial(
+        fixpoint, _Asked[S](0), again, budget=1 + REPAIRS, converged=_answered, kind="retry"
+    )
     match (yield from scoped(compose_key(t"repair:{Name(name)}"), loop)):
         case Converged(value=_Asked(answer=answer)) | Unconverged(value=_Asked(answer=answer)):
             pass
@@ -171,6 +192,24 @@ def asked[S: BaseModel](
             assert_never(unreachable)
 
 
+def _reviewed(
+    answer: Critique | Repair, case: Case, proposal: Proposal, knowledge: Knowledge
+) -> story.Outcome:
+    match answer:
+        case Critique(credit=credit, reason=reason):
+            said = t"Recommended {credit_memo(credit)}: {reason}"
+            return story.Outcome(said, standing="checked")
+        case Repair(reason=reason):
+            return story.Outcome(t"No usable review: {reason}", standing="refused")
+        case unreachable:
+            assert_never(unreachable)
+
+
+@story.step(
+    "Review the credit against the contract",
+    reason="A model can accept what the customer claims",
+    outcome=_reviewed,
+)
 def engage(
     case: Case, proposal: Proposal, knowledge: Knowledge = NO_RULES
 ) -> Effect[Critique | Repair]:
